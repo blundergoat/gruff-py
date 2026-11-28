@@ -2,7 +2,7 @@
 
 All notable changes to `gruff-py`. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versioning is [SemVer](https://semver.org) with the pre-1.0 caveat: while the project is on `0.MINOR.PATCH`, a minor bump (`0.1.x → 0.2.0`) is permitted to break. Every breaking change carries a `BREAKING:` marker and a migration path regardless of which component moves; the only thing pre-1.0 relaxes is the version-number signal.
 
-## v0.6.0 - 2026-11-27
+## v0.6.0 - 2026-11-29
 
 `0.6.0` is a coordinated family release aligning every machine-readable contract across all five gruff ports and trimming the catalogue from 130 rules across 12 pillars to 94 rules across 10 pillars (67 default-enabled, 27 opt-in, 36 removed). See `UPGRADING.md` for step-by-step migration commands and the retreat path to `0.5.x`.
 
