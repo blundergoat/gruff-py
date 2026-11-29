@@ -4,17 +4,15 @@
 
 ## Mission
 
-The core premise is simple: a coding agent wrote the change, and a person who did *not* write it has to read, review, and trust it. Every rule, severity, and score serves that reviewer's confidence rather than abstract style. Wired into a coding-agent hook, gruff-py **guides** the agent with advisory findings and **gates** it with `--fail-on` warning and error findings so changes stay:
+A coding agent wrote the change, and a person who did *not* write it has to review and trust it. Every rule, severity, and score serves that reviewer, not abstract style. Wired into a coding-agent hook, gruff-py **guides** the agent with advisory findings and **gates** it with `--fail-on` warning and error findings so changes stay:
 
 - **Legible enough to verify** — a reviewer can follow the control flow and confirm it does what was asked, without holding the whole function in their head.
 - **Secure where the eye fails** — it flags the dangerous patterns and leaked secrets human review is worst at catching, because those are the failures the eye skips.
 - **Tested for real, not padded** — it rewards tests that exercise behaviour and flags low-signal ceremony (assertion-free tests, tautologies, mock-only theatre) that inflates coverage without earning trust.
 
-**Why doc comments are mandatory, even on a private one-liner:** coding agents routinely produce code that superficially works while misunderstanding the requirement. Forcing the agent to state intent, usage, contract, and failure behaviour in prose gives the reviewer something to check the implementation against — and a mismatch between the doc comment and the code is itself a signal that the change needs a deeper look.
+Doc comments are mandatory, even on a private one-liner. Agents often write code that looks like it works while misreading the requirement; stating intent, usage, contract, and failure behaviour gives the reviewer something to check the code against, and a mismatch is itself a reason to look closer.
 
-gruff-py is heuristic static analysis: it complements `ruff`, `mypy`, `pytest`, security scanners, and human review — it does not replace them.
-
-See [docs/mission.md](https://github.com/blundergoat/gruff-py/blob/main/docs/mission.md) for the full statement.
+gruff-py is heuristic static analysis. It complements `ruff`, `mypy`, `pytest`, security scanners, and human review; it does not replace them. [docs/mission.md](https://github.com/blundergoat/gruff-py/blob/main/docs/mission.md) has the full statement.
 
 ## Status At A Glance
 
@@ -152,7 +150,7 @@ SARIF jobs can write an artifact for code scanning:
 uv run gruff-py analyse src tests --format sarif --fail-on none > gruff-py.sarif
 ```
 
-Use `--no-baseline` for security-focused gates where adoption baselines should not hide new error-severity findings.
+Use `--no-baseline` on security gates, so a finding already recorded in the adoption baseline still fails the run.
 
 ## Configuration
 
@@ -186,17 +184,13 @@ See [Configuration](https://github.com/blundergoat/gruff-py/blob/main/docs/confi
 
 ## Rules And Pillars
 
-[`docs/rules.md`](https://github.com/blundergoat/gruff-py/blob/main/docs/rules.md) is the generated source for current rule IDs,
-declared pillars, defaults, and catalog totals. Its header and pillar table come
-from `RuleRegistry.defaults()` rather than hand-maintained README values.
-
-Verify the committed catalog without rewriting it:
+[`docs/rules.md`](https://github.com/blundergoat/gruff-py/blob/main/docs/rules.md) is generated from `RuleRegistry.defaults()` and lists every rule ID, pillar, default, and remediation note. Check that the committed copy is current without rewriting it:
 
 ```bash
 uv run python -m gruffpy.command.rule_docs --check docs/rules.md
 ```
 
-`coupling`, `architecture`, and `mutation` are reserved schema names with no shipping rules in `0.6.0`. `modernisation` and `maintainability` also have no shipping rules after the `0.6.0` f-string and maintainability-index retirements (the hidden `metric-calibration` command still computes Halstead volume and maintainability index for tuning). See [Rules](https://github.com/blundergoat/gruff-py/blob/main/docs/rules.md) for rule IDs, defaults, and remediation guidance.
+`coupling`, `architecture`, and `mutation` are reserved schema names with no shipping rules in `0.6.0`. `modernisation` and `maintainability` lost their last rules in `0.6.0` but still count toward the composite, scoring 100 whenever files are evaluated.
 
 ## Baselines And Changed-Code Scans
 
@@ -242,7 +236,7 @@ refused unless you pass `--allow-public`; that acknowledgment warns that remote
 users can scan any directory readable by the server process. See
 [Dashboard](https://github.com/blundergoat/gruff-py/blob/main/docs/dashboard.md) for supported controls and safety notes.
 
-In polyglot repositories, remember that `gruff-go`, `gruff-php`, and `gruff-py` all default to port `8765`; use `--port` when running multiple dashboards at the same time.
+In polyglot repositories, `gruff-go`, `gruff-php`, and `gruff-py` all default to port `8765` (`gruff-rs` uses `8766` and `gruff-ts` `8767`); pass `--port` when running several dashboards at once.
 
 ## Trust Boundary
 
@@ -250,7 +244,7 @@ Default scans are local source inspections. `gruff-py` parses Python source and 
 
 ## Stability Contract
 
-Through the `0.x` line, rule IDs, finding fingerprints, baseline identity, `gruff.analysis.v3`, `gruff.baseline.v3`, `gruff-py.hotspot.v1`, `gruff.hook.v2`, SARIF rendering, and CLI exit semantics are compatibility-sensitive. Before `1.0`, a minor bump (such as `0.5.x` to `0.6.0`) may break them; every break carries a `BREAKING:` marker and a migration path in [`CHANGELOG.md`](https://github.com/blundergoat/gruff-py/blob/main/CHANGELOG.md), and [`UPGRADING.md`](https://github.com/blundergoat/gruff-py/blob/main/UPGRADING.md) explains how to migrate or pin back.
+Through the `0.x` line, rule IDs, finding fingerprints, baseline identity, `gruff.analysis.v3`, `gruff.summary.v3`, `gruff.baseline.v3`, `gruff-py.hotspot.v1`, `gruff.hook.v2`, SARIF rendering, and CLI exit semantics are compatibility-sensitive. Before `1.0`, a minor bump (such as `0.5.x` to `0.6.0`) may break them; every break carries a `BREAKING:` marker and a migration path in [`CHANGELOG.md`](https://github.com/blundergoat/gruff-py/blob/main/CHANGELOG.md), and [`UPGRADING.md`](https://github.com/blundergoat/gruff-py/blob/main/UPGRADING.md) explains how to migrate or pin back.
 
 ## How It Compares
 

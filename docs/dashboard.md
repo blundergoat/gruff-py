@@ -48,6 +48,7 @@ gruff-py dashboard [PATHS]...
 | `--fail-on <severity>` | Initial fail threshold |
 | `--include-ignored` | Scan default-ignored directories and `.gitignore` exclusions |
 | `--report-interactive` | Enable HTML finding filters |
+| `--deep-scan-budget <LINES:BYTES\|off>` | Override both deep-scan bounds, or `off` to disable the guard |
 
 ## Default Severity Gate
 

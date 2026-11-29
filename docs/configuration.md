@@ -169,8 +169,6 @@ Top-level keys:
 | `report` | string | Default `--fail-on` for `gruff-py report` |
 | `dashboard` | string | Default `--fail-on` seeded into the dashboard form |
 
-Keys for non-gating subcommands (`summary`, `list-rules`, `metric-calibration`, `init`, `list`, `help`, `completion`) are rejected by the loader.
-
 `deepScanBudget`:
 
 | Key | Type | Meaning |
@@ -202,7 +200,7 @@ the guard. The CLI value wins over config.
 | `acceptedAbbreviations` | list of strings | Complete abbreviation list accepted by naming rules; a configured list replaces, rather than extends, the family seed |
 | `deadCode` | table | Dead-code allowlist with `symbols`, `decorators`, and `paths` keys (each a list of strings) that suppress dead-code findings |
 
-The 0.5 key `allowlists.secretPreviews` is removed: FAMILY-CONTRACT.md section 5 makes every sensitive-data marker unconditional and zero-payload, so the key authorised nothing. A configuration carrying it, even as an empty list, is refused with that explanation; `gruff-py migrate-config` deletes it.
+The 0.5 key `allowlists.secretPreviews` is removed: sensitive-data previews are always redacted, so the key no longer allowed anything. A configuration carrying it, even as an empty list, is refused with an error that says why; `gruff-py migrate-config` deletes it.
 
 `selection`:
 
@@ -398,8 +396,8 @@ aliases. The off-switch value is `none`. Use `none` to publish reports
 without failing the run.
 
 Keys must be the gateable subcommand names (`analyse`, `report`, `dashboard`).
-Adding `summary: advisory` or any other key is a hard error; silent acceptance
-would be a CI footgun.
+Any other key, such as `summary: advisory`, is a hard error rather than being
+silently ignored.
 
 Across the Gruff family only `analyse` and `report` are accepted by every port, so a
 polyglot repository that shares one `failOn` block should write only those two keys.
@@ -415,10 +413,9 @@ code. Like the flag, the configured floor is recorded in JSON output: the
 keeps the full-run counts. A per-command map under `minimumSeverity` is
 refused, and the error names `failOn`.
 
-The split follows the family CLI contract decision `config-exit-gate-key`
-(`gruff-spec/contracts/core/cli.v1.json`), which superseded
-[ADR-019](../.goat-flow/learning-loop/decisions/ADR-019-per-command-minimum-severity.md);
-ADR-019 keeps the original per-command design and its rejected alternatives.
+[ADR-019](../.goat-flow/learning-loop/decisions/ADR-019-per-command-minimum-severity.md)
+records the earlier per-command `minimumSeverity` design, now superseded, and
+the alternatives it rejected.
 
 ## Schema Version
 

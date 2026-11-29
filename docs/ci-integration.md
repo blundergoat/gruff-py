@@ -119,11 +119,3 @@ uv run gruff-py check-ignore --format json src/app.py generated/out.py
 Exit codes mirror `git check-ignore`: `0` when at least one path is ignored, `1`
 when none are, and `2` on error. `check-ignore` shares `analyse`'s config
 resolution and ignore engine, so its verdict always matches what a scan skips.
-
-## Docs Check
-
-The generated rules doc is part of the CI contract:
-
-```sh
-make docs-check
-```

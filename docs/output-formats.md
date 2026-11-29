@@ -7,9 +7,6 @@ so switching format changes presentation, never which findings were produced.
 `gruff-py report` is a convenience wrapper for release artifacts: it runs the
 same analyser and writes HTML or JSON to stdout or `--output`.
 
-This page is the reference for every format. [Reporting](reporting.md) is kept
-as a stable link target and points back here.
-
 ## Text
 
 Use `text` for local terminal scans:
@@ -173,7 +170,7 @@ than the native `gruff.analysis.v3` report:
   "run": {
     "mode": "full",
     "scope": "file",
-    "paths": ["src"],
+    "paths": ["src/foo.py"],
     "analysedFiles": 1,
     "baseline": { "applied": false, "schemaVersion": null, "path": null }
   },

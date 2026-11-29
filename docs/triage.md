@@ -1,36 +1,38 @@
 # Triage
 
-`gruff-py analyse` produces one line per finding. On a large run that scrolls past several screens, the flat view stops being useful — you can't tell which rule is dominating the report without reading every line. `gruff-py summary --group-by=rule` is the triage view.
+`gruff-py analyse` prints one line per finding, so on a large run you can't see which rule dominates without reading every line. `gruff-py summary --group-by=rule` is the triage view.
 
 ## Rule-grouped overview
 
 ```bash
-gruff-py summary --group-by=rule tests/
+gruff-py summary --group-by=rule --top 5 tests/
 ```
 
-The output shape below uses the earlier catalogue. `test-quality.trivial-snapshot`, `test-quality.loop-in-test` and `test-quality.parametrize-annotation` were retired in 0.6.0; their rows illustrate formatting rather than current findings.
+Output from a real project's test suite, with the pillar list shortened:
 
 ```
 gruff-py 0.6.0 summary
-Composite: A (99.07 / 100)
-Findings: 7 total · 0 error · 0 warning · 7 advisory
+Composite: B (89.73 / 100)
+Findings: 617 total · 0 error · 131 warning · 486 advisory
 Path: tests/
-Files: 208 discovered, 208 parsed, 27 ignored, 0 missing, 0 parse errors
-Elapsed: 5.683s
+Files: 38 discovered, 38 parsed, 0 ignored, 0 missing, 0 parse errors
+Elapsed: 0.987s
 
 Pillars
-  test-quality    A  93.70 findings=4     advisory=4     warning=0     error=0
-  documentation   A  95.12 findings=3     advisory=3     warning=0     error=0
+  documentation   F  50.19 findings=603   advisory=476   warning=127   error=0
+  test-quality    D  63.03 findings=11    advisory=10    warning=1     error=0
+  dead-code       D  63.50 findings=3     advisory=0     warning=3     error=0
   ...
 
-Grouped by rule (showing 4 of 4):
-     3  docs.missing-param-doc               advisory  medium
-     2  test-quality.trivial-snapshot        advisory  medium
-     1  test-quality.loop-in-test            advisory  medium
-     1  test-quality.parametrize-annotation  advisory  medium
+Grouped by rule (showing 5 of 11):
+   540  docs.missing-function-docstring                      68 warning, 472 advisory  high
+    53  docs.ignore-directive-reason                         warning                   high
+     7  test-quality.repeated-structure-missing-parametrize  advisory                  medium
+     6  docs.missing-class-docstring                         warning                   high
+     4  docs.missing-param-doc                               advisory                  medium
 ```
 
-Columns are count, rule id, severity, and confidence. When a rule spans multiple severities in one run (such as banded complexity rules or `docs.missing-function-docstring`), the severity column displays a compact breakdown (`7 error, 11 advisory`) instead of collapsing to the worst severity. Rows sort by count descending, then rule id ascending. `--top N` caps the number of rows (default 10).
+Columns are count, rule id, severity, and confidence. A rule that reports at more than one severity shows a breakdown, such as `68 warning, 472 advisory` above, instead of only its worst severity. Rows sort by count descending, then rule id. `--top N` caps the rows (default 10).
 
 `--group-by=rule` changes the text summary only. `summary --format json` emits the
 `gruff.summary.v3` document — the analysis envelope with only its top-level `findings` array
