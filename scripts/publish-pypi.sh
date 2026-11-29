@@ -2,7 +2,8 @@
 # scripts/publish-pypi.sh - publish gruff-py to PyPI.
 #
 # Verifies version agreement, runs preflight checks, builds, and uploads via
-# `uv publish`. Reads UV_PUBLISH_TOKEN from the environment.
+# `uv publish`. Reads UV_PUBLISH_TOKEN from the environment, or prompts for it
+# (hidden input) when it is unset.
 #
 # Does NOT commit, tag, push, or edit CHANGELOG.md / version files. The user
 # owns those steps; see docs/releasing.md for the full release checklist.
@@ -17,6 +18,7 @@ SKIP_CHECKS=0
 SKIP_BUILD=0
 ASSUME_YES=0
 ALLOW_DIRTY=0
+PUBLISH_TOKEN=''
 
 if [[ -t 1 && -z "${NO_COLOR:-}" ]]; then
   BOLD=$'\033[1m'
@@ -48,7 +50,8 @@ Options:
   -h, --help       Show this help.
 
 Environment:
-  UV_PUBLISH_TOKEN  PyPI API token. Required.
+  UV_PUBLISH_TOKEN  PyPI API token. When unset, the script prompts for it
+                    with hidden input (needs an interactive terminal).
                       https://pypi.org/manage/account/token/
   NO_COLOR          Disable ANSI color output.
 
@@ -58,6 +61,9 @@ This script does NOT:
   - bump versions (use scripts/bump-version.sh)
 
 Examples:
+  # Real release to PyPI; prompts for the token.
+  scripts/publish-pypi.sh
+
   # Real release to PyPI, no prompts.
   UV_PUBLISH_TOKEN=pypi-... scripts/publish-pypi.sh --yes
 
@@ -156,6 +162,32 @@ verify_dist() {
   fi
 }
 
+read_token() {
+  if [[ -n "${UV_PUBLISH_TOKEN:-}" ]]; then
+    PUBLISH_TOKEN="$UV_PUBLISH_TOKEN"
+    return 0
+  fi
+
+  if [[ ! -t 0 ]]; then
+    err "UV_PUBLISH_TOKEN is not set and stdin is not a terminal, so the token cannot be prompted for."
+    err "Set UV_PUBLISH_TOKEN, or run from an interactive shell."
+    err "Get a token from: https://pypi.org/manage/account/token/"
+    return 1
+  fi
+
+  info "UV_PUBLISH_TOKEN is not set. Get a token from: https://pypi.org/manage/account/token/"
+  if ! read -rsp "PyPI token: " PUBLISH_TOKEN; then
+    printf '\n' >&2
+    err "No token read."
+    return 1
+  fi
+  printf '\n' >&2
+  if [[ -z "$PUBLISH_TOKEN" ]]; then
+    err "No token entered."
+    return 1
+  fi
+}
+
 confirm() {
   local prompt="$1"
   if ((ASSUME_YES)); then
@@ -173,7 +205,8 @@ do_publish() {
     "$DIST_DIR/gruff_py-${version}-py3-none-any.whl"
     "$DIST_DIR/gruff_py-${version}.tar.gz"
   )
-  uv publish "${publish_args[@]}"
+  # Scope the token to the uv publish process instead of exporting it.
+  UV_PUBLISH_TOKEN="$PUBLISH_TOKEN" uv publish "${publish_args[@]}"
 }
 
 main() {
@@ -213,18 +246,7 @@ main() {
     return 127
   fi
 
-  if [[ -z "${UV_PUBLISH_TOKEN:-}" ]]; then
-    cat >&2 <<'TOKEN_HELP'
-  read -rsp "PyPI token: " UV_PUBLISH_TOKEN; echo
-  export UV_PUBLISH_TOKEN
-  scripts/publish-pypi.sh
-
-  Get the token from:
-
-  https://pypi.org/manage/account/token/
-TOKEN_HELP
-    return 1
-  fi
+  read_token || return 1
 
   check_version_agreement || return 1
   local version
