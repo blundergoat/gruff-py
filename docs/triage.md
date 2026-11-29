@@ -1,45 +1,42 @@
 # Triage
 
-`gruff-py analyse` produces one line per finding. On a large run that scrolls past several screens, the flat view stops being useful — you can't tell which rule is dominating the report without reading every line. `gruff-py summary --group-by=rule` is the triage view.
+`gruff-py analyse` prints one line per finding, so on a large run you can't see which rule dominates without reading every line. `gruff-py summary --group-by=rule` is the triage view.
 
 ## Rule-grouped overview
 
 ```bash
-gruff-py summary --group-by=rule src/
+gruff-py summary --group-by=rule --top 5 tests/
 ```
 
-Output shape:
+Output from a real project's test suite, with the pillar list shortened:
 
 ```
-gruff-py 0.5.0 summary
-Path: src
-Files: 213 discovered, 213 parsed, 22 ignored, 0 missing, 0 parse errors
-Findings: 70 total · 1 error · 35 warning · 34 advisory
-Elapsed: 3.074s
+gruff-py 0.6.0 summary
+Composite: B (89.73 / 100)
+Findings: 617 total · 0 error · 131 warning · 486 advisory
+Path: tests/
+Files: 38 discovered, 38 parsed, 0 ignored, 0 missing, 0 parse errors
+Elapsed: 0.987s
 
 Pillars
-  complexity      F   0.00 findings=32    advisory=0     warning=32    error=0
-  naming          F   0.00 findings=34    advisory=34    warning=0     error=0
+  documentation   F  50.19 findings=603   advisory=476   warning=127   error=0
+  test-quality    D  63.03 findings=11    advisory=10    warning=1     error=0
+  dead-code       D  63.50 findings=3     advisory=0     warning=3     error=0
   ...
 
-Grouped by rule (showing 8 of 8):
-    28  naming.abbreviation               advisory  medium
-    17  complexity.cyclomatic             warning   high
-     8  complexity.cognitive              warning   high
-     7  complexity.nesting-depth          warning   high
-     6  naming.module-name-mismatch       advisory  medium
-     2  complexity.maintainability-index  warning   medium
-     1  docs.missing-function-docstring   warning   high
-     1  size.file-length                  error     high
+Grouped by rule (showing 5 of 11):
+   540  docs.missing-function-docstring                      68 warning, 472 advisory  high
+    53  docs.ignore-directive-reason                         warning                   high
+     7  test-quality.repeated-structure-missing-parametrize  advisory                  medium
+     6  docs.missing-class-docstring                         warning                   high
+     4  docs.missing-param-doc                               advisory                  medium
 ```
 
-Columns are count, rule id, default severity, default confidence. Rows sort by count descending, then rule id ascending. `--top N` caps the number of rows (default 10).
+Columns are count, rule id, severity, and confidence. A rule that reports at more than one severity shows a breakdown, such as `68 warning, 472 advisory` above, instead of only its worst severity. Rows sort by count descending, then rule id. `--top N` caps the rows (default 10).
 
-JSON output additively gains a `groupedRules` field with `{shown, total, rows}`. Each row carries `ruleId`, `count`, `severity`, `confidence`. The existing `topRules` field stays unchanged for back-compat:
-
-```bash
-gruff-py summary --format json --group-by=rule src/ | jq '.groupedRules.rows[0]'
-```
+`--group-by=rule` changes the text summary only. `summary --format json` emits the
+`gruff.summary.v3` document — the analysis envelope with only its top-level `findings` array
+removed — and carries no `groupedRules` or `topRules` field.
 
 ## Recommended workflow
 
