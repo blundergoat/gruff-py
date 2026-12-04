@@ -458,6 +458,9 @@ def _record_conditional_class_bindings(stmt: ast.stmt, parts: _ClassParts) -> No
     Args:
         stmt: Compound class-body statement whose subtree is inspected without descending into nested scopes.
         parts: Accumulator mutated with conditional binding markers and dotted attribute-rebinding paths.
+
+    Returns:
+        None.
     """
     for node in _walk_local_scope(stmt):
         for name in _conditional_bound_names(node):
@@ -1086,6 +1089,11 @@ def _finding(
         The populated finding, carrying the cross-port metadata contract.
     """
     symbol = qualified_symbol(fn, parent_chain(fn))
+    try:
+        assertion = ast.unparse(node)
+    except RecursionError:
+        # An assertion nested too deeply for ast.unparse is reported with its exact source text instead.
+        assertion = ast.get_source_segment(unit.source, node) or ""
     return Finding(
         rule_id=definition.id,
         message=(
@@ -1103,7 +1111,7 @@ def _finding(
         secondary_pillars=definition.secondary_pillars,
         metadata={
             "variant": match.variant,
-            "assertion": ast.unparse(node),
+            "assertion": assertion,
             "staticFact": match.static_fact,
             "evidenceSymbol": match.evidence_symbol,
             "candidateConfidence": definition.confidence.value,

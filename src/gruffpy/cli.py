@@ -269,6 +269,11 @@ def main(ctx: click.Context, **kwargs: Any) -> None:
     Args:
         ctx: Active Click context.
         kwargs: Click-supplied root options.
+
+    \f
+
+    Returns:
+        None.
     """
     ansi = cast(bool | None, kwargs["ansi"])
     if ansi is not None:
@@ -300,6 +305,11 @@ def analyse(**kwargs: Any) -> None:
 
     Args:
         kwargs: Click-supplied arguments and options.
+
+    \f
+
+    Returns:
+        None.
     """
     request = _analysis_request(kwargs, output_key="output_format", command_name="analyse")
     report = _run_analysis_for_cli(request)
@@ -326,6 +336,11 @@ def dashboard(**kwargs: Any) -> None:
 
     Raises:
         click.ClickException: The project, port, or remote-bind choice is invalid.
+
+    \f
+
+    Returns:
+        None.
     """
     request = _dashboard_request(kwargs)
     dashboard_project_root = (request.project_root or Path.cwd()).resolve()
@@ -394,6 +409,11 @@ def init(force: bool) -> None:
     Raises:
         click.ClickException: The user has an invalid target, an alternate
             config source, or a file that cannot be safely replaced.
+
+    \f
+
+    Returns:
+        None.
     """
     try:
         target = initialise_project_config(Path.cwd(), force=force)
@@ -412,6 +432,11 @@ def list_rules(rule_format: str, rule_id: str | None) -> None:
             / ``text`` for the human-readable table. Ignored for single-rule mode
             where ``table`` coerces to ``text`` since one record has no table.
         rule_id: Optional rule id to render the detail/explain view for.
+
+    \f
+
+    Returns:
+        None.
     """
     registry = RuleRegistry.defaults()
     if rule_id is not None:
@@ -447,6 +472,11 @@ def report(**kwargs: Any) -> None:
 
     Args:
         kwargs: Click-supplied arguments and options.
+
+    \f
+
+    Returns:
+        None.
     """
     request = _analysis_request(kwargs, output_key="report_format", command_name="report")
     output_path = cast(Path | None, kwargs["output_path"])
@@ -477,6 +507,11 @@ def summary(**kwargs: Any) -> None:
 
     Raises:
         click.ClickException: If ``--top`` is less than 1.
+
+    \f
+
+    Returns:
+        None.
     """
     top = cast(int, kwargs["top"])
     summary_format = cast(str, kwargs["summary_format"])
@@ -505,6 +540,11 @@ def metric_calibration(**kwargs: Any) -> None:
 
     Raises:
         click.ClickException: If ``--top`` is less than 1.
+
+    \f
+
+    Returns:
+        None.
     """
     top = cast(int, kwargs["top"])
     calibration_format = cast(str, kwargs["calibration_format"])
@@ -541,6 +581,11 @@ def list_commands(
         raw: Whether to print only command names.
         list_format: Output format.
         short: Whether to omit descriptions where supported.
+
+    \f
+
+    Returns:
+        None.
     """
     rows = _command_rows(_root_group(ctx), namespace)
     _write_stdout(_render_command_rows(rows, raw=raw, list_format=list_format, short=short))
@@ -556,6 +601,11 @@ def help_command(ctx: click.Context, command_name: str | None) -> None:
 
     Raises:
         click.ClickException: If the requested command is unknown.
+
+    \f
+
+    Returns:
+        None.
     """
     root = _root_group(ctx)
     if command_name is None:
@@ -579,6 +629,11 @@ def completion(ctx: click.Context, shell: str | None, debug: bool) -> None:
 
     Raises:
         click.ClickException: If the shell is unsupported or debug mode is requested.
+
+    \f
+
+    Returns:
+        None.
     """
     if debug:
         raise click.ClickException("Completion debug logs are not implemented in gruff-py.")
@@ -598,6 +653,11 @@ def check_ignore(**kwargs: Any) -> None:
 
     Args:
         kwargs: Click-supplied arguments and options.
+
+    \f
+
+    Returns:
+        None.
     """
     paths = cast(tuple[str, ...], kwargs["paths"])
     config_path = cast(Path | None, kwargs["config_path"])

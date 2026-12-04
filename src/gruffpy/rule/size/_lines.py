@@ -3,8 +3,7 @@
 Blank lines, comments, PEP 257 docstrings and decorators stay out of the counts used by ADR-002 and the family contract.
 A reviewer can compare code size without documentation or formatting padding raising the count.
 
-- File and class size use physical lines that carry code or data.
-- Function length uses logical lines so a call or literal can span several lines and still count once.
+- File, class and function size count physical lines that carry code or data.
 - Budget-limited file scans use token-based counts because the AST is unavailable.
 """
 
@@ -15,9 +14,8 @@ from collections.abc import Iterator
 
 LineCountableNode = ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef | ast.Lambda
 
-# The per-file code-line and logical-line sets are stored on the parsed tree, so the rules that measure one file compute each set once.
+# Cache code lines on the parsed tree so rules that measure the same file can share them.
 _CODE_LINES_ATTRIBUTE = "_gruff_code_lines"
-_LOGICAL_LINES_ATTRIBUTE = "_gruff_logical_lines"
 _IGNORED_TOKEN_TYPES = frozenset(
     {
         tokenize.COMMENT,
@@ -71,62 +69,6 @@ def lines_for_size(node: LineCountableNode, code_lines: frozenset[int]) -> int:
         # A node with no end line still contributes one line to the size metric.
         return 1
     return sum(1 for line in range(node.lineno, end + 1) if line in code_lines)
-
-
-def logical_line_numbers(source: str, tree: ast.AST | None) -> frozenset[int]:
-    """Return the first code line of each tokenizer logical line.
-
-    Multiline expressions count once. With successful tokenization, a supplied AST excludes docstring-only and decorator-only lines.
-    Tokenization failures return physical code lines without populating the logical-line cache.
-
-    Args:
-        source: Full source text of the analysed file.
-        tree: AST for the same source, or None to keep docstring and decorator lines. A supplied tree can reuse or populate both line caches.
-
-    Returns:
-        One-based line numbers where a logical line of code starts.
-    """
-    if tree is not None:
-        cached = getattr(tree, _LOGICAL_LINES_ATTRIBUTE, None)
-        if isinstance(cached, frozenset):
-            return cached
-    code_lines = code_line_numbers(source, tree)
-    try:
-        tokens = tuple(tokenize.generate_tokens(io.StringIO(source).readline))
-    except (IndentationError, SyntaxError, tokenize.TokenError):
-        return code_lines
-    starts: set[int] = set()
-    first_code_line: int | None = None
-    for token in tokens:
-        if token.type == tokenize.NEWLINE:
-            if first_code_line is not None:
-                starts.add(first_code_line)
-            first_code_line = None
-            continue
-        if first_code_line is None and token.type not in _IGNORED_TOKEN_TYPES and token.start[0] in code_lines:
-            first_code_line = token.start[0]
-    lines = frozenset(starts)
-    if tree is not None:
-        setattr(tree, _LOGICAL_LINES_ATTRIBUTE, lines)
-    return lines
-
-
-def logical_lines_for_size(node: LineCountableNode, logical_lines: frozenset[int]) -> int:
-    """Count logical-line starts from a node's opening line through its end line.
-
-    Args:
-        node: Definition or lambda whose span is measured.
-        logical_lines: The file's logical-line starts, from logical_line_numbers.
-
-    Returns:
-        Number of logical-line starts in the span, with a minimum of one for nodes such as inline lambdas that have no start of their own.
-        A node with no end line also counts as one.
-    """
-    end = node.end_lineno
-    if end is None:
-        # A node with no end line still contributes one logical line to the size metric.
-        return 1
-    return max(1, sum(1 for line in range(node.lineno, end + 1) if line in logical_lines))
 
 
 def fallback_code_line_count(source: str) -> int:
@@ -252,6 +194,9 @@ def _add_token_lines(lines: set[int], tokens: list[tokenize.TokenInfo]) -> None:
     Args:
         lines: Accumulated physical code lines, updated in place.
         tokens: Code tokens whose line spans contribute to the count. An empty list leaves the measurement unchanged.
+
+    Returns:
+        None.
     """
     # Count each physical line once even when multiple tokens share it.
     for token in tokens:

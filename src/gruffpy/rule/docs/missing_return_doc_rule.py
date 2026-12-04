@@ -1,12 +1,7 @@
-"""``docs.missing-return-doc`` - a result with no recognized return description.
+"""``docs.missing-return-doc`` requires a return description on documented callables.
 
-Fires on documented public functions whose declared return type is not ``None``
-and whose docstring lacks a Returns / :returns: entry or recognized result prose. Skips functions that
-declare ``-> None`` (or no return annotation at all) and ``__init__`` constructors.
-
-The ``everyCallable`` option, off by default, brings underscore-private
-functions and methods into scope, and also functions with no return
-annotation whose own body returns or yields a value.
+By default, ``everyCallable`` includes documented functions and methods even when they return ``None`` or omit a return annotation.
+Overload stubs are always skipped. Turn ``everyCallable`` off to check only public callables annotated to return a value.
 """
 
 import ast
@@ -39,7 +34,7 @@ FunctionNode = ast.FunctionDef | ast.AsyncFunctionDef
 
 
 class MissingReturnDocRule(Rule):
-    """Detect documented functions whose non-None return value is undocumented."""
+    """Detect documented functions whose return is undescribed."""
 
     ID = "docs.missing-return-doc"
 
@@ -53,24 +48,22 @@ class MissingReturnDocRule(Rule):
             id=self.ID,
             name="Missing return documentation",
             description=(
-                "Flags a public function annotated to return a value whose docstring has no return field or recognized result prose; with "
-                "`everyCallable`, also underscore-private functions and methods, and an unannotated function whose "
-                "body returns or yields a value."
+                "Flags a documented function or method with no return description, including a callable that returns None. "
+                "Turn off `everyCallable` to check only public callables annotated to return a value."
             ),
             pillar=Pillar.DOCUMENTATION,
             tier=RuleTier.V01,
             default_severity=Severity.ADVISORY,
             confidence=Confidence.MEDIUM,
-            default_enabled=False,
-            default_options={EVERY_CALLABLE_OPTION: False},
+            default_options={EVERY_CALLABLE_OPTION: True},
         )
 
     def analyse(self, unit: AnalysisUnit, context: RuleContext) -> list[Finding]:
-        """Analyze a Python module for undocumented return values.
+        """Analyze a Python module for undescribed callable returns.
 
         Args:
             unit: Parsed source file to inspect.
-            context: Rule context whose everyCallable option admits private names and infers unannotated returns from the body.
+            context: Rule context whose everyCallable option controls whether all documented callables are checked.
 
         Returns:
             One finding per eligible function with a parseable docstring and no accepted return documentation.
@@ -166,7 +159,12 @@ def _result_type_named_in_summary(node: FunctionNode, summary: str) -> bool:
     """
     if node.returns is None or not re.match(r"(?:An?|The)\s+", summary):
         return False
-    names = re.findall(r"\b[A-Z]\w*\b", ast.unparse(node.returns))
+    try:
+        annotation = ast.unparse(node.returns)
+    except RecursionError:
+        # An annotation nested too deeply for ast.unparse names no type the summary can match, so the return still needs its doc.
+        return False
+    names = re.findall(r"\b[A-Z]\w*\b", annotation)
     return any(name != "Any" and re.search(rf"\b{re.escape(name)}\b", summary) for name in names)
 
 
@@ -186,7 +184,11 @@ def _simple_return_values_are_described(node: FunctionNode, narrative: str) -> b
         return False
     for value in values:
         if isinstance(value, ast.Attribute):
-            name = ast.unparse(value)
+            try:
+                name = ast.unparse(value)
+            except RecursionError:
+                # A value nested too deeply for ast.unparse cannot be matched against the prose, like any unsupported shape.
+                return False
         elif isinstance(value, ast.Subscript) and isinstance(value.slice, ast.Constant) and isinstance(value.slice.value, str):
             name = value.slice.value
         else:
@@ -201,25 +203,22 @@ def _should_skip_return_doc_check(node: FunctionNode, *, every_callable: bool) -
 
     Args:
         node: Definition supplying the name, decorators, return annotation and body checked by the rule.
-        every_callable: Whether the rule's everyCallable option is on; it brings underscore-private names into scope and lets an unannotated
-            function be checked when returns_value finds a return of a non-None value or a yield in its own body.
+        every_callable: Whether documented private, unannotated and None-returning functions are also checked.
 
     Returns:
-        True when is_in_documentation_scope rejects the name, the function is an overload stub or a property setter or deleter, or its return
-        annotation is exactly -> None. False for any other annotated function. For an unannotated function, False only when every_callable is on
-        and its own body contains a return of a non-None value, a yield or a yield from. Otherwise True.
+        True for overload stubs in either mode.
+        With everyCallable off, also True for private names, property setters and deleters, and callables annotated -> None or not annotated.
+        False when the definition must be checked for a return description.
     """
-    if (
-        not is_in_documentation_scope(node.name, every_callable=every_callable)
-        or is_overload_stub(node)
+    if every_callable:
+        return is_overload_stub(node)
+    return (
+        is_overload_stub(node)
+        or not is_in_documentation_scope(node.name, every_callable=False)
         or is_property_setter_or_deleter(node)
         or has_none_only_return(node)
-    ):
-        return True
-    if has_return_annotation(node):
-        return False
-    # In widened scope, an unannotated generator can be checked even if it has no return statement.
-    return not (every_callable and returns_value(node))
+        or not has_return_annotation(node)
+    )
 
 
 def _missing_return_doc_finding(
@@ -237,13 +236,20 @@ def _missing_return_doc_finding(
         style: Docstring style detected by the parser; its value is recorded under the style metadata key.
 
     Returns:
-        Finding naming the function's qualified symbol, spanning its start and end lines, with fixed remediation text and the docstring style in its
-        metadata.
+        Finding naming the callable and describing the missing return documentation, with its docstring style in metadata.
     """
     symbol = qualified_symbol(node, parent_chain(node))
+    result = "a non-None value"
+    remediation = (
+        "Describe the result's shape and meaning in prose or a Returns / :returns: section, including meaningful None, empty or sentinel outcomes."
+    )
+    # A callable annotated -> None, or unannotated with no value return or yield, is asked to state None instead of describing a result.
+    if has_none_only_return(node) or (node.returns is None and not returns_value(node)):
+        result = "None"
+        remediation = "State that the callable returns None in prose or a Returns / :returns: section."
     return Finding(
         rule_id=definition.id,
-        message=(f"Function {symbol!r} returns a non-None value but no result description was recognized in its docstring."),
+        message=f"Function {symbol!r} returns {result} but no result description was recognized in its docstring.",
         file_path=unit.file.display_path,
         line=node.lineno,
         severity=definition.default_severity,
@@ -252,10 +258,7 @@ def _missing_return_doc_finding(
         confidence=definition.confidence,
         end_line=node.end_lineno,
         symbol=symbol,
-        remediation=(
-            "Describe the result's shape and meaning in prose or a Returns / :returns: section, "
-            "including meaningful None, empty or sentinel outcomes."
-        ),
+        remediation=remediation,
         secondary_pillars=definition.secondary_pillars,
         metadata={"style": style.value},
     )

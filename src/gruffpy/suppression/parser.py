@@ -1,4 +1,10 @@
-"""Tokenizer-backed parser for explicit ``# gruff: ...`` rule suppression comments."""
+"""Tokenizer-backed parser for explicit ``# gruff: ...`` rule suppression comments.
+
+Reads ``disable=``, ``disable-next=`` and ``disable-file=`` directives from the comment tokens of each Python file a run scans.
+The run uses the parsed directives to silence the named rules' findings.
+
+A malformed directive or an unknown rule ID becomes a ``SuppressionDiagnostic`` that the run lists in its diagnostics.
+"""
 
 import io
 import re
@@ -16,6 +22,48 @@ _REASON_SUFFIX_RE = re.compile(r"\s+(?:--?|#).*$")
 
 SuppressionDirective = Literal["disable", "disable-next", "disable-file"]
 _VALID_DIRECTIVES: frozenset[str] = frozenset({"disable", "disable-next", "disable-file"})
+
+# The 0.5 IDs removed in 0.6.0, listed in UPGRADING.md. A typo should get different advice from a retired rule.
+_RETIRED_0_5_RULE_IDS = frozenset(
+    {
+        "complexity.halstead-volume",
+        "complexity.maintainability-index",
+        "dead-code.unused-private-function",
+        "docs.complex-branch-rationale",
+        "docs.useless-docstring",
+        "modernisation.f-string-candidate",
+        "naming.boolean-prefix",
+        "naming.confusing-name",
+        "naming.hungarian-notation",
+        "naming.module-name-mismatch",
+        "security.django-mark-safe",
+        "security.sql-concatenation",
+        "security.unsanitized-markdown-interpolation",
+        "sensitive-data.high-entropy-string",
+        "sensitive-data.pii-test-fixture",
+        "test-quality.conditional-logic",
+        "test-quality.eager-test",
+        "test-quality.exception-type-only",
+        "test-quality.extends-production-class",
+        "test-quality.loop-in-test",
+        "test-quality.magic-number-assertion",
+        "test-quality.mock-without-expectation",
+        "test-quality.multiple-aaa-cycles",
+        "test-quality.mystery-guest",
+        "test-quality.parametrize-annotation",
+        "test-quality.private-reflection",
+        "test-quality.skipped-without-reason",
+        "test-quality.sleep-in-test",
+        "test-quality.tautological-type-assertion",
+        "test-quality.trivial-snapshot",
+        "waste.commented-out-code",
+        "waste.empty-class",
+        "waste.one-line-function",
+        "waste.redundant-variable",
+        "waste.unused-import",
+        "waste.unused-parameter",
+    }
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -313,9 +361,13 @@ def _rule_id_diagnostic(
             rule_id=rule_id,
         )
     if known_rule_ids is not None and rule_id not in known_rule_ids:
+        message = f'Unknown gruff rule id "{rule_id}".'
+        # A retired ID keeps the suppression-unknown-rule type, so it gates like a typo; only the advice in the message changes.
+        if rule_id in _RETIRED_0_5_RULE_IDS:
+            message = f'Gruff rule "{rule_id}" was retired in 0.6.0. Remove it from this suppression.'
         return SuppressionDiagnostic(
             type="suppression-unknown-rule",
-            message=f'Unknown gruff rule id "{rule_id}".',
+            message=message,
             line=line,
             directive=directive,
             rule_id=rule_id,

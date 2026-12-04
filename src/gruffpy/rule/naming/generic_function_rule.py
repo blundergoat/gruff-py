@@ -112,7 +112,11 @@ def _is_required_method(node: ast.FunctionDef | ast.AsyncFunctionDef, bindings: 
     if not isinstance(parent, ast.ClassDef):
         return False
     for base in parent.bases:
-        parts = ast.unparse(base).split(".")
+        try:
+            parts = ast.unparse(base).split(".")
+        except RecursionError:
+            # A base nested too deeply for ast.unparse is not one of the recognized bases, so it requires no method.
+            continue
         imported = bindings.get(parts[0])
         if imported is not None:
             qualified = ".".join([imported, *parts[1:]])

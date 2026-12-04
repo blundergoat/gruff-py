@@ -167,11 +167,12 @@ def _has_explanatory_comment(handler: ast.ExceptHandler, comments: dict[int, str
     prose = " ".join(comments[line] for line in range(handler.lineno, (handler.end_lineno or handler.lineno) + 1) if line in comments)
     if not prose or _UNFINISHED_PATTERN.search(prose):
         return False
-    # Complete trailing-colon headers to reject parseable disabled code. A SyntaxError only selects the wording checks, so it needs no separate log.
+    # Complete trailing-colon headers to reject parseable disabled code.
+    # Text that does not parse, including text nested too deeply for Python's parser, goes to the wording checks, so it needs no log.
     candidate = prose + "\n    pass" if prose.endswith(":") else prose
     try:
         ast.parse(candidate)
-    except SyntaxError:
+    except (SyntaxError, RecursionError, MemoryError):
         words = frozenset(re.findall(r"[a-z]+", prose.lower().replace("'", "").replace("’", "")))
         gives_reason = bool(words & _REASON_WORDS) or "fall back" in prose.lower() or "in case" in prose.lower()
         return gives_reason and bool(words - _STOCK_WORDS - _REASON_WORDS)

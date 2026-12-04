@@ -1,4 +1,8 @@
-"""First-party catalog for built-in rules and their documentation metadata."""
+"""First-party catalog for built-in rules and their documentation metadata.
+
+It imports the built-in rule classes and pairs each runtime definition with the documentation published for that rule.
+That documentation draws on custom docs, related-rule links and reviewed false-positive guidance.
+"""
 
 from collections.abc import Callable
 from dataclasses import dataclass, replace
@@ -363,13 +367,13 @@ def _threshold_metadata_keys(definition: RuleDefinition) -> tuple[str, ...]:
     return ()
 
 
-# M04 review guidance for heuristic rules whose richer custom docs do not already
-# publish a false-positive shape. Each entry reflects a detector boundary covered
-# by the rule's source or tests; the runtime definition remains the single owner of
-# confidence, thresholds, and options.
+# Reviewed false-positive guidance for heuristic rules whose richer custom docs do not already publish a false-positive shape.
+#
+# Each entry pairs a detector boundary covered by the rule's source or tests with the advice a reviewer can act on.
+# The runtime definition remains the single owner of confidence, thresholds and options.
 _REVIEWED_FALSE_POSITIVE_GUIDANCE: dict[str, tuple[str, str]] = {
     "dead-code.unused-private-attribute": (
-        "A private attribute read through `getattr`, serialization, or framework reflection has no parser-visible load.",
+        "Reads in another file and accesses through `getattr`, serialization, or reflection may be invisible to the same-file scan.",
         "Keep an explicit read when practical, or suppress `dead-code.unused-private-attribute` with a reason at the reviewed declaration.",
     ),
     "design.single-implementor-protocol": (

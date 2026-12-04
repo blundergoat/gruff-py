@@ -24,7 +24,13 @@ from gruffpy.analysis.baseline import (
     apply_baseline,
     is_unreviewed_baseline_status,
 )
-from gruffpy.analysis.changed_region import is_finding_location_changed
+from gruffpy.analysis.changed_region import (
+    ChangedRegionSet,
+    changed_regions_from_git,
+    is_finding_location_changed,
+    parse_unified_diff,
+    validate_stdin_patch,
+)
 from gruffpy.analysis.report import AnalysisReport
 from gruffpy.analysis.run_diagnostic import RunDiagnostic
 from gruffpy.analysis.runner import collision_diagnostics, run_analysis
@@ -97,7 +103,7 @@ _HOOK_COMMAND_DECORATORS: tuple[Callable[[Callable[..., Any]], Callable[..., Any
         default=None,
         help='Explicit changed line ranges such as "3-3,8-10".',
     ),
-    click.option("--diff", "diff_ref", default="", help="Git ref for hook new-only comparison."),
+    click.option("--diff", "diff_ref", default="", help="Compare with a Git ref or use working-tree, staged, unstaged, or - for a patch on stdin."),
     click.option(
         "--baseline",
         "hook_baseline_path",
@@ -147,7 +153,7 @@ _HOOK_COMMAND_DECORATORS: tuple[Callable[[Callable[..., Any]], Callable[..., Any
         "--fail-on-new",
         is_flag=True,
         default=False,
-        help="Exit 1 when any published finding is new against the applied baseline.",
+        help="Exit 1 when a finding is new against a Git comparison or the applied baseline.",
     ),
     click.option(
         "--fail-on-diagnostics",
@@ -220,7 +226,7 @@ def _execute_hook(
     Args:
         changed_ranges: Explicit changed line ranges such as 3-3,8-10; None omits this filter.
             An empty string is refused instead of widening the scan.
-        diff_ref: Git ref for new-only comparison; empty when no ``--diff`` was given.
+        diff_ref: Git comparison selector or ``-`` for changed lines from stdin. Empty disables the diff.
         hook_baseline_path: Ratified baseline v3 file to apply. None skips file-based baseline matching.
         config_path: Explicit config file, or None to discover the project default.
         no_config: Whether config discovery is disabled.
@@ -247,6 +253,10 @@ def _execute_hook(
         sys.exit(2)
 
     try:
+        changed_regions = _hook_changed_regions(diff_ref, paths)
+        # A piped patch selects lines but cannot identify prior findings for a new-only gate.
+        if diff_ref == "-" and gate.fail_on_new:
+            raise BaselineError("--fail-on-new requires a Git comparison or --baseline. A patch from stdin supplies changed lines only.")
         report = _run_hook_analysis(
             paths=paths,
             config_path=config_path,
@@ -281,6 +291,7 @@ def _execute_hook(
             _with_hook_findings(report, retained_findings, collision_diagnostics(collisions)),
             paths=paths or (".",),
             changed_ranges=changed_ranges,
+            changed_regions=changed_regions,
             base_stable_identities=base_identities,
             mode=_run_mode(changed_ranges, diff_ref),
             baseline_path=str(applied_path) if applied_path is not None else None,
@@ -292,18 +303,43 @@ def _execute_hook(
         _write_stdout(render_json(config_error_payload(exc)))
         sys.exit(2)
     except BaselineError as exc:
-        # A legacy baseline passed to `--baseline` gives the agent a fatal diagnostic before any findings are published.
+        # An unusable baseline, or `--fail-on-new` with `--diff -`, gives the agent a fatal baseline diagnostic and exit 2 before any findings.
         _write_stdout(render_json(fatal_payload("baseline", str(exc))))
         click.echo(str(exc), err=True)
         sys.exit(2)
     except ValueError as exc:
-        # An invalid value such as `--changed-ranges=10-3` gives the agent an actionable range error instead of a traceback.
+        # A bad `--changed-ranges=10-3`, or stdin that is not a patch under `--diff -`, gives the agent a changed-region error and exit 2.
         _write_stdout(render_json(fatal_payload("changed-region", str(exc))))
         click.echo(str(exc), err=True)
         sys.exit(2)
 
     _write_stdout(render_json(payload))
-    sys.exit(_hook_exit_code(payload, gate, has_diff_comparison=bool(diff_ref)))
+    sys.exit(_hook_exit_code(payload, gate, has_diff_comparison=base_identities is not None))
+
+
+def _hook_changed_regions(diff_ref: str, paths: tuple[str, ...]) -> ChangedRegionSet | None:
+    """Read the changed files and lines for ``hook --diff staged``, ``unstaged`` or ``-`` before the scan starts.
+
+    Args:
+        diff_ref: Diff selector. A dash reads a patch from stdin.
+        paths: Requested source paths that limit Git diff output.
+
+    Returns:
+        Changed files and lines for these three selectors; None for any other value, so a Git ref keeps the existing base comparison.
+
+    Raises:
+        ValueError: If Git cannot read the scope, a staged file also has unstaged edits, or stdin is not a patch.
+    """
+    # Reached by `hook --diff -`: stdin that is not a unified diff stops the run with a changed-region error and exit 2.
+    if diff_ref == "-":
+        from gruffpy.cli import _read_diff_patch
+
+        patch = _read_diff_patch(diff_ref)
+        validate_stdin_patch(patch)
+        return parse_unified_diff("stdin", patch)
+    if diff_ref in {"staged", "unstaged"}:
+        return changed_regions_from_git(Path.cwd(), diff_ref, paths)
+    return None
 
 
 def _findings_before_display_filtering(report: AnalysisReport) -> tuple[Finding, ...]:
@@ -529,7 +565,7 @@ def _hook_base_identities(
 
     Args:
         paths: Requested paths to read from the base tree; empty selects its whole tree.
-        diff_ref: Git base ref, with working-tree meaning HEAD; empty disables the comparison.
+        diff_ref: Git comparison selector. A dash or an empty value skips the base scan.
         config_path: Explicit configuration file, or None to discover the working-tree default.
         no_config: Whether automatic configuration discovery is disabled.
         include_ignored: Whether default-ignored and Git-ignored base paths enter discovery.
@@ -537,14 +573,14 @@ def _hook_base_identities(
         exclude_rule: Invocation rule exclusions, shared with the working-tree scan.
 
     Returns:
-        Counts of the base tree's hook identities, or None when no diff ref was supplied.
+        Counts of the base tree's hook identities, or None without a Git comparison.
 
     Raises:
         ValueError: If Git cannot resolve or read the requested base.
         ConfigError: If the base analysis configuration cannot be loaded or validated.
     """
-    # Without `--diff`, baseline matching or a full scan supplies the hook's findings directly.
-    if diff_ref:
+    # A piped patch identifies changed lines without choosing a base tree to replay.
+    if diff_ref and diff_ref != "-":
         return stable_identities_from_git_base(
             project_root=Path.cwd(),
             paths=paths,
