@@ -68,7 +68,7 @@ Run `uv run python -m gruffpy.command.rule_docs --check docs/rules.md` to verify
 - `docs.missing-param-doc`
 - `docs.missing-raises-doc`
 - `docs.missing-readme`
-- `docs.missing-return-doc` (default off)
+- `docs.missing-return-doc`
 - `docs.stale-param-doc`
 - `docs.todo-density`
 
@@ -276,7 +276,7 @@ except ValueError:
 - Fix guidance: Address the reported unused private attribute directly, or tune this rule with an explicit project configuration override when the project has a documented exception.
 - Confidence rationale: Medium confidence: the rule uses bounded heuristics with known safe escapes.
 - Common false-positive shapes:
-  - A private attribute read through `getattr`, serialization, or framework reflection has no parser-visible load.
+  - Reads in another file and accesses through `getattr`, serialization, or reflection may be invisible to the same-file scan.
     Mitigation: Keep an explicit read when practical, or suppress `dead-code.unused-private-attribute` with a reason at the reviewed declaration.
 - Bad example: Code that triggers `dead-code.unused-private-attribute` leaves unused private attribute unaddressed.
 - Good example: Code that satisfies `dead-code.unused-private-attribute` makes unused private attribute explicit or simpler.
@@ -458,12 +458,11 @@ except ValueError:
 - Tier: `v0.1`
 - Default severity: `advisory`
 - Confidence: `medium`
-- Default enabled: no
+- Default enabled: yes
 - Rationale: `docs.missing-return-doc` protects the documentation pillar by flagging missing return documentation before it becomes costly to review, maintain, or trust.
 - Fix guidance: Address the reported missing return documentation directly, or tune this rule with an explicit project configuration override when the project has a documented exception.
 - Confidence rationale: Medium confidence: the rule uses bounded heuristics with known safe escapes.
-- Default-off reason: Opt-in: 4 of 20 judged findings were worth acting on, below the 0.60 documentation precision floor. The rule accepts recognised result prose, while fresh blind validation is still pending.
-- Options: `everyCallable` = `False`
+- Options: `everyCallable` = `True`
 - Common false-positive shapes:
   - An override can inherit its return contract from a documented Protocol or base class while omitting a local result description.
     Mitigation: Repeat the return contract locally, or suppress the rule on the reviewed override when inherited documentation is authoritative.

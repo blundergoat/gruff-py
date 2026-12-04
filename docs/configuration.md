@@ -1,5 +1,7 @@
 # Configuration
 
+The default `docs.missing-return-doc` setting checks documented callables even when they return `None`. Set the rule's `options.everyCallable` to `false` to check only public callables annotated to return a value.
+
 gruff-py works without a config file. Configuration is only needed when you
 want to ignore paths, select rules, adjust thresholds, or allow known safe
 terms.

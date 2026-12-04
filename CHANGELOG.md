@@ -2,6 +2,35 @@
 
 All notable changes to `gruff-py`. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versioning is [SemVer](https://semver.org) with the pre-1.0 caveat: while the project is on `0.MINOR.PATCH`, a minor bump (`0.1.x → 0.2.0`) is permitted to break. Every breaking change carries a `BREAKING:` marker and a migration path regardless of which component moves; the only thing pre-1.0 relaxes is the version-number signal.
 
+## [Unreleased]
+
+### Added
+
+- The hook accepts staged changes, unstaged changes, and patches piped to `--diff -`. New-only gating needs a Git comparison or baseline.
+
+### Changed
+
+- **BREAKING: unknown or retired rule IDs in `# gruff:` suppression comments now warn instead of exiting `2`** - They give a `suppression-unknown-rule` warning and the run continues, which reverses 0.6.0; a retired ID's message says to remove it from the comment. To keep blocking on them, run `hook --fail-on-diagnostics`, which exits `1` on the warning.
+
+- `size.function-length` counts code lines, including continuations in calls and literals. The Flask scan reported zero findings before and after at the default limit. Existing baseline entries still match their declarations. Review new findings before refreshing a baseline with `gruff-py analyse . --generate-baseline gruff-baseline.json`.
+
+- `docs.missing-return-doc` is on by default and checks documented public and private callables, including functions that return `None`. The Flask scan went from 0 to 185 findings for this rule. Set `rules.docs.missing-return-doc.enabled: false` to restore the previous default. With the rule enabled, `options.everyCallable: false` limits it to public callables annotated to return a value.
+
+### Fixed
+
+- Python source containing a NUL byte exits 2 with a `parse-error` diagnostic even when the file exceeds the structural scan budget.
+- `dead-code.unused-private-attribute` counts reads through any receiver in the same file, including reads of the previous value in augmented assignments.
+- With a baseline or Git base, `hook` no longer reports file- or project-level findings in files outside the selected changes.
+- `hook --diff <ref>` now reads base files whose names Git quotes, such as non-ASCII names, when it compares findings with the base.
+- Config errors explain how to migrate legacy YAML or edit TOML and how to keep active selections when removing retired rule IDs.
+- **Text piped to `--diff -` that is not a patch now fails the run** - An upstream command that failed and printed an error instead of a diff used to exit `0` with nothing checked. `analyse` now exits `2` with a `changed-region` diagnostic. An empty patch and a rename-only patch are still accepted.
+- **A staged scan refuses a file that also has unstaged edits** - `--diff=staged` matched the staged line numbers against the file on disk, so after you edited other lines of a staged file without staging them, a finding on the staged lines could move out of range and the check came back clean. It now exits `2` with one `changed-region` diagnostic naming the file, as gruff-go does; stage or stash the other edits, or use `--diff=working-tree`. An unstaged edit in a file you did not stage still blocks nothing.
+- **A patch piped to `--diff -` no longer reports unchanged code near your edit** - Only lines the patch adds now count as changed, so an ordinary `git diff` with three context lines gives the same findings as `git diff --unified=0`; before, an untouched function just above a one-line change could be reported.
+  - An added line that starts with `++` no longer hides changes further down the same file. Git prints that line as `+++`, which gruff-py read as the start of another file, so `--diff`, `--since` and piped patches could miss the changes below it.
+- **Python files that start with a byte-order mark now analyse** - Files saved with the mark, as some Windows editors do, used to fail with `invalid non-printable character U+FEFF` and exit `2`; text files also lose the mark before text checks read them.
+- **A deeply nested Python file no longer crashes the scan** - A file whose syntax tree nests more than 320 levels deep, such as a 600-term expression, now gets a `parse-error` diagnostic and keeps its text checks, so the run exits `2` with a report instead of a `RecursionError` traceback; some deeper trees that analysed before, such as a 400-term `+` chain, now get this diagnostic too.
+- **Five rules no longer crash on deeply nested expressions** - An assertion message, return annotation or class base nested about 190 brackets deep, or a comment or quoted annotation holding a long run of `-`, used to end the scan with a `RecursionError` or `MemoryError` traceback in `test-quality.static-analysis-redundant-test`, `docs.missing-return-doc`, `naming.generic-function`, `security.silent-except` or `dead-code.exported-but-unreferenced`; those rules now treat the expression as one they cannot read.
+
 ## v0.6.0 - 2026-11-29
 
 `0.6.0` is a coordinated family release: all five gruff ports now share the same machine-readable contracts, and the catalogue drops from 130 rules across 12 pillars to 94 rules across 10 pillars (67 on by default, 27 opt-in, 36 removed). `UPGRADING.md` has the migration commands and the retreat path to `0.5.x`.

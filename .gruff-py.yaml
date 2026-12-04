@@ -264,9 +264,9 @@ rules:
     enabled: true
   # Missing return documentation
   docs.missing-return-doc:
-    enabled: false
+    enabled: true
     options:
-      everyCallable: false
+      everyCallable: true
   # Stale parameter documentation
   docs.stale-param-doc:
     enabled: true

@@ -1,6 +1,6 @@
 ---
 category: rules
-last_reviewed: 2026-11-25
+last_reviewed: 2026-12-03
 ---
 
 ## Footgun: `RuleDefinition.description` is a short label, not sentence-level prose
@@ -297,6 +297,23 @@ Measured on 2026-11-25 against the external Python corpus: `pytest` stores its s
 **Prevention:** Before committing inline comments in Python files, avoid the literal substring `gruff:` (case-insensitive) anywhere in a `#` comment unless writing an actual suppression directive. Always run `uv run gruff-py analyse <modified-files> --no-baseline --fail-on advisory` after comment-clarity passes.
 
 `src/gruffpy/suppression/parser.py` (search: `_GRUFF_COMMENT_RE`) matches `\bgruff\s*:\s*(?P<body>.*)` anywhere inside a Python `#` comment token, not only at the start of the comment. Mentioning `` `gruff: disable` `` inside an explanatory comment in `src/gruffpy/rule/docs/ignore_directive_reason_rule.py` triggered `[SUPPRESSION-PARSE-ERROR] Malformed gruff suppression comment.` and exited `2` during dogfood verification on 2026-11-25.
+
+## Footgun: A Visitor That Spends More Frames Per Tree Level Lowers The Safe Parse Depth
+
+**Status:** active | **Created:** 2026-12-03 | **Evidence:** ACTUAL_MEASURED
+**Decision changed:** After adding or changing a recursive rule visitor or walker, run `uv run gruff-py analyse` on `x = a` followed by 316 `.b` attributes (tree depth 320) and confirm it reports without a traceback.
+**Trigger phase:** ACT
+**Caught at:** VERIFY
+
+`PythonFileParser.parse` in `src/gruffpy/parser/python_parser.py` (search: `MAX_SYNTAX_TREE_DEPTH = 320`) hands rules no tree deeper than 320 levels. The number is measured, not derived. Rule visitors recurse against Python's default 1,000-frame limit: `ast.NodeVisitor` spends two frames per level, and `visit_Attribute` in `src/gruffpy/rule/design/single_implementor_protocol_rule.py` adds a third.
+
+On 2026-12-03, attribute chains overflowed at depth 329 on Python 3.11 and 330 on 3.12, through both `analyse` and `hook`; method chains overflowed at 394, and every other shape tried at 491 or deeper. A visitor that spends four frames per level would overflow near depth 245, below the limit, and an uncaught `RecursionError` would end the whole scan again.
+
+`ast.parse` itself raises `RecursionError` or `MemoryError`, not `SyntaxError`, on very deep input (from a 3,000-term `+` chain on 3.11), so the parser catches both. A rule that calls `ast.parse` on text it extracts, such as a comment or a quoted annotation, must catch them too, as `_has_explanatory_comment` in `src/gruffpy/rule/security/silent_except_rule.py` (search: `except (SyntaxError, RecursionError, MemoryError)`) does.
+
+The depth limit does not protect `ast.unparse`, which spends 5-7 frames per bracket level. The tokenizer allows 200 nested brackets, so a 190-deep dict, only about 195 tree levels, overflowed `ast.unparse` in three rules on 2026-12-03. Wrap every new `ast.unparse` of user code in `except RecursionError`, as `_finding` in `src/gruffpy/rule/test_quality/static_analysis_redundant_test_rule.py` (search: `assertion = ast.get_source_segment`) does.
+
+Regression coverage: `tests/unit/parser/test_python_parser.py` (search: `def test_long_chain_within_the_depth_limit_still_parses`) checks parsing only, not the rules, which is why the manual check above is the decision this entry changes.
 
 ## Resolved Entries
 
