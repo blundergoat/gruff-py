@@ -784,12 +784,44 @@ def test_yaml_selection_rejects_unknown_values(
 
     Returns:
         None. Checks that loading an unknown selection value raises ConfigError identifying the affected list.
+        For the rules and excludeRules lists, also checks that the error tells the user to choose active replacements.
     """
     (tmp_path / ".gruff-py.yaml").write_text(f"schemaVersion: gruff-py.config.v0.1\nselection:\n  {key}:\n    - {value}\n")
     loader = ConfigLoader(tmp_path, _defaults())
 
-    with pytest.raises(ConfigError, match=message):
+    with pytest.raises(ConfigError, match=message) as error:
         loader.load()
+    if key in {"rules", "excludeRules"}:
+        assert "choose active replacements" in str(error.value)
+
+
+@pytest.mark.parametrize(
+    ("name", "config_text"),
+    [
+        ("legacy settings.yaml", "schemaVersion: gruff-py.config.v0.1\nminimumSeverity:\n  analyse: warning\n"),
+        ("legacy settings.toml", '[tool.gruff-py]\nschemaVersion = "gruff-py.config.v0.1"\nminimumSeverity = {analyse = "warning"}\n'),
+    ],
+    ids=["yaml", "toml"],
+)
+def test_legacy_gate_error_explains_recovery(tmp_path: Path, name: str, config_text: str) -> None:
+    """Tell YAML and TOML users how to move the legacy minimumSeverity gate to failOn while keeping their other settings.
+
+    Args:
+        tmp_path: Project with an explicitly named legacy config.
+        name: Filename with the extension that selects the loader.
+        config_text: Config that uses the legacy per-command minimumSeverity gate.
+
+    Returns:
+        None. Checks that the load error shows the migration command's --config and --output flags and says to rename the key to failOn.
+    """
+    path = tmp_path / name
+    path.write_text(config_text)
+
+    with pytest.raises(ConfigError, match="minimumSeverity") as error:
+        ConfigLoader(tmp_path, _defaults()).load(path)
+
+    assert "--config '.gruff-py.yaml' --output 'gruff-py.migrated.yaml'" in str(error.value)
+    assert "rename the `minimumSeverity` table or inline key to `failOn`" in str(error.value)
 
 
 def test_removed_npath_rule_pin_warns_by_default_and_raises_under_strict(tmp_path: Path):

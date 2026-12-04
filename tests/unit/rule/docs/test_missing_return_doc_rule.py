@@ -1,3 +1,11 @@
+"""Tests for the ``docs.missing-return-doc`` rule, which reports callables whose docstring never describes their result.
+
+- Default options also check private and None-returning callables.
+- Turning ``everyCallable`` off limits the rule to public functions with a return annotation.
+- Which docstring prose counts as a result description.
+- Expressions too deep for ``ast.unparse`` still get a finding instead of crashing the rule.
+"""
+
 import pytest
 
 from gruffpy.rule.docs.missing_return_doc_rule import MissingReturnDocRule
@@ -28,34 +36,36 @@ def test_non_none_return_without_section_emits():
     assert "Returns section" not in findings[0].message
 
 
-def test_none_return_skipped():
-    """Report nothing for a function annotated to return None.
+def test_private_none_return_requires_documentation_by_default():
+    """Require a return description for a private None-returning callable by default.
 
     Returns:
-        None. Checks that the rule produces no finding for the function annotated to return None.
+        None after checking that default options report ``_record`` and that turning ``everyCallable`` off reports nothing.
     """
-    src = 'def f() -> None:\n    """Side effect."""\n    print(1)\n'
-    assert MissingReturnDocRule().analyse(make_unit(src), default_ctx()) == []
+    src = 'def _record() -> None:\n    """Record the event."""\n    print(1)\n'
+    rule = MissingReturnDocRule()
+    assert [finding.symbol for finding in rule.analyse(make_unit(src), default_ctx())] == ["_record"]
+    assert rule.analyse(make_unit(src), every_callable_ctx(rule.ID, enabled=False)) == []
 
 
-def test_no_annotation_skipped():
-    """Report nothing for an unannotated function under default options.
+def test_no_annotation_skipped_in_public_only_mode():
+    """Report nothing for an unannotated function with everyCallable off.
 
     Returns:
-        None. Checks that the default rule ignores the returned value when the function has no return annotation.
+        None after checking that turning ``everyCallable`` off skips the unannotated function.
     """
     src = 'def f():\n    """Get a thing."""\n    return 1\n'
-    assert MissingReturnDocRule().analyse(make_unit(src), default_ctx()) == []
+    assert MissingReturnDocRule().analyse(make_unit(src), every_callable_ctx(MissingReturnDocRule.ID, enabled=False)) == []
 
 
-def test_private_function_skipped():
-    """Report nothing for an annotated private function under default options.
+def test_private_function_skipped_in_public_only_mode():
+    """Report nothing for an annotated private function with everyCallable off.
 
     Returns:
-        None. Checks that default options leave the private function's undocumented int result unreported.
+        None after checking that the public-only option skips the private function.
     """
     src = 'def _f() -> int:\n    """X."""\n    return 1\n'
-    assert MissingReturnDocRule().analyse(make_unit(src), default_ctx()) == []
+    assert MissingReturnDocRule().analyse(make_unit(src), every_callable_ctx(MissingReturnDocRule.ID, enabled=False)) == []
 
 
 def test_private_function_reported_with_every_callable():
@@ -72,10 +82,10 @@ def test_private_function_reported_with_every_callable():
 def test_unannotated_value_return_reported_only_with_every_callable():
     """Report an unannotated function and coroutine that return values only when ``everyCallable`` is set.
 
-    The None-returning function and the generator, which documents what it yields, stay unreported in both runs.
+    The None-returning function also reports under everyCallable. The generator documents its yields and stays quiet.
 
     Returns:
-        None. Checks for no findings by default and findings naming only fetch and plain with everyCallable enabled.
+        None after comparing findings with everyCallable off and on.
     """
     src = (
         'def plain(x):\n    """Double."""\n    return x * 2\n\n'
@@ -83,9 +93,9 @@ def test_unannotated_value_return_reported_only_with_every_callable():
         'def silent(x):\n    """Log."""\n    print(x)\n    return None\n\n'
         'def gen(x):\n    """Count.\n\n    Yields:\n        int: each value.\n    """\n    yield x\n'
     )
-    assert MissingReturnDocRule().analyse(make_unit(src), default_ctx()) == []
+    assert MissingReturnDocRule().analyse(make_unit(src), every_callable_ctx(MissingReturnDocRule.ID, enabled=False)) == []
     findings = MissingReturnDocRule().analyse(make_unit(src), every_callable_ctx(MissingReturnDocRule.ID))
-    assert sorted(f.symbol for f in findings) == ["fetch", "plain"]
+    assert sorted(f.symbol for f in findings) == ["fetch", "plain", "silent"]
 
 
 @pytest.mark.parametrize(
@@ -207,3 +217,28 @@ def lookup() -> object:
 '''
     findings = MissingReturnDocRule().analyse(make_unit(source), default_ctx())
     assert [f.symbol for f in findings] == ["lookup"]
+
+
+# 190 nested dict literals: Python still parses them, but ast.unparse runs out of recursion on them.
+_DEEP_DICT = "{1: " * 190 + "1" + "}" * 190
+
+
+@pytest.mark.parametrize(
+    "src",
+    [
+        f'def f() -> {_DEEP_DICT}:\n    """The value."""\n    return 1\n',
+        f'def f() -> int:\n    """Get a thing."""\n    return a[{_DEEP_DICT}].b\n',
+    ],
+    ids=["annotation", "returned-attribute"],
+)
+def test_expression_too_deep_to_unparse_still_needs_a_result_description(src):
+    """Report the missing result description when the annotation or returned value nests too deeply for ``ast.unparse``.
+
+    Args:
+        src: Function whose return annotation or returned attribute holds 190 nested dicts.
+
+    Returns:
+        None. Checks that the rule reports f once instead of raising RecursionError.
+    """
+    findings = MissingReturnDocRule().analyse(make_unit(src), default_ctx())
+    assert [f.symbol for f in findings] == ["f"]

@@ -1,4 +1,8 @@
-"""Regression tests for the reviewer-verification rule posture."""
+"""Regression tests for the reviewer-verification rule posture.
+
+Each table pins a rule ID to its expected posture: whether it is enabled, its severity, and its confidence.
+A failure means a rule's posture changed, which changes which findings a run reports and how they are labelled.
+"""
 
 import pytest
 
@@ -15,7 +19,7 @@ _DOCS_MISSING_POSTURE: dict[str, Posture] = {
     "docs.missing-param-doc": (True, "advisory", "medium"),
     "docs.missing-raises-doc": (True, "advisory", "low"),
     "docs.missing-readme": (True, "advisory", "medium"),
-    "docs.missing-return-doc": (False, "advisory", "medium"),
+    "docs.missing-return-doc": (True, "advisory", "medium"),
 }
 
 _SECURITY_POSTURE: dict[str, Posture] = {
