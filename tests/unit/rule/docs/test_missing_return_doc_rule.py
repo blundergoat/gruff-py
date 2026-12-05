@@ -317,3 +317,47 @@ def test_expression_too_deep_to_unparse_still_needs_a_result_description(src):
     """
     findings = MissingReturnDocRule().analyse(make_unit(src), default_ctx())
     assert [f.symbol for f in findings] == ["f"]
+
+
+def test_quoted_none_annotation_requests_the_same_remediation():
+    """Report the same missing None description for either annotation form.
+
+    Returns:
+        None. Checks that quoted and unquoted None annotations receive the same message and remediation.
+    """
+    source = 'def record() -> None:\n    """Record the event."""\n    print(1)\n'
+    rule = MissingReturnDocRule()
+    direct = rule.analyse(make_unit(source), default_ctx())
+    quoted = rule.analyse(make_unit(source.replace("-> None", '-> "None"')), default_ctx())
+    assert len(direct) == 1 and direct[0].message == quoted[0].message
+    assert direct[0].remediation == quoted[0].remediation
+
+
+@pytest.mark.parametrize(
+    "shadow",
+    [
+        "match value:\n    case cached: pass",
+        "match value:\n    case [*cached]: pass",
+        "match value:\n    case {**cached}: pass",
+        "if enabled:\n    from plugins import *",
+    ],
+)
+def test_shadowed_cached_property_is_not_a_trusted_decorator(shadow):
+    """Keep the missing-return finding when pattern captures or a wildcard import can replace the alias.
+
+    Args:
+        shadow: Source fragment that can rebind the imported decorator.
+
+    Returns:
+        None. Checks that the decorated method still receives the finding.
+    """
+    source = f'''from functools import cached_property as cached
+{shadow}
+
+class Table:
+    @cached
+    def rows(self) -> int:
+        """Number of rows."""
+        return len(self.data)
+'''
+    assert [f.symbol for f in MissingReturnDocRule().analyse(make_unit(source), default_ctx())] == ["Table.rows"]

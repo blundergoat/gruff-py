@@ -19,6 +19,7 @@ from gruffpy.analysis.changed_region import (
     filter_findings_for_changed_regions,
     parse_explicit_ranges,
     parse_unified_diff,
+    validate_stdin_patch,
 )
 from gruffpy.finding.confidence import Confidence
 from gruffpy.finding.finding import Finding
@@ -273,6 +274,25 @@ def test_symbol_scope_keeps_findings_for_deletion_only_hunk() -> None:
     assert result.suppressed_count == 0
 
 
+def test_metadata_only_changes_select_surviving_files_without_inventing_lines() -> None:
+    """Review a changed mode, rename, copy or empty addition even when Git supplies no line numbers.
+
+    Returns:
+        None. Checks the selected filenames and whole-file scope of an empty addition.
+    """
+    patch = (
+        "diff --git a/run b/tool.py b/run b/tool.py\nold mode 100644\nnew mode 100755\n"
+        'diff --git a/old.txt "b/a/caf\\303\\251.py"\nsimilarity index 100%\nrename from old.txt\nrename to "a/caf\\303\\251.py"\n'
+        "diff --git a/old.txt b/b/copied.py\nsimilarity index 100%\ncopy from old.txt\ncopy to b/copied.py\n"
+        "diff --git a/new.py b/new.py\nnew file mode 100644\nindex 0000000..e69de29\n"
+        "diff --git a/gone.py b/gone.py\ndeleted file mode 100644\nindex e69de29..0000000\n"
+    )
+    validate_stdin_patch(patch)
+    changed = parse_unified_diff("stdin", patch)
+    assert changed.ranges_by_file == {"run b/tool.py": (), "a/café.py": (), "b/copied.py": (), "new.py": ()}
+    assert changed.whole_files == frozenset({"new.py"})
+
+
 def test_quoted_diff_path_is_decoded_without_the_b_prefix() -> None:
     """Decode a C-quoted, octal-escaped diff path to its UTF-8 name without the b/ prefix.
 
@@ -486,3 +506,89 @@ def _finding(
         end_line=end_line,
         symbol=symbol,
     )
+
+
+@pytest.mark.parametrize("body", ["", "-one\n", "@@ -4 +4 @@\n-a\n+b\n", "-one\n+two\n+three\n", "-one\n+two\n@@ -4 +4 @@\n"])
+def test_stdin_rejects_hunks_with_incorrect_line_counts(body: str) -> None:
+    """Reject a short, interrupted or overfull hunk, including one after a valid first hunk.
+
+    Args:
+        body: Patch text following a header that promises one old line and one new line.
+
+    Returns:
+        None. Expects a hunk diagnostic.
+    """
+    with pytest.raises(ValueError, match="unified diff hunk"):
+        validate_stdin_patch("--- a/app.py\n+++ b/app.py\n@@ -1 +1 @@\n" + body)
+
+
+def test_stdin_accepts_complete_hunks_and_no_newline_markers() -> None:
+    """Check both hunk counters when a Git no-newline marker separates the old and new lines.
+
+    Returns:
+        None. The marker must consume zero source lines.
+    """
+    validate_stdin_patch("--- a/app.py\n+++ b/app.py\n@@ -1 +1 @@\n-a\n\\ No newline at end of file\n+b\n\\ No newline at end of file\n")
+
+
+def test_stdin_accepts_suppressed_blank_context_and_format_patch_footer() -> None:
+    """Check a Git patch with an empty context line and an email footer.
+
+    Returns:
+        None. Removing the context line must make the hunk incomplete.
+    """
+    header = "--- a/app.py\n+++ b/app.py\n@@ -1,2 +1,2 @@\n"
+    patch = header + "-old\n+new\n\n"
+    validate_stdin_patch(patch + "-- \n2.39.5\n")
+    assert parse_unified_diff("stdin", patch).ranges_by_file == {"app.py": (LineRange(1, 1),)}
+    with pytest.raises(ValueError, match="incomplete unified diff hunk"):
+        validate_stdin_patch(patch[:-1])
+
+
+@pytest.mark.parametrize(
+    "tail",
+    [
+        "--- a/other.py\n",
+        "--- a/other.py\n+++ b/other.py\n",
+        "diff --git a/other.py b/other.py\nindex 123..456 100644\n",
+        "--- a/other.py\n+++ b/other.py\ndiff --git a/third.py b/third.py\nold mode 100644\nnew mode 100755\n",
+    ],
+)
+def test_stdin_rejects_unfinished_file_after_a_complete_change(tail: str) -> None:
+    """A prior valid hunk cannot satisfy the following file's unfinished headers.
+
+    Args:
+        tail: Incomplete file section appended to a valid patch.
+
+    Returns:
+        None. Expects a diagnostic for the unfinished file.
+    """
+    with pytest.raises(ValueError, match="incomplete unified diff file"):
+        validate_stdin_patch("--- a/app.py\n+++ b/app.py\n@@ -1 +1 @@\n-old\n+new\n" + tail)
+
+
+@pytest.mark.parametrize("change", ["rename", "chmod", "delete"])
+def test_staged_metadata_change_refuses_overlapping_worktree_edit(tmp_path: Path, change: str) -> None:
+    """Reject unstaged content edits even when the staged change supplied no text hunks.
+
+    Args:
+        tmp_path: Temporary repository containing the staged and working copies.
+        change: Git operation used to stage the metadata change.
+
+    Returns:
+        None. Expects the staged comparison to identify the conflicting file.
+    """
+    _repository_with_staged_sample(tmp_path)
+    target = tmp_path / "other.py"
+    # A staged rename or mode change has no edited hunk but can still overlap an unstaged content edit.
+    if change == "rename":
+        subprocess.run(["git", "mv", "other.py", "renamed.py"], cwd=tmp_path, check=True)
+        target = tmp_path / "renamed.py"
+    elif change == "delete":
+        subprocess.run(["git", "rm", "other.py"], cwd=tmp_path, check=True)
+    else:
+        target.chmod(0o755)
+        subprocess.run(["git", "add", "other.py"], cwd=tmp_path, check=True)
+    target.write_text("OTHER = 2\n")
+    with pytest.raises(ValueError, match="also has unstaged edits"):
+        changed_regions_from_git(tmp_path, "staged", ())

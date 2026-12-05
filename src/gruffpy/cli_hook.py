@@ -27,9 +27,8 @@ from gruffpy.analysis.baseline import (
 from gruffpy.analysis.changed_region import (
     ChangedRegionSet,
     changed_regions_from_git,
+    changed_regions_from_stdin,
     is_finding_location_changed,
-    parse_unified_diff,
-    validate_stdin_patch,
 )
 from gruffpy.analysis.report import AnalysisReport
 from gruffpy.analysis.run_diagnostic import RunDiagnostic
@@ -259,7 +258,10 @@ def _execute_hook(
         # A piped patch selects lines but cannot identify prior findings for a new-only gate.
         if diff_ref == "-" and gate.fail_on_new:
             raise BaselineError("--fail-on-new requires a Git comparison or --baseline. A patch from stdin supplies changed lines only.")
+        # A Git or stdin diff supplies the files to parse. Explicit line ranges use the requested scan paths.
+        changed_source_files = frozenset(changed_regions.changed_files) if changed_regions is not None and changed_ranges is None else None
         report = _run_hook_analysis(
+            source_file_scope=changed_source_files,
             project_root=project_root,
             paths=scan_paths,
             config_path=config_path,
@@ -268,11 +270,13 @@ def _execute_hook(
             exclude_rule=exclude_rule,
             deep_scan_budget=deep_scan_budget,
         )
-        # A fatal live scan offers its own diagnostics; comparing a Git base or baseline could mask the input failure.
-        base_identities = (
-            _hook_base_identities(
+        base_identities: Counter[str] | None = None
+        # Preserve a fatal live diagnostic, such as a syntax error in a changed file, before attempting the Git comparison.
+        if report.exit_code != 2:
+            base_identities = _hook_base_identities(
                 project_root=project_root,
                 paths=scan_paths,
+                source_file_scope=changed_source_files,
                 diff_ref=diff_ref,
                 config_path=config_path,
                 no_config=no_config,
@@ -280,9 +284,6 @@ def _execute_hook(
                 deep_scan_budget=deep_scan_budget,
                 exclude_rule=exclude_rule,
             )
-            if report.exit_code != 2
-            else None
-        )
         applied_path = _path_for_root(project_root, hook_baseline_path) if report.exit_code != 2 else None
         findings = _findings_before_display_filtering(report) if report.exit_code != 2 else ()
         retained_findings, baseline_statuses, collisions = _apply_hook_baseline(
@@ -341,8 +342,7 @@ def _hook_changed_regions(project_root: Path, diff_ref: str, paths: tuple[str, .
         from gruffpy.cli import _read_diff_patch
 
         patch = _read_diff_patch(diff_ref)
-        validate_stdin_patch(patch)
-        return parse_unified_diff("stdin", patch)
+        return changed_regions_from_stdin(project_root, patch)
     if diff_ref in {"staged", "unstaged"}:
         return changed_regions_from_git(project_root, diff_ref, paths)
     return None
@@ -517,6 +517,7 @@ def _split_repeated_csv(values: tuple[str, ...]) -> tuple[str, ...]:
 
 def _run_hook_analysis(
     *,
+    source_file_scope: frozenset[str] | None,
     project_root: Path,
     paths: tuple[str, ...],
     config_path: Path | None,
@@ -529,6 +530,7 @@ def _run_hook_analysis(
 
     Args:
         project_root: Reporting root shared with analyse and the base comparison.
+        source_file_scope: Files selected by the diff. None leaves discovery unrestricted and an empty set skips parsing.
         paths: Source paths resolved for that root.
         config_path: Explicit configuration file, or None for discovery when configuration loading is enabled.
         no_config: Uses registry defaults when true. An explicit config_path with this flag records a config-error diagnostic.
@@ -544,6 +546,7 @@ def _run_hook_analysis(
     """
     return run_analysis(
         AnalysisRunRequest(
+            source_file_scope=source_file_scope,
             paths=paths,
             config_path=config_path,
             no_config=no_config,
@@ -563,6 +566,7 @@ def _hook_base_identities(
     *,
     project_root: Path,
     paths: tuple[str, ...],
+    source_file_scope: frozenset[str] | None,
     diff_ref: str,
     config_path: Path | None,
     no_config: bool,
@@ -577,6 +581,7 @@ def _hook_base_identities(
     Args:
         project_root: Same root used to identify findings in the live scan.
         paths: Requested paths to read from the base tree; empty selects its whole tree.
+        source_file_scope: Files to compare in Git. None uses the requested paths and an empty set has no prior findings.
         diff_ref: Git comparison selector. A dash or an empty value skips the base scan.
         config_path: Explicit configuration file, or None to discover the working-tree default.
         no_config: Whether automatic configuration discovery is disabled.
@@ -593,6 +598,12 @@ def _hook_base_identities(
     """
     # A piped patch identifies changed lines without choosing a base tree to replay.
     if diff_ref and diff_ref != "-":
+        # Compare the same changed files in the base revision so unrelated files cannot affect the hook.
+        if source_file_scope is not None:
+            # An empty diff has no prior findings to subtract.
+            if not source_file_scope:
+                return Counter()
+            paths = tuple(sorted(source_file_scope))
         return stable_identities_from_git_base(
             project_root=project_root,
             paths=paths,

@@ -1,4 +1,8 @@
-"""End-to-end tests: ``paths.ignore`` authority across modes, plus the ``check-ignore`` command."""
+"""Check which paths the CLI excludes from analysis.
+
+Compare the check-ignore verdict with the files analyse scans in the test project.
+The fixtures also check the exit codes callers receive for an ignored path, a path they can scan, and a missing operand.
+"""
 
 import json
 from pathlib import Path
@@ -9,7 +13,7 @@ from click.testing import CliRunner
 from gruffpy.cli import main
 
 _FLAGGABLE_MODULE = "import os\n\n\ndef process(a, b, c, d, e, f, g, h):\n    result = a + b\n    return result\n"
-_DIFF_TOUCHING_IGNORED = "diff --git a/skipme/bad.py b/skipme/bad.py\n--- a/skipme/bad.py\n+++ b/skipme/bad.py\n@@ -1 +1,2 @@\n+import sys\n"
+_DIFF_TOUCHING_IGNORED = "diff --git a/skipme/bad.py b/skipme/bad.py\n--- a/skipme/bad.py\n+++ b/skipme/bad.py\n@@ -0,0 +1 @@\n+import sys\n"
 
 
 def _write(path: Path, text: str = "") -> None:

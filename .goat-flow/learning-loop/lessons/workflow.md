@@ -19,8 +19,6 @@ results describe observed behavior only: use `RED no-repro` when the baseline
 complies and `stay-GREEN smoke` for a later passing rerun. Do not claim
 bulletproofing without three consecutive max-pressure passes after a real RED.
 
-TDD evidence: the local 2026-08-06 goat-plan and goat-critique TDD session logs.
-
 ## Lesson: Always run `git status` before suggesting a commit message
 
 **Created:** 2026-05-27

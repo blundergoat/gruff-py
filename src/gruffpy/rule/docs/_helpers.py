@@ -216,8 +216,7 @@ def signature_param_names(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> list[st
 def has_none_only_return(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
     """Return whether a function's return annotation is exactly None.
 
-    Used by docs.missing-return-doc to skip functions annotated as returning None.
-    With everyCallable enabled, unannotated functions can still be checked when their body returns or yields a value.
+    With everyCallable enabled, the rule asks documented procedures to say they return None. Turning it off skips procedures.
 
     Args:
         fn: Function node whose return annotation should be inspected.
@@ -226,9 +225,11 @@ def has_none_only_return(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
         True for an explicit None annotation; False when the annotation is absent or different.
     """
     annotation = fn.returns
+    # Without an annotation the caller must inspect the body to distinguish a procedure from a value-returning function.
     if annotation is None:
         return False
-    if isinstance(annotation, ast.Constant) and annotation.value is None:
+    # Quoting None in a forward annotation leaves the documentation requirement unchanged.
+    if isinstance(annotation, ast.Constant) and (annotation.value is None or annotation.value == "None"):
         return True
     return isinstance(annotation, ast.Name) and annotation.id == "None"
 

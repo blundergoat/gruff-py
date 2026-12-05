@@ -1,16 +1,7 @@
-"""Python dynamism allowlist.
+"""Recognise Python declarations that can be in use without a direct call in the source.
 
-Helper used by dead-code and waste rules to suppress false positives caused
-by Python's dynamic patterns: pytest fixtures, Click commands, Flask/FastAPI
-routes, abstract base classes, Protocols, dataclasses, and ``__all__``
-re-exports.
-
-Each predicate is intentionally conservative - false negatives (missed
-exemptions) are user-tunable via per-rule config; false positives are not
-(they erode trust in the analyser, per `gruff-py/.goat-flow/learning-loop/footguns/`).
-
-Each predicate takes the AST node plus optional context and returns True
-when the node should be treated as "active" by the calling rule.
+Dead-code and waste rules consult these helpers for pytest fixtures, framework callbacks, abstract methods, protocols, dataclasses and re-exports.
+Each predicate uses the parsed declaration and its available context to decide whether the calling rule can treat it as active.
 """
 
 import ast
@@ -126,10 +117,18 @@ def unambiguous_module_imports(tree: ast.AST, *, module: str | None = None) -> d
             blocked.add(descendant.id)
         elif isinstance(descendant, ast.arg):
             blocked.add(descendant.arg)
-        elif isinstance(descendant, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef | ast.ExceptHandler):
-            if descendant.name is not None:
-                blocked.add(descendant.name)
+        elif (
+            isinstance(descendant, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef | ast.ExceptHandler | ast.MatchAs | ast.MatchStar)
+            and descendant.name is not None
+        ):
+            # A named capture or declaration can replace an imported decorator. Anonymous patterns leave the binding alone.
+            blocked.add(descendant.name)
+        elif isinstance(descendant, ast.MatchMapping) and descendant.rest is not None:
+            blocked.add(descendant.rest)
         elif isinstance(descendant, ast.Import | ast.ImportFrom) and descendant not in imports:
+            # A wildcard import can replace any alias, so the scan can no longer credit a decorator by its imported name.
+            if any(alias.name == "*" for alias in descendant.names):
+                return {}
             blocked.update(alias.asname or alias.name.split(".")[0] for alias in descendant.names)
     return {local: target for local, target in bindings.items() if local not in blocked}
 

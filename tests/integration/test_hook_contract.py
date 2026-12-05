@@ -1049,3 +1049,101 @@ def _git(*args: str) -> None:
         subprocess.CalledProcessError: Git exits non-zero.
     """
     subprocess.run([_GIT or "git", *args], check=True, capture_output=True, text=True)
+
+
+@pytest.mark.parametrize("mode", ["staged", "unstaged"])
+def test_nested_hook_diff_limits_live_and_base_scans(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str) -> None:
+    """Report a changed finding under a nested project while ignoring unrelated broken files in both trees.
+
+    Args:
+        tmp_path: Git repository containing the nested project.
+        monkeypatch: Runs Git and the hook from the nested working directory.
+        mode: Checks either staged or unstaged edits.
+
+    Returns:
+        None. Checks that only the changed file is analysed and its new finding fails the hook.
+    """
+    monkeypatch.chdir(tmp_path)
+    _git("init")
+    project = tmp_path / "nested"
+    project.mkdir()
+    monkeypatch.chdir(project)
+    (project / "pyproject.toml").write_text("")
+    (project / "unrelated.py").write_text("def broken(:\n")
+    target = project / "app.py"
+    target.write_text('"""Server."""\n')
+    _git("add", ".")
+    _git("-c", "user.name=Tests", "-c", "user.email=tests@example.invalid", "commit", "-m", "nested")
+    target.write_text(target.read_text() + 'app.run(host="0.0.0.0")\n')
+    # Only the staged variant copies the edited file into the index before running the hook.
+    if mode == "staged":
+        _git("add", "app.py")
+    result = _invoke_hook("--no-config", "--diff", mode, "--fail-on", "none", "--fail-on-new")
+    assert result.exit_code == 1, result.output
+    payload = json.loads(result.stdout)
+    assert payload["run"]["analysedFiles"] == 1
+    assert any(f["file"] == "app.py" for f in payload["findings"])
+
+
+def test_first_staged_hook_uses_empty_base(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Treat a finding in the first staged file as new before the repository has a commit.
+
+    Args:
+        tmp_path: Directory for the new Git repository.
+        monkeypatch: Runs Git and the hook inside that repository.
+
+    Returns:
+        None. Checks that the first staged finding fails the new-finding gate.
+    """
+    monkeypatch.chdir(tmp_path)
+    _git("init")
+    (tmp_path / "app.py").write_text('"""Server."""\napp.run(host="0.0.0.0")\n')
+    _git("add", "app.py")
+    result = _invoke_hook("--no-config", "--diff", "staged", "--fail-on", "none", "--fail-on-new")
+    assert result.exit_code == 1, result.output
+    assert json.loads(result.stdout)["findings"]
+
+
+def test_empty_stdin_patch_skips_unrelated_broken_source(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """An empty patch analyses zero files even if a source in the requested directory cannot parse.
+
+    Args:
+        tmp_path: Directory containing the unparseable source file.
+        monkeypatch: Runs the hook from that directory.
+
+    Returns:
+        None. Checks that the hook succeeds and reports zero analysed files.
+    """
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "unrelated.py").write_text("def broken(:\n")
+    result = _invoke_hook("--no-config", "--diff", "-", stdin="")
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.stdout)["run"]["analysedFiles"] == 0
+
+
+@pytest.mark.parametrize("command", ["analyse", "hook"])
+def test_piped_git_patch_selects_only_the_nested_package(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, command: str) -> None:
+    """A repository-level change with the same name must not select an unchanged file in the nested package.
+
+    Args:
+        tmp_path: Repository containing the package and a same-named file at its root.
+        monkeypatch: Switches from the repository root to the package before running Git and Gruff.
+        command: CLI entry point that reads the patch, either analyse or hook.
+
+    Returns:
+        None. Checks that only the changed package file produces a finding.
+    """
+    package = tmp_path / "package"
+    package.mkdir()
+    (package / "pyproject.toml").touch()
+    monkeypatch.chdir(tmp_path)
+    _git("init")
+    for file in [tmp_path / "root.py", package / "inside.py", package / "root.py"]:
+        file.write_text('app.run(host="0.0.0.0")\n')
+    _git("add", "root.py", "package/inside.py")
+    monkeypatch.chdir(package)
+    patch = subprocess.run(["git", "diff", "--cached"], check=True, capture_output=True, text=True).stdout
+    result = CliRunner().invoke(main, [command, "--diff", "-", "--format", "json", "--no-config", "--fail-on", "none"], input=patch)
+    assert result.exit_code == 0, result.output
+    findings = json.loads(result.stdout)["findings"]
+    assert {row["file"] for row in findings} == {"inside.py"}

@@ -59,11 +59,17 @@ Use `--baseline <path>` with a `gruff.baseline.v3` file from
 `analyse --generate-baseline`. To compare against Git, use `--diff <ref>` for
 a named base, `--diff working-tree` or `--diff staged` for `HEAD`, or
 `--diff unstaged` for the index. A staged run refuses a file that also has
-unstaged edits. Git comparisons keep findings beyond the base occurrence count
+unstaged edits, including a file recreated after its deletion was staged. Before the first commit, a staged scan treats all findings in
+staged files as new. Keep the checkout and index stable until the hook exits
+so the changed lines, source files, and comparison base describe the same edit.
+Git comparisons keep findings beyond the base occurrence count
 and publish them with `baselineStatus: null`.
 
 `--diff -` reads a unified patch from stdin and reports findings on changed
-lines. A valid empty patch selects no lines. With a piped patch, use
+lines. In a nested project, pipe Git’s default repository-relative diff. Only paths inside the selected project count.
+Plain unified patches without `diff --git` headers use project-relative paths. A valid empty patch selects no lines. When piping a patch, check the
+producer's exit status (for example, with Bash `set -o pipefail`) and analyze
+the checkout used to generate it. With a piped patch, use
 `--fail-on <severity>` to gate the reported findings. `--fail-on-new` with
 `--diff -` exits 2 because that gate needs a comparison base. For new-only
 gating, run the hook with a Git comparison or with `--baseline`. A baseline

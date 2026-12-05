@@ -26,12 +26,11 @@ from gruffpy.analysis.changed_region import (
     CHANGED_REGION_DIAGNOSTIC_TYPE,
     ChangedRegionSet,
     changed_regions_from_git,
+    changed_regions_from_stdin,
     filter_findings_for_changed_regions,
     filter_sources_for_changed_regions,
     is_finding_location_changed,
     parse_explicit_ranges,
-    parse_unified_diff,
-    validate_stdin_patch,
 )
 from gruffpy.analysis.report import AnalysisReport, MachineReportContext, ReportExtensions
 from gruffpy.analysis.run_diagnostic import RunDiagnostic
@@ -141,6 +140,7 @@ def run_analysis(request: AnalysisRunRequest) -> AnalysisReport:
         since=request.since,
         diff_mode=request.diff_mode,
         diff_patch=request.diff_patch,
+        source_file_scope=request.source_file_scope,
         diagnostics=diagnostics,
     )
     scan_scope = _resolve_scan_scope(request, changed, discovery_result, units)
@@ -437,6 +437,7 @@ def _discover_and_parse_sources(
     since: str,
     diff_mode: str,
     diff_patch: str,
+    source_file_scope: frozenset[str] | None,
     diagnostics: list[RunDiagnostic],
 ) -> tuple[
     SourceDiscoveryResult,
@@ -457,6 +458,7 @@ def _discover_and_parse_sources(
         since: Git ref from the since option; empty when not given.
         diff_mode: Diff option value: a dash means diff_patch holds the patch read from standard input, any other non-empty value is a Git selector,
             and empty means no diff mode.
+        source_file_scope: Hook-selected project-relative paths to parse before line filtering.
         diff_patch: Unified diff text. Without explicit ranges, a dash parses it as stdin and non-empty text takes precedence over Git selectors.
             Empty text with a dash selects no files. In other modes, empty text leaves scope selection to the other options.
         diagnostics: Receives changed-region, input and parser diagnostics in that order.
@@ -482,6 +484,9 @@ def _discover_and_parse_sources(
         diff_patch=diff_patch,
         diagnostics=diagnostics,
     )
+    # A supplied file set limits parsing. An empty patch must skip even a broken source file elsewhere in the project.
+    if source_file_scope is not None:
+        discovery_result = replace(discovery_result, files=tuple(file for file in discovery_result.files if file.display_path in source_file_scope))
     if changed.active and changed_ranges is None:
         discovery_result = replace(
             discovery_result,
@@ -535,12 +540,8 @@ def _resolve_changed_regions(
         if changed_ranges is not None:
             return parse_explicit_ranges(source_paths, changed_ranges)
         # Text that is not a patch, such as an upstream command's error message, is refused instead of scanning nothing.
-        if diff_mode == "-":
-            validate_stdin_patch(diff_patch)
-            return parse_unified_diff("stdin", diff_patch)
-        if diff_patch:
-            validate_stdin_patch(diff_patch)
-            return parse_unified_diff("stdin", diff_patch)
+        if diff_mode == "-" or diff_patch:
+            return changed_regions_from_stdin(project_root, diff_patch)
         if since:
             return changed_regions_from_git(project_root, since, paths)
         if diff_mode:
@@ -777,7 +778,7 @@ def _resolve_scan_scope(
         The scope label partial-scope or full-project.
     """
     # A broken input, such as a symlink loop, or an active diff or patch leaves the scan without complete project context.
-    if discovery_result.has_input_errors() or (changed.active and request.changed_ranges is None):
+    if request.source_file_scope is not None or discovery_result.has_input_errors() or (changed.active and request.changed_ranges is None):
         return "partial-scope"
     scope = _scan_scope(request.paths, request.project_root)
     # A syntax error or a budget limit can leave Python source out of cross-file checks.

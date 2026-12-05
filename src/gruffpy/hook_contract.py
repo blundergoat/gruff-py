@@ -523,6 +523,9 @@ def stable_identities_from_git_base(
     # Unstaged edits compare with the index: an empty ref makes the base listing and blob reads use staged content.
     if diff_ref == "unstaged":
         base_ref = ""
+    # Before the first commit there is no HEAD. Every finding in the staged files is new.
+    if diff_ref == "staged" and not _git_bytes(project_root, ["rev-parse", "--revs-only", "HEAD"]).strip():
+        return Counter()
     relative_paths = _project_relative_git_paths(project_root, paths)
     with tempfile.TemporaryDirectory(prefix="gruff-hook-base-") as tmp:
         base_root = Path(tmp)
