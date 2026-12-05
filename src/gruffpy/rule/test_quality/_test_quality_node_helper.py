@@ -19,14 +19,14 @@ Public surface:
 
 import ast
 from collections.abc import Iterator
-from weakref import WeakKeyDictionary
+from typing import cast
 
 from gruffpy.parser.analysis_unit import AnalysisUnit
 from gruffpy.rule.test_quality._test_quality_scope import TestScope, TestScopeKind
 
 ScopeMap = dict[ast.FunctionDef | ast.AsyncFunctionDef, TestScope]
 
-_scope_cache: WeakKeyDictionary[ast.AST, ScopeMap] = WeakKeyDictionary()
+_SCOPE_CACHE_ATTR = "_gruffpy_test_scopes"
 _compute_counter = {"count": 0}
 
 
@@ -45,12 +45,13 @@ def scopes_for_unit(unit: AnalysisUnit) -> ScopeMap:
     tree = unit.tree
     if tree is None:
         return {}
-    cached = _scope_cache.get(tree)
-    if cached is not None:
-        return cached
-    file_is_conftest = unit.file.display_path.endswith("conftest.py")
+    # Scope keys link back to the root through their parents. Keep the map on that root so both can be collected.
+    cached = getattr(tree, _SCOPE_CACHE_ATTR, None)
+    if isinstance(cached, dict):
+        return cast(ScopeMap, cached)
+    file_is_conftest = unit.file.display_path.replace("\\", "/").rsplit("/", 1)[-1] == "conftest.py"
     computed = _compute_scopes(tree, file_is_conftest)
-    _scope_cache[tree] = computed
+    setattr(tree, _SCOPE_CACHE_ATTR, computed)
     _compute_counter["count"] += 1
     return computed
 

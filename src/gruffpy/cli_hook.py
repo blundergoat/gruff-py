@@ -245,7 +245,7 @@ def _execute_hook(
             Otherwise uses the gate-selected exit code.
     """
     # Lazy import avoids a cli <-> cli_hook import cycle at module load.
-    from gruffpy.cli import _write_stdout
+    from gruffpy.cli import _path_for_root, _project_root_from_targets, _targets_for_root, _write_stdout
 
     # The hook uses one comparison source so each finding has a clear reason for staying visible.
     if hook_baseline_path is not None and diff_ref:
@@ -253,12 +253,15 @@ def _execute_hook(
         sys.exit(2)
 
     try:
-        changed_regions = _hook_changed_regions(diff_ref, paths)
+        project_root = _project_root_from_targets(paths)
+        scan_paths = _targets_for_root(project_root, paths)
+        changed_regions = _hook_changed_regions(project_root, diff_ref, scan_paths)
         # A piped patch selects lines but cannot identify prior findings for a new-only gate.
         if diff_ref == "-" and gate.fail_on_new:
             raise BaselineError("--fail-on-new requires a Git comparison or --baseline. A patch from stdin supplies changed lines only.")
         report = _run_hook_analysis(
-            paths=paths,
+            project_root=project_root,
+            paths=scan_paths,
             config_path=config_path,
             no_config=no_config,
             include_ignored=include_ignored,
@@ -268,7 +271,8 @@ def _execute_hook(
         # A fatal live scan offers its own diagnostics; comparing a Git base or baseline could mask the input failure.
         base_identities = (
             _hook_base_identities(
-                paths=paths,
+                project_root=project_root,
+                paths=scan_paths,
                 diff_ref=diff_ref,
                 config_path=config_path,
                 no_config=no_config,
@@ -279,12 +283,13 @@ def _execute_hook(
             if report.exit_code != 2
             else None
         )
-        applied_path = hook_baseline_path if report.exit_code != 2 else None
+        applied_path = _path_for_root(project_root, hook_baseline_path) if report.exit_code != 2 else None
         findings = _findings_before_display_filtering(report) if report.exit_code != 2 else ()
         retained_findings, baseline_statuses, collisions = _apply_hook_baseline(
             findings,
             applied_path,
-            paths=paths or (".",),
+            project_root=project_root,
+            paths=scan_paths or (".",),
             changed_ranges=changed_ranges,
         )
         payload = hook_payload(
@@ -317,10 +322,11 @@ def _execute_hook(
     sys.exit(_hook_exit_code(payload, gate, has_diff_comparison=base_identities is not None))
 
 
-def _hook_changed_regions(diff_ref: str, paths: tuple[str, ...]) -> ChangedRegionSet | None:
+def _hook_changed_regions(project_root: Path, diff_ref: str, paths: tuple[str, ...]) -> ChangedRegionSet | None:
     """Read the changed files and lines for ``hook --diff staged``, ``unstaged`` or ``-`` before the scan starts.
 
     Args:
+        project_root: Reporting root used by the live scan and Git comparison.
         diff_ref: Diff selector. A dash reads a patch from stdin.
         paths: Requested source paths that limit Git diff output.
 
@@ -338,7 +344,7 @@ def _hook_changed_regions(diff_ref: str, paths: tuple[str, ...]) -> ChangedRegio
         validate_stdin_patch(patch)
         return parse_unified_diff("stdin", patch)
     if diff_ref in {"staged", "unstaged"}:
-        return changed_regions_from_git(Path.cwd(), diff_ref, paths)
+        return changed_regions_from_git(project_root, diff_ref, paths)
     return None
 
 
@@ -398,6 +404,7 @@ def _apply_hook_baseline(
     findings: tuple[Finding, ...],
     baseline_path: Path | None,
     *,
+    project_root: Path,
     paths: tuple[str, ...] = (),
     changed_ranges: str | None = None,
 ) -> tuple[tuple[Finding, ...], dict[int, str], tuple[BaselineCollision, ...]]:
@@ -407,6 +414,7 @@ def _apply_hook_baseline(
 
     Args:
         findings: Findings this run produced; an empty tuple still validates the baseline file when one is named.
+        project_root: Root used by the live scan and its baseline identities.
         baseline_path: File the caller named via ``--baseline``, or None to skip file-based baseline matching.
         paths: Requested hook paths used to anchor explicit ``--changed-ranges``; empty falls back to finding paths only.
         changed_ranges: Explicit ``--changed-ranges`` text; untouched lines spend baseline credit first when set, while None uses line order.
@@ -426,7 +434,7 @@ def _apply_hook_baseline(
     changed = changed_region_for_hook(findings, paths, changed_ranges) if changed_ranges is not None else None
     is_changed = (lambda finding: is_finding_location_changed(finding, changed)) if (changed is not None and changed.active) else None
     result = apply_baseline(
-        project_root=Path.cwd(),
+        project_root=project_root,
         path=baseline_path,
         findings=findings,
         source="explicit",
@@ -509,6 +517,7 @@ def _split_repeated_csv(values: tuple[str, ...]) -> tuple[str, ...]:
 
 def _run_hook_analysis(
     *,
+    project_root: Path,
     paths: tuple[str, ...],
     config_path: Path | None,
     no_config: bool,
@@ -519,7 +528,8 @@ def _run_hook_analysis(
     """Analyse the working tree for hook output with baseline matching disabled.
 
     Args:
-        paths: Requested source paths; an empty tuple selects the current directory.
+        project_root: Reporting root shared with analyse and the base comparison.
+        paths: Source paths resolved for that root.
         config_path: Explicit configuration file, or None for discovery when configuration loading is enabled.
         no_config: Uses registry defaults when true. An explicit config_path with this flag records a config-error diagnostic.
         include_ignored: Whether default-ignored and Git-ignored paths enter discovery.
@@ -540,7 +550,7 @@ def _run_hook_analysis(
             output=OutputFormat.JSON,
             fail_threshold=FailThreshold.NONE,
             include_ignored=include_ignored,
-            project_root=Path.cwd(),
+            project_root=project_root,
             display_filter=FindingDisplayFilter(),
             baseline=BaselineOptions(disabled=True),
             execution_exclude_rules=_split_repeated_csv(exclude_rule),
@@ -551,6 +561,7 @@ def _run_hook_analysis(
 
 def _hook_base_identities(
     *,
+    project_root: Path,
     paths: tuple[str, ...],
     diff_ref: str,
     config_path: Path | None,
@@ -564,6 +575,7 @@ def _hook_base_identities(
     Diff runs compare hook identities from the Git base; baseline runs use the separate v3 baseline-matching path.
 
     Args:
+        project_root: Same root used to identify findings in the live scan.
         paths: Requested paths to read from the base tree; empty selects its whole tree.
         diff_ref: Git comparison selector. A dash or an empty value skips the base scan.
         config_path: Explicit configuration file, or None to discover the working-tree default.
@@ -582,7 +594,7 @@ def _hook_base_identities(
     # A piped patch identifies changed lines without choosing a base tree to replay.
     if diff_ref and diff_ref != "-":
         return stable_identities_from_git_base(
-            project_root=Path.cwd(),
+            project_root=project_root,
             paths=paths,
             diff_ref=diff_ref,
             config_path=config_path,

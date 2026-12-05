@@ -1,6 +1,6 @@
 ---
 category: rules
-last_reviewed: 2026-12-03
+last_reviewed: 2026-12-05
 ---
 
 ## Footgun: `RuleDefinition.description` is a short label, not sentence-level prose
@@ -316,6 +316,13 @@ The depth limit does not protect `ast.unparse`, which spends 5-7 frames per brac
 Regression coverage: `tests/unit/parser/test_python_parser.py` (search: `def test_long_chain_within_the_depth_limit_still_parses`) checks parsing only, not the rules, which is why the manual check above is the decision this entry changes.
 
 ## Resolved Entries
+
+## Footgun: a weak-key scope cache kept discarded syntax trees alive
+
+**Status:** resolved | **Created:** 2026-12-05 | **Resolved:** 2026-12-05 | **Evidence:** ACTUAL_MEASURED
+**Decision changed:** When caching nodes with parent links, verify that the parsed module can be collected after its analysis unit is discarded.
+
+The shared test scope map held function nodes whose parent links reached the module used as its weak key. Running the return-documentation rule alone on one test kept the module alive after garbage collection. Storing the map on the module keeps lookups shared within a scan and lets the cycle be collected. See `scopes_for_unit` in [the scope helper](../../../src/gruffpy/rule/test_quality/_test_quality_node_helper.py) and `test_scope_cache_releases_a_discarded_tree` in [the cache checks](../../../tests/unit/rule/test_quality/test_memoisation_gate.py).
 
 ## Footgun: fixed sentinels collide with decoded user literals
 

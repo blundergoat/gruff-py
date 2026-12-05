@@ -17,7 +17,7 @@ All notable changes to `gruff-py`. Format: [Keep a Changelog](https://keepachang
 
 - `size.function-length` counts code lines, including continuations in calls and literals. The Flask scan reported zero findings before and after at the default limit. Existing baseline entries still match their declarations. Review new findings before refreshing a baseline with `gruff-py analyse . --generate-baseline gruff-baseline.json`.
 
-- `docs.missing-return-doc` is on by default and checks documented public and private callables, including functions that return `None`. The Flask scan went from 0 to 185 findings for this rule. Set `rules.docs.missing-return-doc.enabled: false` to restore the previous default. With the rule enabled, `options.everyCallable: false` limits it to public callables annotated to return a value.
+- `docs.missing-return-doc` is on by default. It checks documented callables, including those returning `None`, and tests that still lack a docstring. On 100 Flask files it reported 556 findings, up from zero with the previous default. Of those, 371 were on tests without a docstring. Set `rules.docs.missing-return-doc.enabled: false` to restore the previous default. With the rule enabled, `options.everyCallable: false` checks only documented public callables annotated to return a value.
 
 ### Fixed
 

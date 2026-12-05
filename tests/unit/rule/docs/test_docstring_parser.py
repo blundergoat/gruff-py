@@ -121,10 +121,12 @@ def test_grouped_numpy_parameters_share_type_and_description():
 
 def test_typed_sphinx_parameter_preserves_spaces_and_result():
     """Returns no value. Verify that a multiword inline type leaves later Sphinx fields intact."""
-    parsed = parse_docstring("Merge.\n\n:param dict[str, int] keys: Wanted keys.\n:returns: Result.\n")
+    text = "Merge.\n\n:param dict[str, int] keys: Wanted keys.\n:returns: Result.\n"
+    parsed = parse_docstring(text)
     assert parsed is not None and parsed.style is DocstringStyle.SPHINX
     assert [(p.name, p.type_hint, p.description) for p in parsed.params] == [("keys", "dict[str, int]", "Wanted keys.")]
     assert parsed.returns is not None and parsed.returns.description == "Result."
+    assert parse_docstring(text.replace(":param ", ":param\t")) == parsed
 
 
 def test_sphinx_escaped_variadic_names_match_signature_names():

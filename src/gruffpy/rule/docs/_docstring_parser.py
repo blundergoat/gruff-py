@@ -94,7 +94,7 @@ def parse_docstring(text: str) -> ParsedDocstring | None:
     except _dp.ParseError:
         return None
 
-    if not raw.meta and ":param " in text:
+    if not raw.meta and ":param" in text:
         expanded, count = _TYPED_SPHINX_PARAM.subn(r":type \2: \1\n:param \2:", inspect.cleandoc(text))
         if count:
             # Keep the original parse if another ReST field is malformed.

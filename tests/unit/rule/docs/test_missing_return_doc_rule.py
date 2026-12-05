@@ -22,6 +22,54 @@ def test_documented_returns_emits_nothing():
     assert MissingReturnDocRule().analyse(make_unit(src), default_ctx()) == []
 
 
+def test_test_return_gap_survives_adding_the_first_docstring():
+    """Keep the same return finding until the test documents its result.
+
+    Returns:
+        None. Compares the rule, symbol and message before and after adding only a summary, then checks a documented result clears it.
+    """
+    rule = MissingReturnDocRule()
+    declaration = "def test_monthly_total(ledger):\n"
+    assertion = "    assert ledger.total() == sum(ledger.entries)\n"
+    summary = '    """The monthly total equals the sum of the ledger entries."""\n'
+    result = '    """Check the monthly total.\n\n    Returns:\n        None. Checks the ledger entries.\n    """\n'
+    path = "tests/test_ledger.py"
+    messages = set()
+    for doc in ("", '    """ """\n', summary):
+        [finding] = rule.analyse(make_unit(declaration + doc + assertion, path), default_ctx())
+        assert finding.rule_id == rule.ID
+        assert finding.symbol == "test_monthly_total"
+        messages.add(finding.message)
+    assert len(messages) == 1
+    assert rule.analyse(make_unit(declaration + result + assertion, path), default_ctx()) == []
+
+
+def test_undocumented_test_scope_and_public_only_option():
+    """Check the return requirement on a test method while leaving helpers and opted-out tests alone.
+
+    Returns:
+        None. Compares test and production paths and the public-only setting on the same definitions.
+    """
+    source = """class TestLedger:
+    async def test_total(self):
+        def test_nested(): pass
+        assert self.total == 3
+
+class Ledger:
+    def test_total(self): pass
+
+def helper(): pass
+"""
+    rule = MissingReturnDocRule()
+    tests = make_unit(source, "tests/test_ledger.py")
+    assert [f.symbol for f in rule.analyse(tests, default_ctx())] == ["TestLedger.test_total"]
+    assert rule.analyse(tests, every_callable_ctx(rule.ID, enabled=False)) == []
+    assert rule.analyse(make_unit(source, "app/ledger.py"), default_ctx()) == []
+    assert rule.analyse(make_unit(source, "tests/conftest.py"), default_ctx()) == []
+    collected = make_unit(source, "tests/test_conftest.py")
+    assert [f.symbol for f in rule.analyse(collected, default_ctx())] == ["TestLedger.test_total"]
+
+
 def test_non_none_return_without_section_emits():
     """Report an ``int``-annotated function without a result description once, saying none was recognized.
 

@@ -2301,6 +2301,46 @@ def test_cli_config_error_envelope_names_no_host_path(tmp_path: Path, monkeypatc
     assert str(tmp_path) not in result.stdout
 
 
+@pytest.mark.parametrize(
+    ("launch", "operands"),
+    [(".", ["sample/reviewed.json", "sample/src/module.py"]), ("sample/src", ["../reviewed.json"])],
+    ids=["parent", "source-dir"],
+)
+def test_launch_keeps_reviewed_findings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, launch: str, operands: list[str]) -> None:
+    """Apply a saved baseline to the reviewed source while a sibling has an unreviewed finding.
+
+    Args:
+        tmp_path: Parent of the marked project and its saved baseline.
+        monkeypatch: Changes the working directory between the two CLI runs.
+        launch: Working directory relative to the fixture parent.
+        operands: The baseline path followed by any explicit scan target.
+
+    Returns:
+        None.
+    """
+    project = tmp_path / "sample"
+    (project / "src" / ".git").mkdir(parents=True)
+    (project / "pyproject.toml").write_text('[project]\nname = "sample"\nversion = "0.1.0"\n')
+    (project / "src" / "module.py").write_text("def example():\n    return 1\n")
+    runner = CliRunner()
+    flags = ["analyse", "--format", "json", "--fail-on", "none"]
+    monkeypatch.chdir(project)
+    generated = runner.invoke(main, [*flags, "--generate-baseline=reviewed.json", "src/module.py"])
+    assert generated.exit_code == 0, generated.output
+    (project / "unreviewed.py").write_text("def another():\n    return 2\n")
+    monkeypatch.chdir(tmp_path / launch)
+    applied = runner.invoke(main, [*flags, "--baseline", *operands])
+    assert applied.exit_code == 0, applied.output
+    baseline = json.loads(applied.stdout)["baseline"]
+    assert baseline["path"] == "reviewed.json"
+    assert baseline["unchangedFindings"] == baseline["entries"] > 0
+    assert baseline["newFindings"] == 0
+
+    hooked = runner.invoke(main, ["hook", "--fail-on-new", "--baseline", *operands])
+    assert hooked.exit_code == 0, hooked.output
+    assert json.loads(hooked.stdout)["findings"] == []
+
+
 def test_cli_baseline_paths_are_read_from_the_launch_directory(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """A baseline path typed two levels inside the project names the file from there, for writing and for reading.
 
