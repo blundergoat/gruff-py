@@ -275,7 +275,7 @@ def _rationale_for(definition: RuleDefinition) -> str:
 
 
 def _fix_guidance_for(definition: RuleDefinition) -> str:
-    """Write generated fix guidance: address the finding, or override the rule in config for a documented exception.
+    """Write generated fix guidance for rules without a custom remediation.
 
     Args:
         definition: Rule definition whose lowercased name is inserted into the guidance.
@@ -283,10 +283,7 @@ def _fix_guidance_for(definition: RuleDefinition) -> str:
     Returns:
         Fix guidance text for the generated docs.
     """
-    return (
-        f"Address the reported {definition.name.lower()} directly, or tune this rule with "
-        "an explicit project configuration override when the project has a documented exception."
-    )
+    return f"Address the reported {definition.name.lower()} directly."
 
 
 def _confidence_rationale(confidence: Confidence) -> str:

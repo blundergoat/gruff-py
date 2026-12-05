@@ -10,6 +10,9 @@ All notable changes to `gruff-py`. Format: [Keep a Changelog](https://keepachang
 
 ### Changed
 
+- Constructor parameters can be documented on the class, on `__init__`, or across both. On the same 100 Flask files, `docs.missing-function-docstring` rose from 553 to 577 findings (+24). The parameter rules now read grouped NumPy names, typed Sphinx fields and escaped variadic names. Dataclass fields can use adjacent string literals, and a `functools.cached_property` summary can describe its value. These corrections left the other Flask rule counts unchanged.
+- The generated fix guidance for 77 rules now directs readers to address the finding. Rule-specific guidance is retained.
+
 - **BREAKING: unknown or retired rule IDs in `# gruff:` suppression comments now warn instead of exiting `2`** - They give a `suppression-unknown-rule` warning and the run continues, which reverses 0.6.0; a retired ID's message says to remove it from the comment. To keep blocking on them, run `hook --fail-on-diagnostics`, which exits `1` on the warning.
 
 - `size.function-length` counts code lines, including continuations in calls and literals. The Flask scan reported zero findings before and after at the default limit. Existing baseline entries still match their declarations. Review new findings before refreshing a baseline with `gruff-py analyse . --generate-baseline gruff-baseline.json`.

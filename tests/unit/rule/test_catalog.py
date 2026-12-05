@@ -220,6 +220,7 @@ def test_generated_rule_docs_omit_internal_milestone_labels() -> None:
     """
     rendered = render_rules_markdown()
     assert re.findall(r"\bM[0-9]{2}\b", rendered) == []
+    assert "explicit project configuration override" not in rendered
 
 
 def test_medium_and_low_confidence_rules_publish_false_positive_guidance() -> None:

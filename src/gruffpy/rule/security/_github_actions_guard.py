@@ -253,7 +253,12 @@ class _Operand:
 
 
 class _GuardExpression:
-    """Complete bounded parser with a token budget and three-valued evaluation."""
+    """Complete bounded parser with a token budget and three-valued evaluation.
+
+    Args:
+        tokens: Guard expression tokens in evaluation order.
+        event: Workflow event name used to evaluate event comparisons.
+    """
 
     def __init__(self, tokens: list[str], event: str) -> None:
         self.tokens = tokens

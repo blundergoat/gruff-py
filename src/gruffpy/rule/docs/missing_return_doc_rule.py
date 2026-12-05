@@ -13,7 +13,7 @@ from gruffpy.finding.pillar import Pillar
 from gruffpy.finding.rule_tier import RuleTier
 from gruffpy.finding.severity import Severity
 from gruffpy.parser.analysis_unit import AnalysisUnit
-from gruffpy.rule._python_dynamism import is_overload_stub
+from gruffpy.rule._python_dynamism import is_overload_stub, unambiguous_module_imports
 from gruffpy.rule.context import RuleContext
 from gruffpy.rule.definition import RuleDefinition
 from gruffpy.rule.docs._docstring_parser import DocstringStyle, ParsedDocstring, extract_docstring, parse_docstring
@@ -49,6 +49,7 @@ class MissingReturnDocRule(Rule):
             name="Missing return documentation",
             description=(
                 "Flags a documented function or method with no return description, including a callable that returns None. "
+                "A property or functools.cached_property can describe its value in its summary. "
                 "Turn off `everyCallable` to check only public callables annotated to return a value."
             ),
             pillar=Pillar.DOCUMENTATION,
@@ -91,20 +92,27 @@ def _missing_return_doc_nodes(tree: ast.AST, *, every_callable: bool) -> list[tu
         qualifies.
     """
     candidates: list[tuple[FunctionNode, DocstringStyle]] = []
+    properties = {"property"}
+    for local, imported in unambiguous_module_imports(tree, module="functools").items():
+        if imported == "functools":
+            properties.add(f"{local}.cached_property")
+        elif imported == "functools.cached_property":
+            properties.add(local)
     for node in ast.walk(tree):
         if not isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
             continue
-        style = _missing_return_doc_style(node, every_callable=every_callable)
+        style = _missing_return_doc_style(node, properties, every_callable=every_callable)
         if style is not None:
             candidates.append((node, style))
     return candidates
 
 
-def _missing_return_doc_style(node: FunctionNode, *, every_callable: bool) -> DocstringStyle | None:
+def _missing_return_doc_style(node: FunctionNode, properties: set[str], *, every_callable: bool) -> DocstringStyle | None:
     """Decide whether one function is reported, giving its docstring style when no result description is recognized.
 
     Args:
         node: Function or async function to inspect.
+        properties: Decorator names that expose a documented value in this module.
         every_callable: Whether the rule's ``everyCallable`` option is on; passed to _should_skip_return_doc_check.
 
     Returns:
@@ -121,27 +129,36 @@ def _missing_return_doc_style(node: FunctionNode, *, every_callable: bool) -> Do
         return None
     if parsed.returns is not None and (parsed.returns.description or parsed.returns.type_hint):
         return None
-    if _has_prose_return_doc(node, parsed):
+    if _has_prose_return_doc(node, parsed, properties):
         return None
     return parsed.style
 
 
-def _has_prose_return_doc(node: FunctionNode, parsed: ParsedDocstring) -> bool:
+def _has_prose_return_doc(node: FunctionNode, parsed: ParsedDocstring, properties: set[str]) -> bool:
     """Check whether the rule accepts the docstring narrative as result documentation.
 
     Args:
         node: Callable whose decorators, result annotation and return expressions can qualify its narrative.
         parsed: Parsed docstring whose summary and description are checked.
+        properties: Bare or module-qualified property decorators recognized in this file.
 
     Returns:
-        True when the result prose qualifies or a callable decorated with bare property has a non-empty summary.
+        True when the result prose qualifies or a recognized property has a non-empty summary.
         False leaves the callable eligible for a missing-result finding.
     """
     narrative = "\n".join(part for part in (parsed.summary, parsed.description) if part)
     if re.search(r"\b(?:returns?\s+\w|returned\b|yields?\s+\w)", narrative, re.IGNORECASE):
         return True
-    if parsed.summary and any(isinstance(d, ast.Name) and d.id == "property" for d in node.decorator_list):
-        return True
+    if parsed.summary:
+        for decorator in node.decorator_list:
+            if isinstance(decorator, ast.Name) and decorator.id in properties:
+                return True
+            if (
+                isinstance(decorator, ast.Attribute)
+                and isinstance(decorator.value, ast.Name)
+                and f"{decorator.value.id}.{decorator.attr}" in properties
+            ):
+                return True
     if _result_type_named_in_summary(node, parsed.summary or ""):
         return True
     return _simple_return_values_are_described(node, narrative)

@@ -167,6 +167,9 @@ class SourceDiscovery:
 
     Honours ``.gitignore``, default-ignored directories, and any
     ``configured_ignore_patterns`` passed at discovery time.
+
+    Args:
+        project_root: Base directory for requested paths and the project's ignore file.
     """
 
     def __init__(self, project_root: str | Path) -> None:

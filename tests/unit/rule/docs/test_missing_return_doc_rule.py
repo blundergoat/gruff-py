@@ -160,6 +160,33 @@ class URL:
     assert MissingReturnDocRule().analyse(make_unit(source), default_ctx()) == []
 
 
+def test_cached_property_summaries_require_a_functools_import():
+    """Returns no value. Check both import forms and retain the finding for an unrelated decorator."""
+    source = '''
+import functools as ft
+from functools import cached_property as cached
+from other import cached_property
+
+class Table:
+    @ft.cached_property
+    def rows(self) -> int:
+        """Number of rows."""
+        return len(self.data)
+
+    @cached
+    def columns(self) -> int:
+        """Number of columns."""
+        return len(self.columns_data)
+
+    @cached_property
+    def other(self) -> int:
+        """Other count."""
+        return len(self.data)
+'''
+    findings = MissingReturnDocRule().analyse(make_unit(source), default_ctx())
+    assert [f.symbol for f in findings] == ["Table.other"]
+
+
 @pytest.mark.parametrize("describe_fallback", (True, False), ids=("both-streams-described", "fallback-undocumented"))
 def test_stream_prose_accounts_for_each_returned_value(describe_fallback):
     """Report the function only when its prose omits the fallback stream it can return.

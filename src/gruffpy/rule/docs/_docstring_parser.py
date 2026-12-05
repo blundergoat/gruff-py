@@ -6,6 +6,9 @@ is imported only by this module so the dependency has exactly one swap point.
 """
 
 import ast
+import inspect
+import re
+from contextlib import suppress
 from dataclasses import dataclass
 from enum import StrEnum
 
@@ -68,6 +71,9 @@ _STYLE_MAP: dict[_dp.DocstringStyle, DocstringStyle] = {
     _dp.DocstringStyle.EPYDOC: DocstringStyle.SPHINX,
 }
 
+# ReST's parser splits inline types on whitespace. Its separate :type field retains the original spelling.
+_TYPED_SPHINX_PARAM = re.compile(r"^:param[ \t]+([^:\n]+?)[ \t]+((?:\\?\*){0,2}[^\W\d]\w*):", re.MULTILINE)
+
 
 def parse_docstring(text: str) -> ParsedDocstring | None:
     """Parse docstring text with style auto-detection.
@@ -88,9 +94,25 @@ def parse_docstring(text: str) -> ParsedDocstring | None:
     except _dp.ParseError:
         return None
 
+    if not raw.meta and ":param " in text:
+        expanded, count = _TYPED_SPHINX_PARAM.subn(r":type \2: \1\n:param \2:", inspect.cleandoc(text))
+        if count:
+            # Keep the original parse if another ReST field is malformed.
+            with suppress(_dp.ParseError):
+                raw = _dp.parse(expanded, style=_dp.DocstringStyle.REST)
+
     style = _STYLE_MAP.get(raw.style, DocstringStyle.UNKNOWN) if raw.style else DocstringStyle.UNKNOWN
 
-    parameters = tuple(DocstringField(name=p.arg_name, type_hint=p.type_name, description=p.description) for p in raw.params)
+    parameters: list[DocstringField] = []
+    for param in raw.params:
+        names = [param.arg_name]
+        if style is DocstringStyle.NUMPY and "," in param.arg_name:
+            group = [name.strip() for name in param.arg_name.split(",")]
+            if all(name.isidentifier() for name in group):
+                names = group
+        elif raw.style is _dp.DocstringStyle.REST:
+            names = [param.arg_name.replace(r"\*", "*").lstrip("*")]
+        parameters.extend(DocstringField(name, param.type_name, param.description) for name in names)
     returns: DocstringField | None = None
     if raw.returns is not None:
         returns = DocstringField(
@@ -103,7 +125,7 @@ def parse_docstring(text: str) -> ParsedDocstring | None:
     return ParsedDocstring(
         summary=raw.short_description,
         description=raw.long_description,
-        params=parameters,
+        params=tuple(parameters),
         returns=returns,
         raises=raises,
         style=style,

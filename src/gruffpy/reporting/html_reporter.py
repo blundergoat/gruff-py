@@ -26,6 +26,11 @@ class HtmlReporter:
 
     Use this reporter for archived inspection or interactive finding filters
     without requiring external assets or a running application server.
+
+    Args:
+        project_root: Base directory for resolving relative source paths in editor links. An empty value uses the working directory.
+        editor_link: Editor link format to use for finding locations, or "none" to omit the link.
+        interactive: Include browser controls for filtering findings when true.
     """
 
     def __init__(

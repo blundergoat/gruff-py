@@ -134,7 +134,11 @@ def cognitive_for(fn: FunctionLike) -> int:
 
 
 class _Counter:
-    """Stateful visitor that accumulates a cognitive complexity score."""
+    """Stateful visitor that accumulates a cognitive complexity score.
+
+    Args:
+        self_name: Function name used to recognize direct recursive calls, or None when unavailable.
+    """
 
     def __init__(self, self_name: str | None) -> None:
         self.score = 0

@@ -3,7 +3,8 @@
 Use this rule so reviewers and agents know each callable's contract without reconstructing edge cases from the body.
 Every finding tells the developer only the sections that callable actually needs (intent, parameters, Returns/Yields, and Raises).
 
-- Always exempt: dunder methods, abstract methods, `@typing.overload` stubs, protocol stubs, property setters/deleters, and single-callsite closures.
+- Constructors can document their parameters on the class or the method. Other dunders, abstract methods, overloads, protocol stubs,
+  property setters/deleters and single-callsite closures retain their exemptions.
 - Default scope (`everyCallable: true`): production and helper callables emit `warning`, while `test_*` functions in test files emit `advisory`.
 - Narrow scope (`everyCallable: false`): limits findings to public callables and skips underscore-private helpers and `test_*` functions.
 """
@@ -23,7 +24,7 @@ from gruffpy.rule._python_dynamism import (
 )
 from gruffpy.rule.context import RuleContext
 from gruffpy.rule.definition import RuleDefinition
-from gruffpy.rule.docs._docstring_parser import extract_docstring
+from gruffpy.rule.docs._docstring_parser import extract_docstring, parse_docstring
 from gruffpy.rule.docs._helpers import (
     EVERY_CALLABLE_OPTION,
     every_callable_enabled,
@@ -65,6 +66,7 @@ class MissingFunctionDocstringRule(Rule):
             description=(
                 "Flags a public function or method with no docstring; with `everyCallable`, also underscore-private "
                 "functions and methods (warning) and `test_*` functions in test files (advisory)."
+                " Constructor parameters need descriptions in the method or class docstring."
             ),
             pillar=Pillar.DOCUMENTATION,
             tier=RuleTier.V01,
@@ -90,39 +92,47 @@ class MissingFunctionDocstringRule(Rule):
             return []
         definition = self.definition()
         every_callable = every_callable_enabled(context, definition)
-        return [
-            _missing_function_docstring_finding(unit, definition, node, parents)
-            for node, parents in _undocumented_functions(unit, every_callable=every_callable)
-        ]
+        findings: list[Finding] = []
+        for node in ast.walk(unit.tree):
+            if not isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
+                continue
+            parents = parent_chain(node)
+            if node.name == "__init__" and parents and isinstance(parents[-1], ast.ClassDef):
+                owner = parents[-1]
+                if not every_callable and owner.name.startswith("_"):
+                    continue
+                if is_overload_stub(node) or is_abstract_method(node) or is_protocol_method_stub(node, parents):
+                    continue
+                missing = _missing_constructor_parameters(node, owner)
+                if not missing:
+                    continue
+                symbol = qualified_symbol(node, parents)
+                message = f"Describe {quoted_names(missing)} in the docstring for {symbol!r} or its class."
+            elif _should_report_missing_function_docstring(node, parents, unit.file.display_path, every_callable=every_callable):
+                symbol = qualified_symbol(node, parents)
+                message = _missing_docstring_message(node, symbol)
+            else:
+                continue
+            findings.append(_missing_function_docstring_finding(unit, definition, node, symbol, message))
+        return findings
 
 
-def _undocumented_functions(unit: AnalysisUnit, *, every_callable: bool) -> list[tuple[FunctionNode, list[ast.AST]]]:
-    """Collect every function and method in the parsed module that should be reported as missing a docstring.
-
-    Walks nested definitions alongside top-level callables and keeps each parent chain so finding generation can format dotted symbol names.
+def _missing_constructor_parameters(node: FunctionNode, owner: ast.ClassDef) -> list[str]:
+    """Find constructor inputs whose purpose is absent from both accepted documentation sites.
 
     Args:
-        unit: Analysis unit whose parsed tree is walked; `unit.tree` must not be None, and `display_path` identifies test files.
-        every_callable: Whether user config includes private names and `test_*` functions in test files.
+        node: Constructor whose signature supplies public parameter names.
+        owner: Class declaring the constructor. Its parameter entries can supplement those on the method.
 
     Returns:
-        Pairs of reportable function nodes and their parent chains in walk order; an empty list when every callable is documented or exempt.
-
-    Raises:
-        AssertionError: When `unit.tree` is None (prevented by the guard in `analyse`).
+        Undescribed parameters in signature order, excluding the receiver and private names.
     """
-    assert unit.tree is not None
-    candidates: list[tuple[FunctionNode, list[ast.AST]]] = []
-    # Walk the entire module tree so methods and multi-use inner helpers receive the same check as top-level functions.
-    for node in ast.walk(unit.tree):
-        # Ignore non-callable AST nodes while walking the module.
-        if not isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
-            continue
-        parents = parent_chain(node)
-        # Keep only callables that are in configured scope, lack a docstring, and fail every exemption.
-        if _should_report_missing_function_docstring(node, parents, unit.file.display_path, every_callable=every_callable):
-            candidates.append((node, parents))
-    return candidates
+    described: set[str] = set()
+    for host in (owner, node):
+        parsed = parse_docstring(extract_docstring(host) or "")
+        if parsed:
+            described.update(p.name.lstrip("*") for p in parsed.params if p.name and p.description and p.description.strip())
+    return [name for name in signature_param_names(node) if not name.startswith("_") and name not in described]
 
 
 def _should_report_missing_function_docstring(
@@ -145,7 +155,7 @@ def _should_report_missing_function_docstring(
     Returns:
         True when the callable should emit a finding; False when out of scope, already documented, or exempt.
     """
-    # Skip dunder methods always, and skip `_private` helpers when the user disabled `everyCallable`.
+    # Constructors have their own parameter check. All other dunders stay exempt.
     if not is_in_documentation_scope(node.name, every_callable=every_callable):
         return False
     # When the user opts out of `everyCallable`, pytest `test_*` functions stay silent in test files.
@@ -212,31 +222,24 @@ def _name_reference_count_excluding(root: ast.AST, name: str, exclude: ast.AST) 
     return count
 
 
-def _missing_function_docstring_finding(
-    unit: AnalysisUnit,
-    definition: RuleDefinition,
-    node: FunctionNode,
-    parents: list[ast.AST],
-) -> Finding:
-    """Build one missing-docstring finding spanning the callable's lines, picking `advisory` severity for `test_*` functions.
-
-    Keeps test-function docstring nudges visible in `gruff-py analyse` and `summary` without breaking `--fail-on warning` CI gates.
+def _missing_function_docstring_finding(unit: AnalysisUnit, definition: RuleDefinition, node: FunctionNode, symbol: str, message: str) -> Finding:
+    """Build a documentation finding at the callable's declaration.
 
     Args:
-        unit: Analysis unit supplying the display path and deciding whether `test_*` functions downgrade to `advisory`.
-        definition: Rule metadata providing rule ID, default severity, pillar, tier, confidence, and secondary pillars.
-        node: Undocumented function or async function whose start and end lines locate the finding.
-        parents: Enclosing AST nodes used to build the dotted qualified symbol shown in CLI and JSON output.
+        unit: File containing the declaration.
+        definition: Rule metadata and default severity.
+        node: Callable that needs documentation.
+        symbol: Qualified name of the callable.
+        message: Missing documentation identified for this declaration.
 
     Returns:
-        Finding naming the callable's qualified symbol and listing only the docstring sections that callable requires.
+        A finding with advisory severity for pytest tests and the rule severity otherwise.
     """
-    symbol = qualified_symbol(node, parents)
     # Report missing docstrings on pytest `test_*` functions at advisory severity so default warning gates focus on production and helper code.
     severity = Severity.ADVISORY if node.name.startswith("test_") and is_test_file(unit.file.display_path) else definition.default_severity
     return Finding(
         rule_id=definition.id,
-        message=_missing_docstring_message(node, symbol),
+        message=message,
         file_path=unit.file.display_path,
         line=node.lineno,
         severity=severity,

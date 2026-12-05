@@ -76,16 +76,13 @@ class DataclassAttributesRule(Rule):
         allow_bullets = bool(settings.options.get("allow_bullets", definition.default_options["allow_bullets"]))
         findings: list[Finding] = []
         for node in ast.walk(unit.tree):
-            if not isinstance(node, ast.ClassDef):
+            if not isinstance(node, ast.ClassDef) or not is_public(node.name) or not has_dataclass_decorator(node):
                 continue
-            fields = _dataclass_fields(node)
-            if not _should_report(
-                node,
-                fields=fields,
-                min_fields=min_fields,
-                require_all_fields=require_all_fields,
-                allow_bullets=allow_bullets,
-            ):
+            fields, attribute_docs = _dataclass_fields(node)
+            if len(fields) < min_fields:
+                continue
+            covered = attribute_docs.union(_documented_fields(extract_docstring(node), fields=fields, allow_bullets=allow_bullets))
+            if covered and (not require_all_fields or covered.issuperset(fields)):
                 continue
             findings.append(
                 _dataclass_attributes_finding(
@@ -93,11 +90,7 @@ class DataclassAttributesRule(Rule):
                     definition,
                     node,
                     fields=fields,
-                    documented_fields=_documented_fields(
-                        extract_docstring(node),
-                        fields=fields,
-                        allow_bullets=allow_bullets,
-                    ),
+                    documented_fields=tuple(name for name in fields if name in covered),
                 )
             )
         return findings
@@ -118,20 +111,21 @@ def _positive_int(value: Any, *, fallback: int) -> int:
     return fallback
 
 
-def _dataclass_fields(node: ast.ClassDef) -> tuple[str, ...]:
+def _dataclass_fields(node: ast.ClassDef) -> tuple[tuple[str, ...], set[str]]:
     """Collect the public names a class body assigns directly, skipping annotations whose leaf name is ClassVar.
 
     Include bare-name annotated assignments and single-target plain assignments, retaining only names accepted by is_public.
-    String annotations do not exclude ClassVar fields; _should_report checks the class decorator.
+    An adjacent nonblank string literal documents the preceding field under PEP 257.
 
     Args:
         node: Class definition whose direct body statements are scanned.
 
     Returns:
-        Field names in body order, with a name listed once per qualifying assignment; empty when no direct body statement qualifies.
+        Field names in body order and the subset documented by adjacent string literals.
     """
     fields: list[str] = []
-    for stmt in node.body:
+    documented: set[str] = set()
+    for index, stmt in enumerate(node.body):
         field_name: str | None = None
         annotation: ast.AST | None = None
         if isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name):
@@ -146,7 +140,16 @@ def _dataclass_fields(node: ast.ClassDef) -> tuple[str, ...]:
         if annotation is not None and _annotation_leaf(annotation) == "ClassVar":
             continue
         fields.append(field_name)
-    return tuple(fields)
+        if index + 1 < len(node.body):
+            following = node.body[index + 1]
+            if (
+                isinstance(following, ast.Expr)
+                and isinstance(following.value, ast.Constant)
+                and isinstance(following.value.value, str)
+                and following.value.value.strip()
+            ):
+                documented.add(field_name)
+    return tuple(fields), documented
 
 
 def _annotation_leaf(annotation: ast.AST) -> str:
@@ -166,42 +169,6 @@ def _annotation_leaf(annotation: ast.AST) -> str:
     if isinstance(annotation, ast.Subscript):
         return _annotation_leaf(annotation.value)
     return ""
-
-
-def _should_report(
-    node: ast.ClassDef,
-    *,
-    fields: tuple[str, ...],
-    min_fields: int,
-    require_all_fields: bool,
-    allow_bullets: bool,
-) -> bool:
-    """Decide whether a public dataclass- or attrs-decorated class with enough fields lacks field documentation.
-
-    Eligibility requires is_public and has_dataclass_decorator to accept the class and at least min_fields fields.
-    Report eligible classes with no documented fields, or any missing field when require_all_fields is true.
-
-    Args:
-        node: Class definition under test; its name, decorators and docstring are read.
-        fields: Public field names collected by _dataclass_fields for this class.
-        min_fields: Smallest field count that makes the class eligible; a class with fewer fields is never reported.
-        require_all_fields: When True, a class with some but not all fields documented is also reported; when False, documenting any one field is
-            enough.
-        allow_bullets: Passed to _documented_fields; when False, bullet lines do not count as field documentation.
-
-    Returns:
-        True when the class should produce a finding, otherwise False.
-    """
-    if not is_public(node.name) or not has_dataclass_decorator(node) or len(fields) < min_fields:
-        return False
-    documented_fields = _documented_fields(
-        extract_docstring(node),
-        fields=fields,
-        allow_bullets=allow_bullets,
-    )
-    if not documented_fields:
-        return True
-    return require_all_fields and set(documented_fields) != set(fields)
 
 
 def _documented_fields(
