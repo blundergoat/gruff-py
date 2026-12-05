@@ -31,6 +31,7 @@ from gruffpy.analysis.changed_region import (
     is_finding_location_changed,
     parse_explicit_ranges,
     parse_unified_diff,
+    validate_stdin_patch,
 )
 from gruffpy.analysis.report import AnalysisReport, MachineReportContext, ReportExtensions
 from gruffpy.analysis.run_diagnostic import RunDiagnostic
@@ -131,13 +132,7 @@ def run_analysis(request: AnalysisRunRequest) -> AnalysisReport:
     config, fail_threshold = _resolve_threshold_and_exclusions(request, config, registry)
     config = _apply_deep_scan_budget_override(config, request.deep_scan_budget)
 
-    (
-        discovery_result,
-        units,
-        files_parsed,
-        parse_diagnostics,
-        changed,
-    ) = _discover_and_parse_sources(
+    discovery_result, units, files_parsed, changed = _discover_and_parse_sources(
         project_root=request.project_root,
         paths=request.paths,
         include_ignored=request.include_ignored,
@@ -148,18 +143,7 @@ def run_analysis(request: AnalysisRunRequest) -> AnalysisReport:
         diff_patch=request.diff_patch,
         diagnostics=diagnostics,
     )
-    diagnostics.extend(_missing_path_diagnostics(discovery_result.missing_paths))
-    diagnostics.extend(
-        RunDiagnostic(type="target-error", message=f"Input path resolves outside the project root: {path}", path=path)
-        for path in discovery_result.outside_paths
-    )
-    diagnostics.extend(parse_diagnostics)
-
-    # A broken input, such as a symlink loop, leaves the scan without complete project context.
-    scan_scope = "partial-scope" if discovery_result.has_input_errors() else _resolve_scan_scope(request, changed)
-    # A syntax error or a budget limit can leave Python source out of cross-file checks.
-    if any(unit.file.is_python() and unit.tree is None for unit in units):
-        scan_scope = "partial-scope"
+    scan_scope = _resolve_scan_scope(request, changed, discovery_result, units)
     reference_trees = _reference_only_trees(request, config, registry, scan_scope, discovery_result)
     # If even one ignored Python file could not be parsed, unused-export checks lack a complete reference graph.
     if reference_trees is None:
@@ -458,7 +442,6 @@ def _discover_and_parse_sources(
     SourceDiscoveryResult,
     list[AnalysisUnit],
     int,
-    list[RunDiagnostic],
     ChangedRegionSet,
 ]:
     """Discover requested files, narrow diff scans, and parse sources for rule execution.
@@ -476,12 +459,12 @@ def _discover_and_parse_sources(
             and empty means no diff mode.
         diff_patch: Unified diff text. Without explicit ranges, a dash parses it as stdin and non-empty text takes precedence over Git selectors.
             Empty text with a dash selects no files. In other modes, empty text leaves scope selection to the other options.
-        diagnostics: Run diagnostics; a changed-region resolution failure is appended in place.
+        diagnostics: Receives changed-region, input and parser diagnostics in that order.
 
     Returns:
-        The tuple contains the discovery result, one unit per selected file, the count of units without fatal parser diagnostics, parser diagnostics
-        for the caller to append, and the changed-region set. An active patch or Git scope narrows discovery to changed files. All discovered files
-        are retained when no scope is active, including after a resolution failure.
+        The discovery result, one unit per selected file, the count of units without fatal parser diagnostics, and the changed-region set.
+        An active patch or Git scope narrows discovery to changed files.
+        All discovered files are retained when no scope is active, including after a resolution failure.
     """
     discovery = SourceDiscovery(project_root)
     discovery_result = discovery.discover(
@@ -508,7 +491,13 @@ def _discover_and_parse_sources(
         discovery_result.files,
         config.deep_scan_budget,
     )
-    return discovery_result, units, files_parsed, parse_diagnostics, changed
+    diagnostics.extend(_missing_path_diagnostics(discovery_result.missing_paths))
+    diagnostics.extend(
+        RunDiagnostic(type="target-error", message=f"Input path resolves outside the project root: {path}", path=path)
+        for path in discovery_result.outside_paths
+    )
+    diagnostics.extend(parse_diagnostics)
+    return discovery_result, units, files_parsed, changed
 
 
 def _resolve_changed_regions(
@@ -534,7 +523,7 @@ def _resolve_changed_regions(
         diff_mode: Diff option value: a dash parses diff_patch as standard input, any other non-empty value is a Git selector, and empty means no diff
             mode.
         diff_patch: Unified diff text read for the run; parsed as the patch whenever it is non-empty and no explicit ranges were given, even without a
-            dash.
+            dash. Non-empty text that records no change is refused.
         diagnostics: Run diagnostics; a ValueError from parsing or Git resolution is appended in place as a changed-region diagnostic.
 
     Returns:
@@ -545,9 +534,12 @@ def _resolve_changed_regions(
         # A given-but-empty value reaches the parser, which refuses it: the caller scoped the run to nothing.
         if changed_ranges is not None:
             return parse_explicit_ranges(source_paths, changed_ranges)
+        # Text that is not a patch, such as an upstream command's error message, is refused instead of scanning nothing.
         if diff_mode == "-":
+            validate_stdin_patch(diff_patch)
             return parse_unified_diff("stdin", diff_patch)
         if diff_patch:
+            validate_stdin_patch(diff_patch)
             return parse_unified_diff("stdin", diff_patch)
         if since:
             return changed_regions_from_git(project_root, since, paths)
@@ -764,7 +756,12 @@ def _reference_only_trees(
     return tuple(trees)
 
 
-def _resolve_scan_scope(request: AnalysisRunRequest, changed: ChangedRegionSet) -> str:
+def _resolve_scan_scope(
+    request: AnalysisRunRequest,
+    changed: ChangedRegionSet,
+    discovery_result: SourceDiscoveryResult,
+    units: list[AnalysisUnit],
+) -> str:
     """Classify the run as full-project or partial for caveats and baseline staleness.
 
     An active Git diff or patch makes the run partial before rules execute.
@@ -773,13 +770,20 @@ def _resolve_scan_scope(request: AnalysisRunRequest, changed: ChangedRegionSet) 
     Args:
         request: Run request whose changed ranges, paths and project root decide the scope.
         changed: Resolved changed-region set; an active set without explicit changed ranges makes the run partial.
+        discovery_result: Input discovery, including any paths it could not read.
+        units: Selected sources, whose Python trees can be absent after parser errors or budget limits.
 
     Returns:
         The scope label partial-scope or full-project.
     """
-    if changed.active and request.changed_ranges is None:
+    # A broken input, such as a symlink loop, or an active diff or patch leaves the scan without complete project context.
+    if discovery_result.has_input_errors() or (changed.active and request.changed_ranges is None):
         return "partial-scope"
-    return _scan_scope(request.paths, request.project_root)
+    scope = _scan_scope(request.paths, request.project_root)
+    # A syntax error or a budget limit can leave Python source out of cross-file checks.
+    if any(unit.file.is_python() and unit.tree is None for unit in units):
+        return "partial-scope"
+    return scope
 
 
 def _scan_scope(paths: tuple[str, ...], project_root: Path) -> str:
@@ -1103,7 +1107,7 @@ def _suppression_diagnostics(
         suppressions_by_file: Parsed suppression directives keyed by display path.
 
     Returns:
-        Parser diagnostics tagged with file paths and lines; a directive can yield multiple errors. Empty when no errors were recorded.
+        Parser diagnostics with file paths and lines. Unknown rules warn without stopping the run. Malformed directives remain fatal.
     """
     diagnostics: list[RunDiagnostic] = []
     for file_path, suppressions in suppressions_by_file.items():
@@ -1113,6 +1117,7 @@ def _suppression_diagnostics(
                 message=diagnostic.message,
                 file_path=file_path,
                 line=diagnostic.line,
+                invalidates_run=False if diagnostic.type == "suppression-unknown-rule" else None,
             )
             for diagnostic in suppressions.diagnostics
         )

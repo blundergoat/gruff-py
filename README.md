@@ -96,7 +96,7 @@ Open `http://127.0.0.1:8765/` for the dashboard.
 | `report [paths...]` | Render an HTML or JSON report to stdout or `--output`. |
 | `list-rules [rule-id]` | Print rule metadata as text or JSON; pass a rule id for explain mode. |
 | `check-ignore [paths...]` | Report whether each path is ignored, and why (exit codes mirror `git check-ignore`). |
-| `hook [paths...]` | Run analysis for a coding-agent hook; emits `gruff.hook.v2` JSON. |
+| `hook [paths...]` | Emit `gruff.hook.v2` JSON for a coding-agent hook. Use `--diff staged` for changes against `HEAD`, `--diff unstaged` for changes against the index, or `--diff -` to check changed lines from stdin. |
 | `migrate-config` | Rewrite legacy config keys to the current schema; `--dry-run` prints the diff. |
 | `dashboard [paths...]` | Serve the local browser dashboard. |
 | `completion [shell]` | Print a shell completion script. |

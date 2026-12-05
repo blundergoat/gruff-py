@@ -209,7 +209,7 @@ high-signal commented-out-code shape.
 ## Lesson: Scan scratch repos from their own project roots
 
 **Created:** 2026-06-10
-**Incident:** While re-testing `.goat-flow/scratchpad/scan-test-repos/**`, the
+**Incident:** While re-testing the scan-test repos in the scratchpad, the
 first scan from the gruff-py repo root returned zero files because the dogfood
 config ignores `.goat-flow/`. Adding `--include-ignored` fixed discovery but
 changed semantics: `docs.missing-readme` evaluated the common
@@ -547,7 +547,7 @@ greps so both dangling new links and forgotten old references are caught.
 
 **Created:** 2026-07-11
 **Incident:** During the same plan verification, the agent checked the
-project-local `node_modules/.bin/goat-flow` and observed `1.12.1`, then wrote a
+project-local goat-flow binary and observed `1.12.1`, then wrote a
 plan assumption that the “goat-flow binary/config” agreed. The final command
 audit ran `goat-flow --version` and exposed a different global executable on
 `PATH` reporting `1.13.0`; `command -v goat-flow` resolved it outside the
@@ -557,7 +557,7 @@ claim was false.
 Whenever a repository can have project-local and global copies of a tool,
 capture both the executable path and version in the same check. Compare the
 concrete binary used by verification with the repository's declared/configured
-version; do not collapse `node_modules/.bin/tool`, `uv run tool`, and a PATH
+version; do not collapse a project-local Node binary, `uv run tool`, and a PATH
 global into one unnamed “tool version”.
 
 ## Lesson: Grep the sibling port's source before claiming cross-implementation divergence

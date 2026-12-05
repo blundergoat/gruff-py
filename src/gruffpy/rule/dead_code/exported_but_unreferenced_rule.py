@@ -247,11 +247,12 @@ def _names_in_expression(text: str) -> set[str]:
 
     Returns:
         Name identifiers and attribute names from the expression. An expression with no names yields an empty set.
-        A SyntaxError also yields an empty set without a diagnostic because annotation strings can contain literal data.
+        Text that does not parse, including text nested too deeply for Python's parser, also yields an empty set.
+        No diagnostic is reported, because annotation strings can contain literal data.
     """
     try:
         parsed = ast.parse(text, mode="eval")
-    except SyntaxError:
+    except (SyntaxError, RecursionError, MemoryError):
         return set()
     names: set[str] = set()
     for node in ast.walk(parsed):

@@ -1,3 +1,9 @@
+"""Tests for the dead-code rule that reports exported symbols nothing in the scanned files references.
+
+Each test parses small modules into analysis units and runs the rule over them together.
+They protect which uses keep a symbol live, such as imports, re-exports, calls and quoted annotations.
+"""
+
 import ast
 from dataclasses import replace
 
@@ -406,3 +412,14 @@ def test_quoted_annotation_inside_subscript_counts_as_use():
     ]
     findings = _analyse(units)
     assert [finding.symbol for finding in findings] == []
+
+
+def test_annotation_string_too_deep_for_the_parser_names_nothing():
+    """Treat a quoted annotation too deeply nested for Python's parser as naming nothing, so the function is still reported.
+
+    Returns:
+        None. Asserts one finding for api instead of a MemoryError from the parser.
+    """
+    units = [_unit('def api(x: "' + "-" * 100_000 + '1") -> None:\n    pass\n', "pkg/api.py")]
+    findings = _analyse(units)
+    assert [finding.symbol for finding in findings] == ["api"]

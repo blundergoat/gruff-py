@@ -1,5 +1,7 @@
 # ADR-002: Size line-counting policy
 
+For the current function-length metric, see [ADR-030](ADR-030-function-length-counts-code-lines.md).
+
 **Status:** Accepted
 **Date:** 2026-05-13
 **Updated:** 2026-10-09

@@ -84,7 +84,12 @@ class DisabledSslVerificationRule(Rule):
 
 
 class _DisabledSslVerificationVisitor(ast.NodeVisitor):
-    """AST visitor that tracks false aliases within each lexical scope."""
+    """AST visitor that tracks false aliases within each lexical scope.
+
+    Args:
+        unit: Source unit where the visitor locates findings.
+        definition: Rule metadata attached to each finding.
+    """
 
     def __init__(self, unit: AnalysisUnit, definition: RuleDefinition) -> None:
         self._unit = unit

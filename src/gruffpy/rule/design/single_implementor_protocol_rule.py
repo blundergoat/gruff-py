@@ -388,7 +388,12 @@ def _collect_type_references(units: list[AnalysisUnit]) -> list[_TypeReference]:
 
 
 class _ReferenceVisitor(ast.NodeVisitor):
-    """Collect annotation and value references while tracking the owning class."""
+    """Collect annotation and value references while tracking the owning class.
+
+    Args:
+        module: Module name used to qualify the owning class.
+        references: Shared list to which the visitor appends discovered references.
+    """
 
     def __init__(self, module: str, references: list[_TypeReference]) -> None:
         self.module = module

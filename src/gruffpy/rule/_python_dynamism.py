@@ -76,6 +76,64 @@ _FRAMEWORK_DECORATOR_HINTS: frozenset[str] = frozenset(
 )
 
 
+def _import_binding(node: ast.Import | ast.ImportFrom, alias: ast.alias) -> tuple[str, str]:
+    """Map one import alias to its local name and absolute path.
+
+    Args:
+        node: Import statement whose relative level is checked by the caller.
+        alias: Imported name with an optional local alias.
+
+    Returns:
+        Local binding and imported path; a dotted unaliased import binds its
+        first component, matching Python's import semantics.
+    """
+    if isinstance(node, ast.ImportFrom):
+        return alias.asname or alias.name, f"{node.module}.{alias.name}"
+    local = alias.asname or alias.name.split(".")[0]
+    return local, alias.name if alias.asname else local
+
+
+def unambiguous_module_imports(tree: ast.AST, *, module: str | None = None) -> dict[str, str]:
+    """Resolve unambiguous module-level imports for rules that recognize standard or framework APIs.
+
+    Args:
+        tree: Parsed source whose direct module imports supply the local names.
+        module: Limit the result to this module and its members. None includes all imports.
+
+    Returns:
+        Local names mapped to imported paths, excluding any name rebound or
+        shadowed elsewhere in the source. Conditional imports are not resolved.
+    """
+    if not isinstance(tree, ast.Module):
+        return {}
+    imports = [node for node in tree.body if isinstance(node, ast.Import | ast.ImportFrom)]
+    bindings: dict[str, str] = {}
+    blocked: set[str] = set()
+    for node in imports:
+        for alias in node.names:
+            if alias.name == "*":
+                return {}
+            local, target = _import_binding(node, alias)
+            if local in bindings or isinstance(node, ast.ImportFrom) and node.level:
+                blocked.add(local)
+            bindings[local] = target
+    if module is not None:
+        bindings = {name: target for name, target in bindings.items() if target == module or target.startswith(module + ".")}
+    if not bindings:
+        return {}
+    for descendant in ast.walk(tree):
+        if isinstance(descendant, ast.Name) and isinstance(descendant.ctx, ast.Store | ast.Del):
+            blocked.add(descendant.id)
+        elif isinstance(descendant, ast.arg):
+            blocked.add(descendant.arg)
+        elif isinstance(descendant, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef | ast.ExceptHandler):
+            if descendant.name is not None:
+                blocked.add(descendant.name)
+        elif isinstance(descendant, ast.Import | ast.ImportFrom) and descendant not in imports:
+            blocked.update(alias.asname or alias.name.split(".")[0] for alias in descendant.names)
+    return {local: target for local, target in bindings.items() if local not in blocked}
+
+
 def has_framework_decorator(node: ast.AST) -> bool:
     """Return whether a node carries a decorator hint that implies external use.
 

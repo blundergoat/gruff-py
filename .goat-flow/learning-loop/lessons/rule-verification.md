@@ -297,13 +297,12 @@ proves the rule is silent, not that the harness is mis-wired.
 
 **Updated:** 2026-06-10. While implementing
 `test-quality.extends-production-class`, the first CLI true-positive scratch
-used `.goat-flow/scratchpad/0.4.0-M01/test_production_base.py` and returned
+used `test_production_base.py` in the 0.4.0 M01 scratch folder and returned
 zero target findings even though the source shape was `class TestX(ProductionY)`.
 Reading the rule's `_is_test_file` predicate (the module was deleted in
 `7f146cc`) showed the rule only runs for paths under
 `tests/` or a top-level `test_*.py`; a nested filename alone is not enough. The
-scratch repro passed only after moving it to
-`.goat-flow/scratchpad/0.4.0-M01/tests/test_production_base.py`.
+scratch repro passed only after moving it into a `tests/` subfolder.
 
 When crafting rule repros, mirror the rule's path gate as well as its source
 shape. A true-positive source fixture can still report zero findings when the

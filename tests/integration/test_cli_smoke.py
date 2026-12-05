@@ -3,8 +3,7 @@
 """Exercise complete CLI journeys from user-entered options to visible output.
 
 The smoke suite protects every command's parsing, diagnostics, and report shape.
-Dashboard launch tests replace the blocking HTTP server while preserving the
-startup messages and validation a terminal user sees.
+Dashboard launch tests replace the blocking HTTP server while preserving the startup messages and validation a terminal user sees.
 """
 
 import json
@@ -528,7 +527,7 @@ def test_analyse_changed_scope_symbol_and_hunk_gate_different_surfaces(
         '"""Module."""\n'
         'PREFIX = "diag"\n\n\n'
         "def changed():\n"
-        '    """Evaluate the legacy diagnostics expression for compatibility."""\n'
+        '    """Evaluate the legacy expression for compatibility and return the status."""\n'
         '    command = "ls"\n'
         "    eval(command)\n"
         "    return 1\n"
@@ -1640,6 +1639,9 @@ def test_cli_baseline_flag_writes_the_json_file_named_next(tmp_path: Path, monke
     Args:
         tmp_path: Project with one Python source file.
         monkeypatch: Changes to the fixture project.
+
+    Returns:
+        None.
     """
     monkeypatch.chdir(tmp_path)
     (tmp_path / "sample.py").write_text("value = 1\n")
@@ -1660,6 +1662,9 @@ def test_cli_bare_baseline_flag_preserves_the_following_source_file(tmp_path: Pa
     Args:
         tmp_path: Project with one Python source file.
         monkeypatch: Changes to the fixture project.
+
+    Returns:
+        None.
     """
     monkeypatch.chdir(tmp_path)
     source = tmp_path / "sample.py"
@@ -1693,6 +1698,9 @@ def test_cli_failed_generation_preserves_existing_baseline(
         original: Existing baseline contents, valid or truncated.
         scope: Scan operands and optional changed-range selection.
         diagnostic_type: Diagnostic identifying the refusal.
+
+    Returns:
+        None.
     """
     monkeypatch.chdir(tmp_path)
     (tmp_path / "sample.py").write_text("value = 1\n")
@@ -1724,6 +1732,9 @@ def test_cli_analyse_gates_keep_the_findings_in_the_report(
         monkeypatch: Changes to the fixture project.
         gate: Severity, confidence or baseline gate under test.
         expected_exit: Exit code for the gate's decision.
+
+    Returns:
+        None.
     """
     monkeypatch.chdir(tmp_path)
     (tmp_path / "sample.py").write_text("value = 1\n")
@@ -1747,6 +1758,9 @@ def test_cli_analyse_refuses_a_retired_rule_id_in_any_rule_flag(tmp_path: Path, 
         monkeypatch: Changes to the fixture project.
         flag: Rule-selection flag given the retired ID.
         kind: Selector family the refusal names, execution or display.
+
+    Returns:
+        None.
     """
     monkeypatch.chdir(tmp_path)
     (tmp_path / "sample.py").write_text("value = 1\n")
@@ -2104,6 +2118,9 @@ def test_cli_malformed_config_still_emits_json(tmp_path: Path, monkeypatch: pyte
         monkeypatch: Changes into the fixture project before running analyse.
         invalid_setting: Invalid YAML setting appended to a recognized schema header.
         message: Expected error text for that setting.
+
+    Returns:
+        None.
     """
     monkeypatch.chdir(tmp_path)
     (tmp_path / ".gruff-py.yaml").write_text("schemaVersion: gruff-py.config.v0.1\n" + invalid_setting)
@@ -2282,6 +2299,46 @@ def test_cli_config_error_envelope_names_no_host_path(tmp_path: Path, monkeypatc
     assert diagnostic["type"] == "config-error"
     assert diagnostic["message"].startswith(".gruff-py.yaml: ")
     assert str(tmp_path) not in result.stdout
+
+
+@pytest.mark.parametrize(
+    ("launch", "operands"),
+    [(".", ["sample/reviewed.json", "sample/src/module.py"]), ("sample/src", ["../reviewed.json"])],
+    ids=["parent", "source-dir"],
+)
+def test_launch_keeps_reviewed_findings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, launch: str, operands: list[str]) -> None:
+    """Apply a saved baseline to the reviewed source while a sibling has an unreviewed finding.
+
+    Args:
+        tmp_path: Parent of the marked project and its saved baseline.
+        monkeypatch: Changes the working directory between the two CLI runs.
+        launch: Working directory relative to the fixture parent.
+        operands: The baseline path followed by any explicit scan target.
+
+    Returns:
+        None.
+    """
+    project = tmp_path / "sample"
+    (project / "src" / ".git").mkdir(parents=True)
+    (project / "pyproject.toml").write_text('[project]\nname = "sample"\nversion = "0.1.0"\n')
+    (project / "src" / "module.py").write_text("def example():\n    return 1\n")
+    runner = CliRunner()
+    flags = ["analyse", "--format", "json", "--fail-on", "none"]
+    monkeypatch.chdir(project)
+    generated = runner.invoke(main, [*flags, "--generate-baseline=reviewed.json", "src/module.py"])
+    assert generated.exit_code == 0, generated.output
+    (project / "unreviewed.py").write_text("def another():\n    return 2\n")
+    monkeypatch.chdir(tmp_path / launch)
+    applied = runner.invoke(main, [*flags, "--baseline", *operands])
+    assert applied.exit_code == 0, applied.output
+    baseline = json.loads(applied.stdout)["baseline"]
+    assert baseline["path"] == "reviewed.json"
+    assert baseline["unchangedFindings"] == baseline["entries"] > 0
+    assert baseline["newFindings"] == 0
+
+    hooked = runner.invoke(main, ["hook", "--fail-on-new", "--baseline", *operands])
+    assert hooked.exit_code == 0, hooked.output
+    assert json.loads(hooked.stdout)["findings"] == []
 
 
 def test_cli_baseline_paths_are_read_from_the_launch_directory(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -3977,6 +4034,9 @@ def test_cli_migrate_config_rejects_a_hard_link(tmp_path: Path, monkeypatch: pyt
     Args:
         tmp_path: Project with a legacy config and a hard-linked alias.
         monkeypatch: Changes to the fixture project.
+
+    Returns:
+        None.
     """
     monkeypatch.chdir(tmp_path)
     _write_clean_legacy_project(tmp_path)
@@ -3998,6 +4058,9 @@ def test_cli_migrate_config_refuses_conflicting_gate_settings(tmp_path: Path, mo
     Args:
         tmp_path: Project containing both gate mappings.
         monkeypatch: Changes to the fixture project.
+
+    Returns:
+        None.
     """
     monkeypatch.chdir(tmp_path)
     (tmp_path / ".gruff-py.yaml").write_text("minimumSeverity:\n  analyse: advisory\nfailOn:\n  analyse: error\n")

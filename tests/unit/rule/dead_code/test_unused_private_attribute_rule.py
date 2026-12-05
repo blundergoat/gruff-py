@@ -1,3 +1,9 @@
+"""Tests for the dead-code rule that reports private attributes a class assigns but nothing reads.
+
+Each test parses one small module as x.py, links each AST node to its parent, and runs the rule on it.
+They protect which reads keep an attribute live (instance, class and ``+=`` reads) and that unread public attributes are skipped.
+"""
+
 import ast
 
 from gruffpy.config.analysis_config import AnalysisConfig
@@ -62,6 +68,37 @@ def test_assigned_and_read_does_not_fire():
     src = "class C:\n    def __init__(self):\n        self._x = 1\n    def m(self):\n        return self._x\n"
     findings = UnusedPrivateAttributeRule().analyse(_unit(src), _ctx())
     assert findings == []
+
+
+def test_same_file_object_and_class_reads_keep_attributes_live() -> None:
+    """Count reads outside the class without treating another assignment as a read.
+
+    Returns:
+        None after checking the only reported attribute.
+    """
+    source = """\
+class Example:
+    def __init__(self):
+        self._label = "ready"
+        self._handler = None
+        self._unused = 0
+
+def compare(instance):
+    instance._unused = 1
+    return instance._label, Example._handler
+"""
+    findings = UnusedPrivateAttributeRule().analyse(_unit(source), _ctx())
+    assert [finding.metadata["attribute"] for finding in findings] == ["_unused"]
+
+
+def test_augmented_assignment_reads_the_previous_value() -> None:
+    """Keep an attribute live when an increment reads its previous value.
+
+    Returns:
+        None after checking that the attribute has no finding.
+    """
+    source = "class Example:\n    def increment(self):\n        self._total += 1\n"
+    assert UnusedPrivateAttributeRule().analyse(_unit(source), _ctx()) == []
 
 
 def test_public_attribute_skipped():

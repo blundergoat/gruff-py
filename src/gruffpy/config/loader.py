@@ -87,8 +87,11 @@ LEGACY_SECRET_PREVIEWS_ERROR = (
 DISPLAY_FLOOR_VALUES = frozenset(severity.value for severity in Severity)
 
 LEGACY_MINIMUM_SEVERITY_ERROR = (
-    'Config key "minimumSeverity" is the display floor in 0.6.0 and takes one severity, not a per-command map; '
-    'move the per-command exit gate to "failOn", which is the key that gates the exit code.'
+    'Config key "minimumSeverity" is the display floor in 0.6.0 and takes one severity. '
+    "For YAML, run `gruff-py migrate-config --config '.gruff-py.yaml' --output 'gruff-py.migrated.yaml'`. "
+    "Use your config path for the input and retry analysis with `--config 'gruff-py.migrated.yaml'`. "
+    "If a selection still names retired rules, replace or remove those IDs in the migrated copy and retry. "
+    "For TOML, rename the `minimumSeverity` table or inline key to `failOn` under the existing Gruff tool table."
 )
 
 
@@ -871,7 +874,16 @@ def _reject_unknown_selection_values(
     """
     unknown = sorted(set(values) - valid_values)
     if unknown:
-        raise ConfigError(f"Unknown [tool.gruff-py.selection].{key} values: {unknown}")
+        message = f"Unknown [tool.gruff-py.selection].{key} values: {unknown}"
+        # Unknown rule IDs, such as retired ones, get recovery steps in the error; other selection keys keep the short message.
+        if key in {"rules", "excludeRules"}:
+            message += (
+                ". Check the IDs with `gruff-py list-rules`. In YAML, edit the `selection` list in a config copy. "
+                "In TOML, edit the `selection` list under your Gruff tool table. "
+                "Keep active IDs and choose active replacements if removing retired IDs would empty an intentional selection. "
+                "Retry analysis with `--config` pointing to the edited file."
+            )
+        raise ConfigError(message)
 
 
 def _merged_thresholds(

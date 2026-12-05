@@ -96,6 +96,11 @@ class _ScopeWalker:
 
     Security consumers receive the resulting expression map for their sink checks.
     Users reach this walk after the parser accepts an endpoint or module body.
+
+    Args:
+        taint_map: Map where the walker records expressions derived from user input.
+        sanitisers: Recognized call names that clear taint from their result.
+        imported_modules: Imported names used to recognize request accessors in the scanned module.
     """
 
     def __init__(

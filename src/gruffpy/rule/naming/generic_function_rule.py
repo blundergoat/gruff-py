@@ -18,6 +18,7 @@ from gruffpy.finding.pillar import Pillar
 from gruffpy.finding.rule_tier import RuleTier
 from gruffpy.finding.severity import Severity
 from gruffpy.parser.analysis_unit import AnalysisUnit
+from gruffpy.rule._python_dynamism import unambiguous_module_imports
 from gruffpy.rule.context import RuleContext
 from gruffpy.rule.definition import RuleDefinition
 from gruffpy.rule.naming._identifier_tokenizer import lower_tokens
@@ -44,59 +45,6 @@ _REQUIRED_METHODS: dict[str, frozenset[str]] = {
 }
 
 
-def _import_binding(node: ast.Import | ast.ImportFrom, alias: ast.alias) -> tuple[str, str]:
-    """Map one import alias to its local name and absolute path.
-
-    Args:
-        node: Import statement whose relative level is checked by the caller.
-        alias: Imported name with an optional local alias.
-
-    Returns:
-        Local binding and imported path; a dotted unaliased import binds its
-        first component, matching Python's import semantics.
-    """
-    if isinstance(node, ast.ImportFrom):
-        return alias.asname or alias.name, f"{node.module}.{alias.name}"
-    local = alias.asname or alias.name.split(".")[0]
-    return local, alias.name if alias.asname else local
-
-
-def _framework_imports(tree: ast.AST) -> dict[str, str]:
-    """Resolve module imports conservatively for the required-method exemption.
-
-    Args:
-        tree: Parsed source whose direct module imports supply base identities.
-
-    Returns:
-        Local names mapped to imported paths, excluding any name rebound or
-        shadowed elsewhere in the source. Conditional imports are not resolved.
-    """
-    if not isinstance(tree, ast.Module):
-        return {}
-    imports = [node for node in tree.body if isinstance(node, ast.Import | ast.ImportFrom)]
-    bindings: dict[str, str] = {}
-    blocked: set[str] = set()
-    for node in imports:
-        for alias in node.names:
-            if alias.name == "*":
-                return {}
-            local, target = _import_binding(node, alias)
-            if local in bindings or isinstance(node, ast.ImportFrom) and node.level:
-                blocked.add(local)
-            bindings[local] = target
-    for descendant in ast.walk(tree):
-        if isinstance(descendant, ast.Name) and isinstance(descendant.ctx, ast.Store | ast.Del):
-            blocked.add(descendant.id)
-        elif isinstance(descendant, ast.arg):
-            blocked.add(descendant.arg)
-        elif isinstance(descendant, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef | ast.ExceptHandler):
-            if descendant.name is not None:
-                blocked.add(descendant.name)
-        elif isinstance(descendant, ast.Import | ast.ImportFrom) and descendant not in imports:
-            blocked.update(alias.asname or alias.name.split(".")[0] for alias in descendant.names)
-    return {local: target for local, target in bindings.items() if local not in blocked}
-
-
 def _is_required_method(node: ast.FunctionDef | ast.AsyncFunctionDef, bindings: dict[str, str]) -> bool:
     """Check a direct method against the required names of imported bases.
 
@@ -112,7 +60,11 @@ def _is_required_method(node: ast.FunctionDef | ast.AsyncFunctionDef, bindings: 
     if not isinstance(parent, ast.ClassDef):
         return False
     for base in parent.bases:
-        parts = ast.unparse(base).split(".")
+        try:
+            parts = ast.unparse(base).split(".")
+        except RecursionError:
+            # A base nested too deeply for ast.unparse is not one of the recognized bases, so it requires no method.
+            continue
         imported = bindings.get(parts[0])
         if imported is not None:
             qualified = ".".join([imported, *parts[1:]])
@@ -161,7 +113,7 @@ class GenericFunctionRule(Rule):
         if not isinstance(configured, list) or not all(isinstance(s, str) for s in configured):
             configured = list(_DEFAULT_GENERIC)
         generic = frozenset(configured)
-        bindings = _framework_imports(unit.tree)
+        bindings = unambiguous_module_imports(unit.tree)
 
         findings: list[Finding] = []
         for node in ast.walk(unit.tree):

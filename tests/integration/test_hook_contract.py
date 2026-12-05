@@ -1,4 +1,12 @@
 # gruff: disable-file=test-quality.loop-assertion-without-message -- finding ruleId names the row.
+"""Pin the ``hook`` command's JSON payload that coding-agent hooks read and gate on.
+
+Tests run ``hook`` through Click's ``CliRunner`` against a small fixture project, often a temporary Git repository.
+They check the exit code and the payload's findings, baseline status, diagnostics and advertised capability map.
+
+Covered paths include ``--diff`` with a Git base or a piped patch, baselines, suppression warnings and the ``--fail-on*`` gates.
+"""
+
 import ast
 import json
 import shutil
@@ -672,15 +680,18 @@ def test_hook_fail_on_new_blocks_ineligible_sensitive_finding(tmp_path: Path, mo
 
 
 @pytest.mark.skipif(_GIT is None, reason="git binary not installed")
-def test_hook_diff_accepts_absolute_paths_and_gates_fail_on_new(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Normalize in-project absolute paths for ``hook --diff`` and gate surviving findings under ``--fail-on-new``.
+@pytest.mark.parametrize("mode", ["HEAD", "staged", "unstaged"])
+def test_hook_diff_accepts_absolute_paths_and_gates_fail_on_new(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str) -> None:
+    """Use the selected Git base for absolute paths and let only the new occurrence reach ``--fail-on-new``.
 
     Args:
         tmp_path: Temporary git repository holding a module with one baseline shell-injection finding.
         monkeypatch: Changes into the temporary repository.
+        mode: Selects HEAD explicitly, HEAD for the staged change, or the index for the unstaged change.
 
     Returns:
         None. Checks that pre-existing findings are subtracted for absolute paths and newly added findings exit 1 under ``--fail-on-new``.
+        Staged mode also checks the exit-2 refusal when an unstaged edit sits on top of the staged file.
     """
     monkeypatch.chdir(tmp_path)
     _git("init")
@@ -688,22 +699,128 @@ def test_hook_diff_accepts_absolute_paths_and_gates_fail_on_new(tmp_path: Path, 
     _git("config", "user.name", "Tests")
     src = tmp_path / "src"
     src.mkdir()
-    target = src / "app.py"
+    # The unstaged run also checks a non-ASCII file name, which Git escapes in diff headers by default.
+    target = src / ("café.py" if mode == "unstaged" else "app.py")
     target.write_text('"""Server."""\napp.run(host="0.0.0.0")\n')
-    _git("add", "src/app.py")
+    _git("add", str(target))
     _git("commit", "-m", "initial")
+    # The unstaged run diffs against the index, so staging this occurrence makes it pre-existing rather than new.
+    if mode == "unstaged":
+        target.write_text(target.read_text() + 'backup.run(host="0.0.0.0")\n')
+        _git("add", str(target))
 
-    clean_result = _invoke_hook("--no-config", "--diff", "HEAD", "--fail-on", "none", "--fail-on-new", "--format", "json", str(target))
+    args = ("--no-config", "--diff", mode, "--fail-on", "none", "--fail-on-new", "--format", "json", str(target))
+    clean_result = _invoke_hook(*args)
     clean_payload = json.loads(clean_result.stdout)
     assert clean_result.exit_code == 0, clean_result.output
     assert clean_payload["findings"] == []
 
-    target.write_text('"""Server."""\napp.run(host="0.0.0.0")\nbackup.run(host="0.0.0.0")\n')
-    new_result = _invoke_hook("--no-config", "--diff", "HEAD", "--fail-on", "none", "--fail-on-new", "--format", "json", str(target))
+    # Unstaged mode only: respace the staged occurrence, which must still count as pre-existing; every mode then adds one new occurrence.
+    content = target.read_text().replace('backup.run(host="0.0.0.0")', 'backup.run(host = "0.0.0.0")')
+    target.write_text(content + 'worker.run(host="0.0.0.0")\n')
+    # Staged mode diffs the index against HEAD, so the edit counts only once it is staged.
+    if mode == "staged":
+        _git("add", str(target))
+    new_result = _invoke_hook(*args)
     new_payload = json.loads(new_result.stdout)
     assert new_result.exit_code == 1, new_result.output
     assert len(new_payload["findings"]) == 1
     assert new_payload["findings"][0]["baselineStatus"] is None
+    assert new_payload["findings"][0]["line"] == len(target.read_text().splitlines())
+
+    # The file on disk no longer matches the index, so the hook refuses with exit 2 and publishes no findings.
+    if mode == "staged":
+        target.write_text("# An unstaged edit.\n" + target.read_text())
+        refused = _invoke_hook(*args)
+        refused_payload = json.loads(refused.stdout)
+        assert refused.exit_code == 2, refused.output
+        assert [diagnostic["type"] for diagnostic in refused_payload["diagnostics"]] == ["changed-region"]
+        assert refused_payload["findings"] == []
+
+
+@pytest.mark.parametrize(
+    ("rule_id", "message"),
+    [("waste.unused-parameter", "was retired in 0.6.0"), ("waste.unusd-parameter", "Unknown gruff rule id")],
+    ids=["retired", "typo"],
+)
+def test_hook_warns_about_unknown_suppression_rules(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, rule_id: str, message: str) -> None:
+    """Let a stale directive remain visible while the hook still analyses the file.
+
+    Args:
+        tmp_path: Project that receives the harmless source fixture.
+        monkeypatch: Makes the project the hook's working directory.
+        rule_id: Retired or misspelt rule that must suppress nothing.
+        message: Diagnostic wording that explains why this ID was rejected.
+
+    Returns:
+        None. Checks the warning, a retained finding, and the explicit diagnostics gate.
+    """
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "app.py").write_text(f"# gruff: disable-file={rule_id} -- compatibility test\nvalue = 1\n")
+    args = ("--no-config", "app.py")
+    result = _invoke_hook(*args)
+    payload = json.loads(result.stdout)
+
+    assert result.exit_code == 0, result.output
+    (diagnostic,) = payload["diagnostics"]
+    assert diagnostic["type"] == "suppression-unknown-rule"
+    assert diagnostic["severity"] == "warning"
+    assert message in diagnostic["message"]
+    assert any(finding["ruleId"] == "docs.missing-module-docstring" for finding in payload["findings"])
+    assert _invoke_hook("--fail-on-diagnostics", *args).exit_code == 1
+
+
+def test_hook_piped_patch_limits_findings_without_git(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Use only added lines from a patch even when the project has no Git history.
+
+    Args:
+        tmp_path: Standalone project with a finding on a context line and another on the added line.
+        monkeypatch: Makes the project the hook's working directory.
+
+    Returns:
+        None. Checks the selected finding and that an empty patch cannot gate on existing findings.
+    """
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "app.py").write_text('"""Server."""\napp.run(host="0.0.0.0")\nbackup.run(host="0.0.0.0")\n')
+    patch = '--- a/app.py\n+++ b/app.py\n@@ -2 +2,2 @@\n app.run(host="0.0.0.0")\n+backup.run(host="0.0.0.0")\n'
+    args = ("--no-config", "--diff", "-", "--fail-on", "advisory", "app.py")
+
+    result = _invoke_hook(*args, stdin=patch)
+    payload = json.loads(result.stdout)
+    assert result.exit_code == 1, result.output
+    assert payload["run"]["mode"] == "diff"
+    assert [(finding["line"], finding["baselineStatus"]) for finding in payload["findings"]] == [(3, None)]
+
+    clean = _invoke_hook(*args, stdin="")
+    assert clean.exit_code == 0, clean.output
+    assert json.loads(clean.stdout)["findings"] == []
+
+
+@pytest.mark.parametrize(
+    ("stdin", "diagnostic_type"),
+    [("git: not a repository\n", "changed-region"), ("", "baseline")],
+    ids=["invalid-patch", "no-comparison-base"],
+)
+def test_hook_piped_patch_refuses_unverifiable_gates(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stdin: str, diagnostic_type: str) -> None:
+    """Refuse an unreadable patch or a new-only gate with no comparison base.
+
+    Args:
+        tmp_path: Standalone project with a valid Python file.
+        monkeypatch: Makes the project the hook's working directory.
+        stdin: Invalid diff text or an empty, valid patch.
+        diagnostic_type: Existing diagnostic type for the failing input or gate.
+
+    Returns:
+        None. Checks that the refusal publishes one fatal diagnostic and no findings.
+    """
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "app.py").write_text('"""Server."""\n')
+    result = _invoke_hook("--no-config", "--diff", "-", "--fail-on-new", "app.py", stdin=stdin)
+    payload = json.loads(result.stdout)
+
+    assert result.exit_code == 2, result.output
+    assert [(entry["type"], entry["severity"]) for entry in payload["diagnostics"]] == [(diagnostic_type, "fatal")]
+    assert payload["findings"] == []
 
 
 @pytest.mark.skipif(_GIT is None, reason="git binary not installed")
@@ -821,16 +938,17 @@ def _hook(*args: str) -> dict[str, Any]:
     return json.loads(result.output)
 
 
-def _invoke_hook(*args: str):
+def _invoke_hook(*args: str, stdin: str | None = None):
     """Invoke the hook command through Click's test runner.
 
     Args:
         args: Hook flags and paths, in order.
+        stdin: Text supplied to a hook that reads a patch.
 
     Returns:
         The runner's result, whatever the exit code.
     """
-    return CliRunner().invoke(main, ["hook", *args])
+    return CliRunner().invoke(main, ["hook", *args], input=stdin)
 
 
 def _finding_by_rule(payload: dict[str, Any], rule_id: str) -> dict[str, Any]:

@@ -14,7 +14,11 @@ RuleLike = Rule | ProjectRuleProtocol
 
 
 class RuleRegistry:
-    """Sorted in-memory registry for rule lookup and execution."""
+    """Sorted in-memory registry for rule lookup and execution.
+
+    Args:
+        rule_like_items: File and project rules to register. Each must have a unique rule ID.
+    """
 
     def __init__(self, rule_like_items: Iterable[RuleLike]) -> None:
         indexed: dict[str, RuleLike] = {}

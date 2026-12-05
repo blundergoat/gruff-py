@@ -64,6 +64,7 @@ from gruffpy.command.metric_calibration import (
     render_metric_calibration_text,
 )
 from gruffpy.config.exceptions import ConfigError
+from gruffpy.config.loader import DEFAULT_YAML_CONFIG_NAME, LEGACY_YAML_CONFIG_NAME
 from gruffpy.finding.confidence import Confidence
 from gruffpy.finding.fail_threshold import FailThreshold
 from gruffpy.finding.output_format import OutputFormat
@@ -269,6 +270,11 @@ def main(ctx: click.Context, **kwargs: Any) -> None:
     Args:
         ctx: Active Click context.
         kwargs: Click-supplied root options.
+
+    \f
+
+    Returns:
+        None.
     """
     ansi = cast(bool | None, kwargs["ansi"])
     if ansi is not None:
@@ -300,6 +306,11 @@ def analyse(**kwargs: Any) -> None:
 
     Args:
         kwargs: Click-supplied arguments and options.
+
+    \f
+
+    Returns:
+        None.
     """
     request = _analysis_request(kwargs, output_key="output_format", command_name="analyse")
     report = _run_analysis_for_cli(request)
@@ -326,6 +337,11 @@ def dashboard(**kwargs: Any) -> None:
 
     Raises:
         click.ClickException: The project, port, or remote-bind choice is invalid.
+
+    \f
+
+    Returns:
+        None.
     """
     request = _dashboard_request(kwargs)
     dashboard_project_root = (request.project_root or Path.cwd()).resolve()
@@ -394,6 +410,11 @@ def init(force: bool) -> None:
     Raises:
         click.ClickException: The user has an invalid target, an alternate
             config source, or a file that cannot be safely replaced.
+
+    \f
+
+    Returns:
+        None.
     """
     try:
         target = initialise_project_config(Path.cwd(), force=force)
@@ -412,6 +433,11 @@ def list_rules(rule_format: str, rule_id: str | None) -> None:
             / ``text`` for the human-readable table. Ignored for single-rule mode
             where ``table`` coerces to ``text`` since one record has no table.
         rule_id: Optional rule id to render the detail/explain view for.
+
+    \f
+
+    Returns:
+        None.
     """
     registry = RuleRegistry.defaults()
     if rule_id is not None:
@@ -447,6 +473,11 @@ def report(**kwargs: Any) -> None:
 
     Args:
         kwargs: Click-supplied arguments and options.
+
+    \f
+
+    Returns:
+        None.
     """
     request = _analysis_request(kwargs, output_key="report_format", command_name="report")
     output_path = cast(Path | None, kwargs["output_path"])
@@ -477,6 +508,11 @@ def summary(**kwargs: Any) -> None:
 
     Raises:
         click.ClickException: If ``--top`` is less than 1.
+
+    \f
+
+    Returns:
+        None.
     """
     top = cast(int, kwargs["top"])
     summary_format = cast(str, kwargs["summary_format"])
@@ -505,6 +541,11 @@ def metric_calibration(**kwargs: Any) -> None:
 
     Raises:
         click.ClickException: If ``--top`` is less than 1.
+
+    \f
+
+    Returns:
+        None.
     """
     top = cast(int, kwargs["top"])
     calibration_format = cast(str, kwargs["calibration_format"])
@@ -541,6 +582,11 @@ def list_commands(
         raw: Whether to print only command names.
         list_format: Output format.
         short: Whether to omit descriptions where supported.
+
+    \f
+
+    Returns:
+        None.
     """
     rows = _command_rows(_root_group(ctx), namespace)
     _write_stdout(_render_command_rows(rows, raw=raw, list_format=list_format, short=short))
@@ -556,6 +602,11 @@ def help_command(ctx: click.Context, command_name: str | None) -> None:
 
     Raises:
         click.ClickException: If the requested command is unknown.
+
+    \f
+
+    Returns:
+        None.
     """
     root = _root_group(ctx)
     if command_name is None:
@@ -579,6 +630,11 @@ def completion(ctx: click.Context, shell: str | None, debug: bool) -> None:
 
     Raises:
         click.ClickException: If the shell is unsupported or debug mode is requested.
+
+    \f
+
+    Returns:
+        None.
     """
     if debug:
         raise click.ClickException("Completion debug logs are not implemented in gruff-py.")
@@ -598,6 +654,11 @@ def check_ignore(**kwargs: Any) -> None:
 
     Args:
         kwargs: Click-supplied arguments and options.
+
+    \f
+
+    Returns:
+        None.
     """
     paths = cast(tuple[str, ...], kwargs["paths"])
     config_path = cast(Path | None, kwargs["config_path"])
@@ -941,10 +1002,10 @@ def _target_outside_launch_directory(paths: Sequence[str]) -> str | None:
 def _project_root_from_targets(paths: Sequence[str]) -> Path:
     """Pick the directory that every reported path is written relative to.
 
-    Targets outside the launch directory use a containing root; targets inside it keep that directory as the reporting base.
+    Explicit targets use the nearest project marker above their common directory so findings keep the same paths across launches.
 
     Args:
-        paths: Scan targets as typed on the command line; empty means no target was named, so the launch directory is the project.
+        paths: Scan targets as typed on the command line. An empty sequence scans the launch directory.
 
     Returns:
         Directory to treat as the project root; never empty.
@@ -953,10 +1014,6 @@ def _project_root_from_targets(paths: Sequence[str]) -> Path:
         click.ClickException: Targets have no shared path root, such as paths on different Windows drives.
     """
     working_directory = Path.cwd()
-
-    # No target was named, so the directory the command ran from is the project.
-    if not paths:
-        return working_directory
 
     common: Path | None = None
     # A shared reporting base must contain every target directory.
@@ -980,9 +1037,15 @@ def _project_root_from_targets(paths: Sequence[str]) -> Path:
                 raise click.ClickException("scan targets do not share a filesystem root")
             common = parent
 
-    # Targets sit inside the launch directory, so it stays the root.
-    # Moving the root down to a target's own folder would re-anchor config discovery, ignore patterns, and baseline paths.
-    if common is None or _is_same_or_descendant(common, working_directory):
+    if common is None:
+        common = working_directory
+    # Git uses a .git file for linked worktrees and a HEAD file for repositories with their own metadata.
+    markers = (DEFAULT_YAML_CONFIG_NAME, LEGACY_YAML_CONFIG_NAME, "pyproject.toml", ".git", ".git/HEAD")
+    for directory in (common, *common.parents):
+        if any((directory / marker).is_file() for marker in markers):
+            return directory
+    # Unmarked trees retain the launch directory for local targets and the common directory for external targets.
+    if _is_same_or_descendant(common, working_directory):
         return working_directory
     return common
 
@@ -994,7 +1057,7 @@ def _targets_for_root(project_root: Path, paths: tuple[str, ...]) -> tuple[str, 
 
     Args:
         project_root: Root from which discovery resolves scan targets.
-        paths: Scan targets as typed on the command line. An empty tuple leaves discovery to start at the project root.
+        paths: Scan targets as typed on the command line. An empty tuple selects the launch directory.
 
     Returns:
         The targets unchanged when the root is the launch directory, otherwise each relative target anchored to the launch directory.
@@ -1003,6 +1066,8 @@ def _targets_for_root(project_root: Path, paths: tuple[str, ...]) -> tuple[str, 
     # When the launch directory is the project root, discovery already resolves relative targets from the caller's directory.
     if project_root == working_directory:
         return paths
+    if not paths:
+        return (str(working_directory),)
     return tuple(raw_path if Path(raw_path).is_absolute() else str(working_directory / raw_path) for raw_path in paths)
 
 
