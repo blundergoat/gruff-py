@@ -95,7 +95,7 @@ class SilentExceptRule(Rule):
             tier=RuleTier.V01,
             default_severity=Severity.ADVISORY,
             confidence=Confidence.HIGH,
-            # M02's complete repaired census judged 21 of 29 findings right, below the 0.80 security floor.
+            # The post-repair census judged 21 of 29 findings right, below the 0.80 security floor.
             default_enabled=False,
         )
 

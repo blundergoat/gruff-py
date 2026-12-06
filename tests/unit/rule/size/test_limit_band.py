@@ -1,4 +1,4 @@
-"""The two bands every size and complexity finding reports in, and the measures M14 changed.
+"""The two bands every size and complexity finding reports in, and the measures used to assign each band.
 
 FAMILY-CONTRACT.md section 12, "Size and complexity findings in two bands": just over its limit a unit gets an advisory
 notice not to grow; at one and a half times its limit or more it keeps its severity and the advice to split or simplify.

@@ -19,6 +19,8 @@ All notable changes to `gruff-py`. Format: [Keep a Changelog](https://keepachang
 
 - `docs.missing-return-doc` is on by default. It checks documented callables, including those returning `None`, and tests that still lack a docstring. On 100 Flask files it reported 556 findings, up from zero with the previous default. Of those, 371 were on tests without a docstring. Set `rules.docs.missing-return-doc.enabled: false` to restore the previous default. With the rule enabled, `options.everyCallable: false` checks only documented public callables annotated to return a value.
 
+- `docs.ignore-directive-reason` reports a `# ty: ignore` comment that gives no reason, whether it names one rule, several or none. The comment is reported at the end of a line of code and on a line of its own, including the form at the top of a file that covers the whole file. An ignore comment that directly follows another on the same line no longer counts as its reason, so `# type: ignore[assignment]  # ty: ignore[invalid-assignment]` is reported once until a reason is added. On FastAPI's 1,181 Python files the rule reported 296 findings, up from 230 (+66): 50 name a ty comment and 16 name the `# type: ignore` beside one. To clear a finding, add a reason on the same line after ` - `, ` -- ` or a second `#`; `rules.docs.ignore-directive-reason.enabled: false` turns the whole rule off.
+
 ### Fixed
 
 - Python source containing a NUL byte exits 2 with a `parse-error` diagnostic even when the file exceeds the structural scan budget.

@@ -156,7 +156,7 @@ def test_knob_rule_keeps_thresholds_block(definition: RuleDefinition) -> None:
 # gruff-py also accepts one predicate name the closed auxiliary-verb list cannot express:
 # SourceDiscovery._fallback_applies_at is idiomatic subject-verb English, the calibration class
 # backlog.md records for this rule. It is accepted rather than renamed because gruff-spec pins
-# "def _fallback_applies_at(" as live M15 review evidence, so a rename to satisfy a style
+# "def _fallback_applies_at(" as live scan-surface review evidence, so a rename to satisfy a style
 # advisory would break an immutable evidence anchor.
 _RULES_WITH_PROJECT_OPTION_OVERRIDES = frozenset()
 

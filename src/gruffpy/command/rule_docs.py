@@ -132,7 +132,7 @@ _DEFAULT_OFF_REASONS = {
 }
 
 
-# Default-on rules whose confidence is inherited, not set from a measurement (precision-floor M07): rule id to the
+# Default-on rules whose confidence is inherited, not set from a measurement: rule id to the
 # status its measurement reached. The generated docs list them under Confidence evidence.
 _INHERITED_CONFIDENCE: dict[str, str] = {
     "complexity.nesting-depth": "too-few",

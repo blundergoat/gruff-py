@@ -1,7 +1,18 @@
 ---
 category: workflow
-last_reviewed: 2026-10-03
+last_reviewed: 2026-12-06
 ---
+
+## Lesson: name test files for the contract they exercise
+
+**Created:** 2026-12-06
+**Decision changed:** Choose a test filename from its assertions and a fixture name from the input its consumer needs.
+**Trigger phase:** SCOPE
+**Caught at:** VERIFY
+
+A collected scoring module used a plan number in its filename. Its tests cover the family scoring contract, including monotonicity. See `tests/unit/scoring/test_scoring_contract.py` (search: `test_adding_a_finding_worsens_its_own_pillar`).
+
+**Prevention:** Inspect tracked and untracked filenames for plan numbers, including names followed by a capital letter. Trace each rename through test discovery and workspace citations. Check fixture inputs with `git ls-files --error-unmatch` and `git check-ignore -v` before claiming a clean-checkout pass.
 
 ## Lesson: Separate static contract defects from behavioral pressure failures
 

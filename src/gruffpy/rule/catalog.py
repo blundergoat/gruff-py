@@ -529,8 +529,8 @@ _REVIEWED_FALSE_POSITIVE_GUIDANCE: dict[str, tuple[str, str]] = {
     ),
 }
 
-# Measured false-positive shapes for rules whose confidence moved below high from their measured precision
-# (precision-floor M07). Each was written from the findings its own measurement labelled not right and bound by an
+# Measured false-positive shapes for rules whose precision warrants a confidence below high.
+# Each was written from the findings its own measurement labelled not right and bound by an
 # independent review; a rule here may carry several shapes, so it is read before the one-pair table above.
 _MEASURED_FALSE_POSITIVE_GUIDANCE: dict[str, tuple[tuple[str, str], ...]] = {
     "complexity.cognitive": (

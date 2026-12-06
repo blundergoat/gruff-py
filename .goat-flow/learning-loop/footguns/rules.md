@@ -1,6 +1,6 @@
 ---
 category: rules
-last_reviewed: 2026-12-05
+last_reviewed: 2026-12-06
 ---
 
 ## Footgun: `RuleDefinition.description` is a short label, not sentence-level prose
@@ -314,6 +314,19 @@ On 2026-12-03, attribute chains overflowed at depth 329 on Python 3.11 and 330 o
 The depth limit does not protect `ast.unparse`, which spends 5-7 frames per bracket level. The tokenizer allows 200 nested brackets, so a 190-deep dict, only about 195 tree levels, overflowed `ast.unparse` in three rules on 2026-12-03. Wrap every new `ast.unparse` of user code in `except RecursionError`, as `_finding` in `src/gruffpy/rule/test_quality/static_analysis_redundant_test_rule.py` (search: `assertion = ast.get_source_segment`) does.
 
 Regression coverage: `tests/unit/parser/test_python_parser.py` (search: `def test_long_chain_within_the_depth_limit_still_parses`) checks parsing only, not the rules, which is why the manual check above is the decision this entry changes.
+
+## Footgun: `docs.ignore-directive-reason` judges only the first pattern that matches a comment
+
+**Status:** active | **Created:** 2026-12-06 | **Evidence:** ACTUAL_MEASURED
+**Decision changed:** Add a new ignore-comment pattern at the end of `_DIRECTIVE_PATTERNS`, then compare the rule with and without it on comments that mix the new comment with each existing one before trusting the rule's own tests.
+**Trigger phase:** ACT
+**Caught at:** VERIFY
+
+`_unexplained_directive` in `src/gruffpy/rule/docs/ignore_directive_reason_rule.py` (search: `for pattern in _DIRECTIVE_PATTERNS`) tries the patterns in tuple order and returns on the first one that matches the comment. It judges that comment's reason and never tries a later pattern, so a pattern's position decides which comment is judged.
+
+On 2026-12-06 a pattern for ty's ignore comment was first placed after the pyright pattern, ahead of the `pragma: no cover` pattern and the pattern for gruff's own disable comment. A line with an explained ty comment followed by an unexplained `# pragma: no cover` reported the pragma at commit `3b8eaf0` and reported nothing with the new pattern in place. The ty comment matched first, its reason was accepted, and the pragma was never judged. The rule's 24 tests and the full gate passed. Only a run of the rule with and without the pattern on mixed comments showed the lost finding.
+
+With the pattern last, a grid of 5,168 mixed comments lost or changed no existing finding. `tests/unit/rule/docs/test_ignore_directive_reason_rule.py` (search: `def test_unexplained_pragma_after_an_explained_ty_ignore_still_emits`) pins the pragma case.
 
 ## Resolved Entries
 
