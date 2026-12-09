@@ -16,6 +16,7 @@ from pathlib import Path
 
 from gruffpy.finding.finding import Finding
 from gruffpy.parser.analysis_unit import AnalysisUnit
+from gruffpy.parser.node_index import walk_nodes
 from gruffpy.source.source_file import SourceFile
 
 
@@ -917,7 +918,7 @@ def _declaration_ranges(unit: AnalysisUnit) -> tuple[_DeclarationRange, ...]:
     """
     assert unit.tree is not None
     declarations: list[_DeclarationRange] = []
-    for node in ast.walk(unit.tree):
+    for node in walk_nodes(unit.tree):
         if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
             end = getattr(node, "end_lineno", None) or node.lineno
             declarations.append(_DeclarationRange(node.lineno, end, _qualified_name(node)))

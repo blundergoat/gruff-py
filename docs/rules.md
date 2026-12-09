@@ -80,32 +80,32 @@ Run `uv run python -m gruffpy.command.rule_docs --check docs/rules.md` to verify
 - `security.dependency-local-path`
 - `security.dependency-url-reference`
 - `security.disabled-ssl-verification`
-- `security.django-raw-sql` (default off)
 - `security.error-suppression`
 - `security.extract-compact-user-input`
 - `security.flask-debug-enabled`
 - `security.github-actions-broad-permissions`
 - `security.github-actions-pull-request-target`
 - `security.github-actions-remote-shell`
-- `security.github-actions-secrets-in-pr` (default off)
 - `security.github-actions-unpinned-action`
 - `security.hardcoded-bind-all-interfaces`
-- `security.hardcoded-framework-secret-key` (default off)
-- `security.header-injection` (default off)
+- `security.hardcoded-framework-secret-key`
 - `security.insecure-random`
-- `security.insecure-temp-file` (default off)
+- `security.insecure-temp-file`
 - `security.insecure-tls-protocol`
 - `security.jinja2-autoescape-off`
+- `security.jwt-verify-bypass`
 - `security.paramiko-no-host-key-check`
 - `security.path-traversal`
-- `security.shell-injection` (default off)
-- `security.silent-except` (default off)
+- `security.plaintext-transport-literal`
+- `security.shell-injection`
+- `security.silent-except`
 - `security.ssrf`
-- `security.unsafe-pickle` (default off)
+- `security.timing-safe-comparison`
+- `security.unsafe-pickle`
 - `security.unsafe-yaml-load` (default off)
 - `security.variable-import` (default off)
 - `security.weak-crypto` (default off)
-- `security.xxe` (default off)
+- `security.xxe`
 
 ### Sensitive Data
 
@@ -116,7 +116,7 @@ Run `uv run python -m gruffpy.command.rule_docs --check docs/rules.md` to verify
 - `sensitive-data.hardcoded-env-value`
 - `sensitive-data.jwt-token`
 - `sensitive-data.phi-pattern`
-- `sensitive-data.private-key` (default off)
+- `sensitive-data.private-key`
 - `sensitive-data.url-credentials` (default off)
 
 ### Test Quality
@@ -619,7 +619,7 @@ except ValueError:
 - Rationale: `security.dangerous-function-call` protects the security pillar by flagging dangerous function call before it becomes costly to review, maintain, or trust.
 - Fix guidance: Address the reported dangerous function call directly.
 - Confidence rationale: High confidence: the rule matches precise AST or source patterns.
-- Default-off reason: Opt-in: blind provenance review left insufficient evidence for default-on status (10 of 15 judged findings were worth acting on, with 10 unresolved).
+- Default-off reason: The release replay found 19 right production findings among 35 judged, with 23 unresolved. Opting in also reports in tests, fixtures and examples, where 20 of 24 judged findings were right. Standalone compile calls that discard their result and fixed imports from literal tuple loops stay quiet.
 - Bad example: Code that triggers `security.dangerous-function-call` leaves dangerous function call unaddressed.
 - Good example: Code that satisfies `security.dangerous-function-call` makes dangerous function call explicit or simpler.
 
@@ -649,7 +649,7 @@ except ValueError:
 - Rationale: `security.dependency-local-path` protects the security pillar by flagging dependency installed from local path before it becomes costly to review, maintain, or trust.
 - Fix guidance: Address the reported dependency installed from local path directly.
 - Confidence rationale: High confidence: the rule matches precise AST or source patterns.
-- Security metadata: `cwe` = `['CWE-829']`, `owasp` = `['A08:2021-Software and Data Integrity Failures']`, `securitySeverity` = `'medium'`
+- Security metadata: `cwe` = `['CWE-829']`, `owasp` = `['A08:2025-Software or Data Integrity Failures']`, `securitySeverity` = `'medium'`
 - Bad example: Code that triggers `security.dependency-local-path` leaves dependency installed from local path unaddressed.
 - Good example: Code that satisfies `security.dependency-local-path` makes dependency installed from local path explicit or simpler.
 
@@ -664,7 +664,7 @@ except ValueError:
 - Rationale: `security.dependency-url-reference` protects the security pillar by flagging dependency installed from direct url before it becomes costly to review, maintain, or trust.
 - Fix guidance: Address the reported dependency installed from direct url directly.
 - Confidence rationale: High confidence: the rule matches precise AST or source patterns.
-- Security metadata: `cwe` = `['CWE-494', 'CWE-829']`, `owasp` = `['A08:2021-Software and Data Integrity Failures']`, `securitySeverity` = `'medium'`
+- Security metadata: `cwe` = `['CWE-494', 'CWE-829']`, `owasp` = `['A08:2025-Software or Data Integrity Failures']`, `securitySeverity` = `'medium'`
 - Bad example: Code that triggers `security.dependency-url-reference` leaves dependency installed from direct url unaddressed.
 - Good example: Code that satisfies `security.dependency-url-reference` makes dependency installed from direct url explicit or simpler.
 
@@ -679,24 +679,9 @@ except ValueError:
 - Rationale: `security.disabled-ssl-verification` protects the security pillar by flagging disabled ssl verification before it becomes costly to review, maintain, or trust.
 - Fix guidance: Address the reported disabled ssl verification directly.
 - Confidence rationale: High confidence: the rule matches precise AST or source patterns.
-- Security metadata: `cwe` = `['CWE-295']`, `owasp` = `['A02:2021-Cryptographic Failures']`, `securitySeverity` = `'high'`
+- Security metadata: `cwe` = `['CWE-295']`, `owasp` = `['A07:2025-Authentication Failures']`, `securitySeverity` = `'high'`
 - Bad example: Code that triggers `security.disabled-ssl-verification` leaves disabled ssl verification unaddressed.
 - Good example: Code that satisfies `security.disabled-ssl-verification` makes disabled ssl verification explicit or simpler.
-
-### `security.django-raw-sql`
-
-- Name: Django raw SQL with dynamic string
-- Pillar: `security`
-- Tier: `v0.1`
-- Default severity: `warning`
-- Confidence: `high`
-- Default enabled: no
-- Rationale: `security.django-raw-sql` protects the security pillar by flagging django raw sql with dynamic string before it becomes costly to review, maintain, or trust.
-- Fix guidance: Address the reported django raw sql with dynamic string directly.
-- Confidence rationale: High confidence: the rule matches precise AST or source patterns.
-- Security metadata: `cwe` = `['CWE-89']`, `owasp` = `['A03:2021-Injection']`, `securitySeverity` = `'high'`
-- Bad example: Code that triggers `security.django-raw-sql` leaves django raw sql with dynamic string unaddressed.
-- Good example: Code that satisfies `security.django-raw-sql` makes django raw sql with dynamic string explicit or simpler.
 
 ### `security.error-suppression`
 
@@ -788,27 +773,9 @@ except ValueError:
 - Rationale: `security.github-actions-remote-shell` protects the security pillar by flagging remote script piped into a shell in ci before it becomes costly to review, maintain, or trust.
 - Fix guidance: Address the reported remote script piped into a shell in ci directly.
 - Confidence rationale: High confidence: the rule matches precise AST or source patterns.
-- Security metadata: `cwe` = `['CWE-494', 'CWE-829']`, `owasp` = `['A08:2021-Software and Data Integrity Failures']`, `securitySeverity` = `'high'`
+- Security metadata: `cwe` = `['CWE-494', 'CWE-829']`, `owasp` = `['A08:2025-Software or Data Integrity Failures']`, `securitySeverity` = `'high'`
 - Bad example: Code that triggers `security.github-actions-remote-shell` leaves remote script piped into a shell in ci unaddressed.
 - Good example: Code that satisfies `security.github-actions-remote-shell` makes remote script piped into a shell in ci explicit or simpler.
-
-### `security.github-actions-secrets-in-pr`
-
-- Name: Repository secret in a pull_request_target workflow
-- Pillar: `security`
-- Tier: `v0.1`
-- Default severity: `warning`
-- Confidence: `medium`
-- Default enabled: no
-- Rationale: `security.github-actions-secrets-in-pr` protects the security pillar by flagging repository secret in a pull_request_target workflow before it becomes costly to review, maintain, or trust.
-- Fix guidance: Address the reported repository secret in a pull_request_target workflow directly.
-- Confidence rationale: Medium confidence: the rule uses bounded heuristics with known safe escapes.
-- Security metadata: `cwe` = `['CWE-200', 'CWE-522']`, `owasp` = `['A05:2021-Security Misconfiguration']`, `securitySeverity` = `'medium'`
-- Common false-positive shapes:
-  - A secret reference can sit behind a trusted-actor gate, an unsupported event condition, or ambiguous YAML ownership that the source scan cannot prove.
-    Mitigation: An own job or step guard with bounded event-name comparisons can prove PR unreachability; otherwise move the secret-bearing job to a trusted workflow or review the unsupported boundary.
-- Bad example: Code that triggers `security.github-actions-secrets-in-pr` leaves repository secret in a pull_request_target workflow unaddressed.
-- Good example: Code that satisfies `security.github-actions-secrets-in-pr` makes repository secret in a pull_request_target workflow explicit or simpler.
 
 ### `security.github-actions-unpinned-action`
 
@@ -836,7 +803,7 @@ except ValueError:
 - Rationale: `security.hardcoded-bind-all-interfaces` protects the security pillar by flagging hardcoded bind to all interfaces before it becomes costly to review, maintain, or trust.
 - Fix guidance: Address the reported hardcoded bind to all interfaces directly.
 - Confidence rationale: Medium confidence: the rule uses bounded heuristics with known safe escapes.
-- Security metadata: `cwe` = `['CWE-668']`, `owasp` = `['A05:2021-Security Misconfiguration']`, `securitySeverity` = `'medium'`
+- Security metadata: `cwe` = `['CWE-668']`, `owasp` = `['A01:2025-Broken Access Control']`, `securitySeverity` = `'medium'`
 - Common false-positive shapes:
   - A containerized service can deliberately bind to all interfaces while an external network policy prevents public exposure.
     Mitigation: Read the bind address from deployment configuration, or suppress the reviewed literal with the network-boundary reason.
@@ -850,32 +817,13 @@ except ValueError:
 - Tier: `v0.1`
 - Default severity: `error`
 - Confidence: `high`
-- Default enabled: no
+- Default enabled: yes
 - Rationale: `security.hardcoded-framework-secret-key` protects the security pillar by flagging hardcoded framework secret_key before it becomes costly to review, maintain, or trust.
 - Fix guidance: Address the reported hardcoded framework secret_key directly.
 - Confidence rationale: High confidence: the rule matches precise AST or source patterns.
-- Default-off reason: Opt-in: only 1 finding remained in the evaluation corpus after the shared test-path exclusion, below the sample minimum of 10 needed to assess the 0.80 security precision floor. Explicit enablement keeps the detector active.
 - Security metadata: `cwe` = `['CWE-798', 'CWE-321']`, `owasp` = `['A02:2021-Cryptographic Failures']`, `securitySeverity` = `'high'`
 - Bad example: Code that triggers `security.hardcoded-framework-secret-key` leaves hardcoded framework secret_key unaddressed.
 - Good example: Code that satisfies `security.hardcoded-framework-secret-key` makes hardcoded framework secret_key explicit or simpler.
-
-### `security.header-injection`
-
-- Name: Header injection
-- Pillar: `security`
-- Tier: `v0.1`
-- Default severity: `warning`
-- Confidence: `medium`
-- Default enabled: no
-- Rationale: `security.header-injection` protects the security pillar by flagging header injection before it becomes costly to review, maintain, or trust.
-- Fix guidance: Address the reported header injection directly.
-- Confidence rationale: Medium confidence: the rule uses bounded heuristics with known safe escapes.
-- Default-off reason: Opt-in: blind provenance review left insufficient evidence for default-on status (0 of 2 judged findings were worth acting on, with 1 unresolved).
-- Common false-positive shapes:
-  - A dynamic Flask header name can be selected from an internal allowlist or enum before the assignment, which this local AST check cannot prove.
-    Mitigation: Map the validated choice to literal header assignments, or suppress the reviewed sink with the allowlist evidence.
-- Bad example: Code that triggers `security.header-injection` leaves header injection unaddressed.
-- Good example: Code that satisfies `security.header-injection` makes header injection explicit or simpler.
 
 ### `security.insecure-random`
 
@@ -901,12 +849,11 @@ except ValueError:
 - Tier: `v0.1`
 - Default severity: `warning`
 - Confidence: `medium`
-- Default enabled: no
+- Default enabled: yes
 - Rationale: `security.insecure-temp-file` protects the security pillar by flagging insecure temporary file before it becomes costly to review, maintain, or trust.
 - Fix guidance: Address the reported insecure temporary file directly.
 - Confidence rationale: Medium confidence: the rule uses bounded heuristics with known safe escapes.
-- Default-off reason: Opt-in: no findings remained in the evaluation corpus after the shared test-path exclusion, below the sample minimum of 10 needed to assess the 0.80 security precision floor. Explicit enablement keeps the detector active.
-- Security metadata: `cwe` = `['CWE-377', 'CWE-379']`, `owasp` = `['A05:2021-Security Misconfiguration']`, `securitySeverity` = `'medium'`
+- Security metadata: `cwe` = `['CWE-377', 'CWE-379']`, `owasp` = `['A01:2025-Broken Access Control']`, `securitySeverity` = `'medium'`
 - Common false-positive shapes:
   - A fixed temporary path can be process-private inside an isolated sandbox even though that exclusivity is not visible at the call site.
     Mitigation: Use `mkstemp` or `NamedTemporaryFile`, or suppress the reviewed path with evidence of the containing permission and lifecycle controls.
@@ -924,7 +871,7 @@ except ValueError:
 - Rationale: `security.insecure-tls-protocol` protects the security pillar by flagging insecure tls protocol before it becomes costly to review, maintain, or trust.
 - Fix guidance: Address the reported insecure tls protocol directly.
 - Confidence rationale: High confidence: the rule matches precise AST or source patterns.
-- Security metadata: `cwe` = `['CWE-326', 'CWE-327']`, `owasp` = `['A02:2021-Cryptographic Failures']`, `securitySeverity` = `'high'`
+- Security metadata: `cwe` = `['CWE-326', 'CWE-327']`, `owasp` = `['A04:2025-Cryptographic Failures']`, `securitySeverity` = `'high'`
 - Bad example: Code that triggers `security.insecure-tls-protocol` leaves insecure tls protocol unaddressed.
 - Good example: Code that satisfies `security.insecure-tls-protocol` makes insecure tls protocol explicit or simpler.
 
@@ -939,9 +886,26 @@ except ValueError:
 - Rationale: `security.jinja2-autoescape-off` protects the security pillar by flagging jinja2 autoescape disabled before it becomes costly to review, maintain, or trust.
 - Fix guidance: Address the reported jinja2 autoescape disabled directly.
 - Confidence rationale: High confidence: the rule matches precise AST or source patterns.
-- Security metadata: `cwe` = `['CWE-79']`, `owasp` = `['A03:2021-Injection']`, `securitySeverity` = `'high'`
+- Security metadata: `cwe` = `['CWE-79']`, `owasp` = `['A05:2025-Injection']`, `securitySeverity` = `'high'`
 - Bad example: Code that triggers `security.jinja2-autoescape-off` leaves jinja2 autoescape disabled unaddressed.
 - Good example: Code that satisfies `security.jinja2-autoescape-off` makes jinja2 autoescape disabled explicit or simpler.
+
+### `security.jwt-verify-bypass`
+
+- Name: JWT signature not verified
+- Pillar: `security`
+- Tier: `v0.1`
+- Default severity: `warning`
+- Confidence: `medium`
+- Default enabled: yes
+- Rationale: `security.jwt-verify-bypass` protects the security pillar by flagging jwt signature not verified before it becomes costly to review, maintain, or trust.
+- Fix guidance: Address the reported jwt signature not verified directly.
+- Confidence rationale: Medium confidence: the rule uses bounded heuristics with known safe escapes.
+- Common false-positive shapes:
+  - A token decoded without verification in one function and verified in another, such as a helper whose caller checks the signature.
+    Mitigation: The rule reads one scope at a time, so verify the token in the function that decodes it, or suppress the finding with a reason.
+- Bad example: Code that triggers `security.jwt-verify-bypass` leaves jwt signature not verified unaddressed.
+- Good example: Code that satisfies `security.jwt-verify-bypass` makes jwt signature not verified explicit or simpler.
 
 ### `security.paramiko-no-host-key-check`
 
@@ -969,9 +933,26 @@ except ValueError:
 - Rationale: `security.path-traversal` protects the security pillar by flagging path traversal before it becomes costly to review, maintain, or trust.
 - Fix guidance: Address the reported path traversal directly.
 - Confidence rationale: High confidence: the rule matches precise AST or source patterns.
-- Security metadata: `cwe` = `['CWE-22']`, `owasp` = `['A01:2021-Broken Access Control']`, `securitySeverity` = `'high'`
+- Security metadata: `cwe` = `['CWE-22']`, `owasp` = `['A01:2025-Broken Access Control']`, `securitySeverity` = `'high'`
 - Bad example: Code that triggers `security.path-traversal` leaves path traversal unaddressed.
 - Good example: Code that satisfies `security.path-traversal` makes path traversal explicit or simpler.
+
+### `security.plaintext-transport-literal`
+
+- Name: Plaintext HTTP endpoint
+- Pillar: `security`
+- Tier: `v0.1`
+- Default severity: `warning`
+- Confidence: `medium`
+- Default enabled: yes
+- Rationale: `security.plaintext-transport-literal` protects the security pillar by flagging plaintext http endpoint before it becomes costly to review, maintain, or trust.
+- Fix guidance: Address the reported plaintext http endpoint directly.
+- Confidence rationale: Medium confidence: the rule uses bounded heuristics with known safe escapes.
+- Common false-positive shapes:
+  - An http:// address on a private network the project controls, such as a service name inside a container network.
+    Mitigation: The rule cannot see the network path, so confirm the link is private and trusted, then suppress the finding with a reason.
+- Bad example: Code that triggers `security.plaintext-transport-literal` leaves plaintext http endpoint unaddressed.
+- Good example: Code that satisfies `security.plaintext-transport-literal` makes plaintext http endpoint explicit or simpler.
 
 ### `security.shell-injection`
 
@@ -980,10 +961,11 @@ except ValueError:
 - Tier: `v0.1`
 - Default severity: `error`
 - Confidence: `high`
-- Default enabled: no
+- Default enabled: yes
 - Rationale: `security.shell-injection` protects the security pillar by flagging shell injection before it becomes costly to review, maintain, or trust.
 - Fix guidance: Address the reported shell injection directly.
 - Confidence rationale: High confidence: the rule matches precise AST or source patterns.
+- Behavior: Dynamic shell commands report in production. Prefer passing the executable and its arguments as a list.
 - Bad example: Code that triggers `security.shell-injection` leaves shell injection unaddressed.
 - Good example: Code that satisfies `security.shell-injection` makes shell injection explicit or simpler.
 
@@ -994,11 +976,11 @@ except ValueError:
 - Tier: `v0.1`
 - Default severity: `advisory`
 - Confidence: `high`
-- Default enabled: no
+- Default enabled: yes
 - Rationale: `security.silent-except` protects the security pillar by flagging silent except before it becomes costly to review, maintain, or trust.
 - Fix guidance: Address the reported silent except directly.
 - Confidence rationale: High confidence: the rule matches precise AST or source patterns.
-- Default-off reason: Opt-in: 21 of 29 judged findings were worth acting on, below the 0.80 security precision floor. Default scans omit these findings until the rule is explicitly enabled.
+- Behavior: A pass-only broad exception handler produces an advisory unless a comment explains why it swallows the exception.
 - Bad example: Code that triggers `security.silent-except` leaves silent except unaddressed.
 - Good example: Code that satisfies `security.silent-except` makes silent except explicit or simpler.
 
@@ -1013,9 +995,27 @@ except ValueError:
 - Rationale: `security.ssrf` protects the security pillar by flagging server-side request forgery (ssrf) before it becomes costly to review, maintain, or trust.
 - Fix guidance: Address the reported server-side request forgery (ssrf) directly.
 - Confidence rationale: High confidence: the rule matches precise AST or source patterns.
-- Security metadata: `cwe` = `['CWE-918']`, `owasp` = `['A10:2021-Server-Side Request Forgery']`, `securitySeverity` = `'high'`
+- Security metadata: `cwe` = `['CWE-918']`, `owasp` = `['A01:2025-Broken Access Control']`, `securitySeverity` = `'high'`
 - Bad example: Code that triggers `security.ssrf` leaves server-side request forgery (ssrf) unaddressed.
 - Good example: Code that satisfies `security.ssrf` makes server-side request forgery (ssrf) explicit or simpler.
+
+### `security.timing-safe-comparison`
+
+- Name: Digest compared without constant time
+- Pillar: `security`
+- Tier: `v0.1`
+- Default severity: `warning`
+- Confidence: `medium`
+- Default enabled: yes
+- Rationale: `security.timing-safe-comparison` protects the security pillar by flagging digest compared without constant time before it becomes costly to review, maintain, or trust.
+- Fix guidance: Address the reported digest compared without constant time directly.
+- Confidence rationale: Medium confidence: the rule uses bounded heuristics with known safe escapes.
+- Behavior: A session value read under the literal key `text_hash` can be a plain text fingerprint. Other credential names in the comparison keep the warning visible.
+- Common false-positive shapes:
+  - A plain hash of public content can report beside a name containing a secret word. A literal `session.get()` key ending in `text_hash` counts as a content fingerprint when the key has no secret words.
+    Mitigation: Use a name that identifies the public content being compared. Use `hmac.compare_digest()` for secret digests.
+- Bad example: Code that triggers `security.timing-safe-comparison` leaves digest compared without constant time unaddressed.
+- Good example: Code that satisfies `security.timing-safe-comparison` makes digest compared without constant time explicit or simpler.
 
 ### `security.unsafe-pickle`
 
@@ -1024,11 +1024,10 @@ except ValueError:
 - Tier: `v0.1`
 - Default severity: `error`
 - Confidence: `high`
-- Default enabled: no
+- Default enabled: yes
 - Rationale: `security.unsafe-pickle` protects the security pillar by flagging unsafe pickle deserialisation before it becomes costly to review, maintain, or trust.
 - Fix guidance: Address the reported unsafe pickle deserialisation directly.
 - Confidence rationale: High confidence: the rule matches precise AST or source patterns.
-- Default-off reason: Opt-in while its 0.80 security precision floor remains unestablished. The local detector cannot infer whether a non-literal payload comes from a trusted internal cache. Explicit enablement keeps the existing checks.
 - Bad example: Code that triggers `security.unsafe-pickle` leaves unsafe pickle deserialisation unaddressed.
 - Good example: Code that satisfies `security.unsafe-pickle` makes unsafe pickle deserialisation explicit or simpler.
 
@@ -1043,8 +1042,8 @@ except ValueError:
 - Rationale: `security.unsafe-yaml-load` protects the security pillar by flagging unsafe yaml load before it becomes costly to review, maintain, or trust.
 - Fix guidance: Address the reported unsafe yaml load directly.
 - Confidence rationale: High confidence: the rule matches precise AST or source patterns.
-- Default-off reason: Opt-in: blind provenance review left insufficient evidence for default-on status (2 of 3 judged findings were worth acting on, with 1 unresolved).
-- Security metadata: `cwe` = `['CWE-502']`, `owasp` = `['A08:2021-Software and Data Integrity Failures']`, `securitySeverity` = `'high'`
+- Default-off reason: Two of three judged production findings were worth acting on, with one unresolved. The rule accepts a fixed choice between PyYAML's SafeLoader and CSafeLoader, including a module obtained from a local optional importer that returns PyYAML on success and raises on failure.
+- Security metadata: `cwe` = `['CWE-502']`, `owasp` = `['A08:2025-Software or Data Integrity Failures']`, `securitySeverity` = `'high'`
 - Bad example: Code that triggers `security.unsafe-yaml-load` leaves unsafe yaml load unaddressed.
 - Good example: Code that satisfies `security.unsafe-yaml-load` makes unsafe yaml load explicit or simpler.
 
@@ -1059,7 +1058,7 @@ except ValueError:
 - Rationale: `security.variable-import` protects the security pillar by flagging variable import before it becomes costly to review, maintain, or trust.
 - Fix guidance: Address the reported variable import directly.
 - Confidence rationale: Medium confidence: the rule uses bounded heuristics with known safe escapes.
-- Default-off reason: Opt-in: blind provenance review left insufficient evidence for default-on status (3 of 11 judged findings were worth acting on, with 8 unresolved).
+- Default-off reason: Opt-in: the release replay preserves four right findings in 26 judged, with 22 unresolved. Imports from unchanged literal tuple loop values stay quiet.
 - Common false-positive shapes:
   - A dynamic module name can come from a closed plugin registry or internal allowlist that the import expression does not expose.
     Mitigation: Map allowed names to explicit imports, or suppress the reviewed import with the registry boundary that prevents user control.
@@ -1077,8 +1076,8 @@ except ValueError:
 - Rationale: MD5 and SHA1 are broken for signatures, tokens, and password material, but they remain valid for cache keys and content digests. The rule reports them only where surrounding names or arguments imply security-sensitive material, so non-security digests stay quiet without configuration.
 - Fix guidance: Use a KDF (argon2, bcrypt, scrypt, pbkdf2) for passwords and SHA-256 or better for signatures and tokens. When the digest is genuinely non-security, pass the standard-library keyword `usedforsecurity=False` rather than suppressing the rule.
 - Confidence rationale: High confidence: the call target must resolve to a literal weak algorithm, and a security-context smell in the surrounding names or arguments is required before reporting.
-- Default-off reason: Opt-in: fewer than 10 findings remained in the explicitly enabled evaluation corpus, below the sample minimum needed to assess the 0.80 security precision floor. Explicit enablement keeps the detector active.
-- Security metadata: `cwe` = `['CWE-327', 'CWE-916']`, `owasp` = `['A02:2021-Cryptographic Failures']`, `securitySeverity` = `'medium'`
+- Default-off reason: Six of eight judged production findings were worth acting on, below the 0.80 security floor. Two SHA-1 findings used fresh randomness to generate HTTP Digest client nonces. MD5 and SHA-1 checks recognize passphrase arguments. A full MD5 digest can already satisfy a fixed local key length, so the rule skips hashes inside the extension loop when its first length check is false. The separate fast SHA-256 and SHA-512 password check looks for password-specific names.
+- Security metadata: `cwe` = `['CWE-327', 'CWE-916']`, `owasp` = `['A04:2025-Cryptographic Failures']`, `securitySeverity` = `'medium'`
 - Common false-positive shapes:
   - Reading `sha1().digest_size` to choose a random salt length queries a size rather than hashing security material.
     Mitigation: No setting is needed for a no-argument MD5 or SHA1 constructor used directly for `digest_size`. Empty constructors retained for incremental password hashing still report when enabled.
@@ -1096,12 +1095,11 @@ except ValueError:
 - Tier: `v0.1`
 - Default severity: `error`
 - Confidence: `high`
-- Default enabled: no
+- Default enabled: yes
 - Rationale: `security.xxe` protects the security pillar by flagging xml external entity (xxe) before it becomes costly to review, maintain, or trust.
 - Fix guidance: Address the reported xml external entity (xxe) directly.
 - Confidence rationale: High confidence: the rule matches precise AST or source patterns.
-- Default-off reason: Opt-in: only 3 findings appeared in evaluation (2 worth acting on and 1 unresolved), leaving too little evidence to establish the precision floor.
-- Security metadata: `cwe` = `['CWE-611', 'CWE-776']`, `owasp` = `['A05:2021-Security Misconfiguration']`, `securitySeverity` = `'high'`
+- Security metadata: `cwe` = `['CWE-611', 'CWE-776']`, `owasp` = `['A02:2025-Security Misconfiguration']`, `securitySeverity` = `'high'`
 - Bad example: Code that triggers `security.xxe` leaves xml external entity (xxe) unaddressed.
 - Good example: Code that satisfies `security.xxe` makes xml external entity (xxe) explicit or simpler.
 
@@ -1217,11 +1215,10 @@ except ValueError:
 - Tier: `v0.1`
 - Default severity: `warning`
 - Confidence: `high`
-- Default enabled: no
+- Default enabled: yes
 - Rationale: Private-key headers can identify committed credentials, including incomplete or escaped key material. Two adjacent uppercase parser constants containing only matching BEGIN/END marker literals carry no key body.
 - Fix guidance: Move the private key out of the repository. Rotate the key, store the new one in a secret manager, and reference it at runtime.
 - Confidence rationale: High confidence in the presence of a private-key header. Complete placeholder blocks and exact marker-only assignment pairs are excluded; bare headers and short opaque bodies still require review.
-- Default-off reason: Opt-in: fewer than 10 findings remained in the explicitly enabled evaluation corpus, below the sample minimum needed to assess the 0.80 sensitive-data precision floor. Explicit enablement keeps the detector active.
 - Common false-positive shapes:
   - Two consecutive uppercase constant assignments containing only matching private-key BEGIN/END markers.
     Mitigation: The marker-only pair is excluded; opaque content between the assignments and unmatched markers still report.

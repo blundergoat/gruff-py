@@ -670,10 +670,13 @@ def check_ignore(**kwargs: Any) -> None:
     if no_config and config_path is not None:
         click.echo("--no-config cannot be combined with an explicit --config path.", err=True)
         sys.exit(2)
+    # Use the root and operands analyse would use, so a launch from a subdirectory reads the same config and ignore rules.
+    project_root = _project_root_from_targets(paths)
     try:
         verdicts = classify_paths(
-            project_root=Path.cwd(),
+            project_root=project_root,
             paths=paths,
+            targets=_targets_for_root(project_root, paths),
             config_path=config_path,
             no_config=no_config,
         )

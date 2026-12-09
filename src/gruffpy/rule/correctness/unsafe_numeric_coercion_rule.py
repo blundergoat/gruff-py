@@ -33,6 +33,7 @@ from gruffpy.finding.pillar import Pillar
 from gruffpy.finding.rule_tier import RuleTier
 from gruffpy.finding.severity import Severity
 from gruffpy.parser.analysis_unit import AnalysisUnit
+from gruffpy.parser.node_index import nodes_of_type, walk_nodes
 from gruffpy.rule._ast_scope import walk_function_scope, walk_statement_scope
 from gruffpy.rule.context import RuleContext
 from gruffpy.rule.definition import RuleDefinition
@@ -108,7 +109,7 @@ class UnsafeNumericCoercionRule(Rule):
             return []
         definition = self.definition()
         findings: list[Finding] = []
-        for node in ast.walk(unit.tree):
+        for node in walk_nodes(unit.tree):
             if isinstance(node, (ast.If, ast.IfExp)):
                 findings.extend(_guarded_coercion_findings(definition, unit, node))
             elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
@@ -240,6 +241,9 @@ def _early_exit_guard_findings(
             if isinstance(statement, ast.If) and _is_early_exit_guard(statement):
                 active_guards.update(_negated_guarded_names(statement.test))
                 continue
+            # With no guard active, no conversion in this statement can be reported, so its subtree is not walked.
+            if not active_guards:
+                continue
             for call in _coercion_calls(walk_statement_scope(statement)):
                 name = _single_name_argument(call)
                 if name is None or name not in active_guards:
@@ -255,8 +259,8 @@ def _early_exit_guard_findings(
 def _statement_sequences(tree: ast.AST | None) -> list[list[ast.stmt]]:
     """Collect every non-empty statement list in the tree so the early-exit pass can scan statements in order.
 
-    Reads the body, orelse, and finalbody fields of every node, which includes module, function, class, loop, if, try, except-handler, with, and
-    match-case bodies; expression-valued fields such as a ternary's branches are skipped.
+    Reads the body, orelse, and finalbody fields of every statement, module, except handler and match case, which covers module, function, class,
+    loop, if, try, except-handler, with, and match-case bodies; expression-valued fields such as a ternary's branches are skipped.
 
     Args:
         tree: Module tree to search; None produces no sequences.
@@ -267,7 +271,8 @@ def _statement_sequences(tree: ast.AST | None) -> list[list[ast.stmt]]:
     sequences: list[list[ast.stmt]] = []
     if tree is None:
         return sequences
-    for node in ast.walk(tree):
+    # Only statements, modules, except handlers and match cases hold statement lists; an expression's body or orelse is one expression.
+    for node in nodes_of_type(tree, (ast.stmt, ast.mod, ast.excepthandler, ast.match_case)):
         for field in ("body", "orelse", "finalbody"):
             value = getattr(node, field, None)
             if isinstance(value, list) and value and isinstance(value[0], ast.stmt):

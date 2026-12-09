@@ -15,6 +15,7 @@ from gruffpy.finding.pillar import Pillar
 from gruffpy.finding.rule_tier import RuleTier
 from gruffpy.finding.severity import Severity
 from gruffpy.parser.analysis_unit import AnalysisUnit
+from gruffpy.parser.node_index import walk_nodes
 from gruffpy.rule._python_dynamism import (
     _is_empty_body,
     has_framework_decorator,
@@ -91,7 +92,7 @@ def _empty_functions(
     """
     candidates: list[tuple[ast.FunctionDef | ast.AsyncFunctionDef, list[ast.AST]]] = []
     # Walk the whole tree so nested helper classes and test-suite methods are checked alongside top-level functions.
-    for node in ast.walk(tree):
+    for node in walk_nodes(tree):
         # Skip non-callable AST nodes while walking the module.
         if not isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
             continue

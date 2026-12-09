@@ -39,7 +39,12 @@ from gruffpy.config.analysis_config import AnalysisConfig, DeepScanBudget
 from gruffpy.config.exceptions import ConfigError
 from gruffpy.config.loader import ConfigLoader
 from gruffpy.config.rule_selection import RuleSelection
-from gruffpy.finding.baseline_identity import declaration_position_from_spans, declaration_spans, finding_identities
+from gruffpy.finding.baseline_identity import (
+    DeclarationPositionResolver,
+    declaration_position_from_spans,
+    declaration_spans,
+    finding_identities,
+)
 from gruffpy.finding.confidence import Confidence
 from gruffpy.finding.fail_threshold import FailThreshold
 from gruffpy.finding.finding import Finding
@@ -148,6 +153,8 @@ def run_analysis(request: AnalysisRunRequest) -> AnalysisReport:
     # If even one ignored Python file could not be parsed, unused-export checks lack a complete reference graph.
     if reference_trees is None:
         scan_scope = "partial-scope"
+    # SARIF identities and baseline matching share declaration positions so duplicate names receive the same ordinals.
+    declaration_position = declaration_position_from_spans({unit.file.display_path: declaration_spans(unit.tree) for unit in units})
     findings, suppressions, suppressed_findings = _collect_unsuppressed_findings(
         registry=registry,
         units=units,
@@ -155,6 +162,7 @@ def run_analysis(request: AnalysisRunRequest) -> AnalysisReport:
         project_root=request.project_root,
         scan_scope=scan_scope,
         diagnostics=diagnostics,
+        declaration_position=declaration_position,
         reference_trees=reference_trees or (),
     )
     baseline_report, baseline_statuses = _handle_baseline(
@@ -163,7 +171,7 @@ def run_analysis(request: AnalysisRunRequest) -> AnalysisReport:
         diagnostics=diagnostics,
         options=request.baseline if request.baseline is not None else BaselineOptions(),
         scan_scope=scan_scope,
-        units=units,
+        declaration_position=declaration_position,
         changed=changed,
     )
     changed_filter_result = filter_findings_for_changed_regions(
@@ -231,6 +239,7 @@ def _collect_unsuppressed_findings(
     project_root: Path,
     scan_scope: str,
     diagnostics: list[RunDiagnostic],
+    declaration_position: DeclarationPositionResolver,
     reference_trees: tuple[ast.Module, ...] = (),
 ) -> tuple[list[Finding], tuple[SuppressionSummary, ...], tuple[SuppressedFinding, ...]]:
     """Collect the findings that reach baseline matching after suppression policies.
@@ -243,6 +252,7 @@ def _collect_unsuppressed_findings(
         project_root: Project root the rule context reports paths against.
         scan_scope: Resolved scope label the rule context carries.
         diagnostics: Run diagnostics; inline-suppression diagnostics are appended in place.
+        declaration_position: Maps a finding to its declaration start and supplies positions for ranking same-named declarations.
         reference_trees: Modules the configured ignore globs keep out of the report, which project rules may
             read references from; empty means none apply.
 
@@ -270,7 +280,7 @@ def _collect_unsuppressed_findings(
     # A configured entry claims its findings first, so its count stays what the user wrote it for.
     findings, suppressions = apply_built_in_test_path_skip(findings, suppressions)
     # Assign available baseline identities before filtering so SARIF and baseline matching can reuse the same occurrence ordinals.
-    findings = _with_baseline_identities(findings, units)
+    findings = _with_baseline_identities(findings, declaration_position)
     # Preserve assigned identities on findings removed by another tool's comment or claim merging so SARIF can still report them.
     sources = {unit.file.display_path: unit.source for unit in units if not unit.is_deep_scan_bounded()}
     return apply_inline_suppressions(findings, suppressions, sources)
@@ -315,6 +325,9 @@ def _build_report(assembly: _ReportAssembly) -> AnalysisReport:
         config_warnings=assembly.config_warnings,
         suppressions=assembly.suppressions,
         suppressed_findings=assembly.suppressed_findings,
+        scoped_source_paths=(
+            frozenset(file.display_path for file in assembly.discovery_result.files) if assembly.request.source_file_scope is not None else None
+        ),
         machine_context=MachineReportContext(
             project_root=str(assembly.request.project_root),
             include_ignored=assembly.request.include_ignored,
@@ -603,19 +616,18 @@ def _collect_findings(
     return findings
 
 
-def _with_baseline_identities(findings: list[Finding], units: list[AnalysisUnit]) -> list[Finding]:
+def _with_baseline_identities(findings: list[Finding], declaration_position: DeclarationPositionResolver) -> list[Finding]:
     """Attach each baseline-eligible finding's durable identity for SARIF code scanning.
 
     Args:
         findings: This run's findings, before any baseline filtering.
-        units: Parsed units, so a declaration is ranked by its own span rather than by the finding's line.
+        declaration_position: Supplies the start line and rank candidates for the finding's enclosing declaration.
 
     Returns:
         A new list in input order, with identity and subject set for eligible findings.
         Sensitive findings and findings whose symbols contain the ordinal separator reuse their input objects.
     """
-    resolver = declaration_position_from_spans({unit.file.display_path: declaration_spans(unit.tree) for unit in units})
-    identities = finding_identities(findings, resolver)
+    identities = finding_identities(findings, declaration_position)
     return [
         finding if named is None else replace(finding, baseline_identity=named.identity, baseline_subject=named.subject)
         for finding, named in zip(findings, identities, strict=True)
@@ -663,7 +675,7 @@ def _handle_baseline(
     diagnostics: list[RunDiagnostic],
     options: BaselineOptions,
     scan_scope: str,
-    units: list[AnalysisUnit],
+    declaration_position: DeclarationPositionResolver,
     changed: ChangedRegionSet | None = None,
 ) -> tuple[BaselineReport | None, dict[int, str]]:
     """Apply, generate or migrate the baseline requested for this scan.
@@ -675,7 +687,7 @@ def _handle_baseline(
         diagnostics: Run diagnostics; option conflicts, baseline errors and identity collisions are appended in place.
         options: The user's baseline flags; conflicts are refused, generation precedes disabling, and disabled skips application.
         scan_scope: Resolved scope label passed to baseline application.
-        units: Parsed units whose declaration spans name each finding by its declaration.
+        declaration_position: Specifies which declaration a finding belongs to when matching or generating baseline identities.
         changed: Optional changed-region set; when active, unchanged occurrences spend reviewed counts before changed ones.
 
     Returns:
@@ -686,7 +698,6 @@ def _handle_baseline(
     if conflict is not None:
         diagnostics.append(conflict)
         return None, {}
-    declaration_position = declaration_position_from_spans({unit.file.display_path: declaration_spans(unit.tree) for unit in units})
     # A generation run saves reviewed counts while leaving the current findings visible for inspection.
     if options.generate_path is not None:
         # A missing operand or invalid line range must never replace an existing review with an incomplete scan.

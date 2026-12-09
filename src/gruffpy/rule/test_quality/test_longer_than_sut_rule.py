@@ -16,6 +16,7 @@ from gruffpy.finding.pillar import Pillar
 from gruffpy.finding.rule_tier import RuleTier
 from gruffpy.finding.severity import Severity
 from gruffpy.parser.analysis_unit import AnalysisUnit
+from gruffpy.parser.node_index import walk_nodes
 from gruffpy.rule.context import RuleContext
 from gruffpy.rule.definition import RuleDefinition
 from gruffpy.rule.rule import Rule
@@ -133,7 +134,7 @@ def _function_lengths(tree: ast.AST, code_lines: frozenset[int]) -> dict[str, in
         Simple-name to line-count map; later visited functions replace entries with the same name.
     """
     out: dict[str, int] = {}
-    for node in ast.walk(tree):
+    for node in walk_nodes(tree):
         if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
             out[node.name] = lines_for_size(node, code_lines)
     return out

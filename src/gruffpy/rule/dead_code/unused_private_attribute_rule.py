@@ -19,6 +19,7 @@ from gruffpy.finding.pillar import Pillar
 from gruffpy.finding.rule_tier import RuleTier
 from gruffpy.finding.severity import Severity
 from gruffpy.parser.analysis_unit import AnalysisUnit
+from gruffpy.parser.node_index import walk_nodes
 from gruffpy.rule._python_dynamism import (
     has_dataclass_decorator,
     has_framework_base,
@@ -115,7 +116,9 @@ def _candidate_classes(tree: ast.AST) -> list[ast.ClassDef]:
     Returns:
         Class nodes in ast.walk order; empty when the tree has no class or every class is excluded.
     """
-    return [node for node in ast.walk(tree) if isinstance(node, ast.ClassDef) and not has_framework_base(node) and not has_dataclass_decorator(node)]
+    return [
+        node for node in walk_nodes(tree) if isinstance(node, ast.ClassDef) and not has_framework_base(node) and not has_dataclass_decorator(node)
+    ]
 
 
 def _unused_attribute_findings(
@@ -242,7 +245,7 @@ def _file_attribute_reads(tree: ast.AST) -> set[str]:
         Attribute names with at least one read, deletion or augmented assignment.
     """
     reads: set[str] = set()
-    for node in ast.walk(tree):
+    for node in walk_nodes(tree):
         if isinstance(node, ast.Attribute) and isinstance(node.ctx, ast.Load | ast.Del):
             reads.add(node.attr)
         elif isinstance(node, ast.AugAssign) and isinstance(node.target, ast.Attribute):

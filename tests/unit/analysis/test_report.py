@@ -1,4 +1,16 @@
-from gruffpy.analysis.report import AnalysisReport
+"""Check native finding counts and how a report becomes a machine-readable envelope.
+
+Path tests cover reuse within one envelope and fresh resolution when the next envelope is built.
+"""
+
+from dataclasses import replace
+from pathlib import Path
+
+import pytest
+
+from gruffpy.analysis import machine_contract
+from gruffpy.analysis.machine_contract import project_relative_path
+from gruffpy.analysis.report import AnalysisReport, MachineReportContext
 from gruffpy.finding.confidence import Confidence
 from gruffpy.finding.finding import Finding
 from gruffpy.finding.pillar import Pillar
@@ -222,3 +234,66 @@ def test_finding_counts_by_rule_worst_severity_independent_of_finding_order():
 
     assert error_first[0]["severity"] == "error"
     assert advisory_first[0]["severity"] == "error"
+
+
+def test_machine_envelope_resolves_each_finding_path_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Resolve a file's path once while one envelope is built, however many findings that file carries.
+
+    Args:
+        monkeypatch: Counts the inputs passed to the path resolver.
+
+    Returns:
+        None after the assertions pass.
+    """
+    resolved: list[str] = []
+    original = machine_contract._resolve_project_relative_path
+
+    def counting_resolver(value: str, root: str, resolved_roots: dict[str, Path]) -> str | None:
+        """Record the input, then resolve it as the serializer would.
+
+        Args:
+            value: Path the serializer asked about.
+            root: Project root it is made relative to.
+            resolved_roots: Roots already resolved in this envelope.
+
+        Returns:
+            The real resolver's result.
+        """
+        resolved.append(value)
+        return original(value, root, resolved_roots)
+
+    monkeypatch.setattr(machine_contract, "_resolve_project_relative_path", counting_resolver)
+
+    payload = _report(tuple(_finding(rule_id=f"rule.{line}", line=line) for line in (1, 2, 3))).to_dict()
+
+    assert [finding["file"] for finding in payload["findings"]] == ["src/x.py"] * 3
+    assert resolved.count("src/x.py") == 1
+
+
+def test_project_relative_path_follows_a_moved_link_on_the_next_call(tmp_path: Path) -> None:
+    """Resolve a finding's link again in the next envelope so an out-of-project target cannot be published.
+
+    Args:
+        tmp_path: Holds the project, one file inside it and one file outside it.
+
+    Returns:
+        None after the assertions pass.
+    """
+    project = tmp_path / "project"
+    project.mkdir()
+    (project / "real.py").write_text("", encoding="utf-8")
+    outside = tmp_path / "outside.py"
+    outside.write_text("", encoding="utf-8")
+    link = project / "link.py"
+    link.symlink_to(project / "real.py")
+    finding = replace(_finding(rule_id="rule.x"), file_path="link.py")
+    report = replace(_report((finding,)), machine_context=MachineReportContext(project_root=str(project)))
+    assert report.to_dict()["findings"][0]["file"] == "real.py"
+    assert project_relative_path("link.py", str(project)) == "real.py"
+
+    link.unlink()
+    link.symlink_to(outside)
+
+    assert project_relative_path("link.py", str(project)) is None
+    with pytest.raises(ValueError, match="link.py"):
+        report.to_dict()

@@ -496,13 +496,15 @@ def stable_identities_from_git_base(
     include_ignored: bool,
     deep_scan_budget: str = "",
     execution_exclude_rules: tuple[str, ...] = (),
+    source_file_scope: frozenset[str] | None = None,
 ) -> Counter[str]:
-    """Scan the selected Git tree to establish which findings were already present before the edit.
-    Use the same rules and budget as the working-tree scan so old findings can be distinguished from new ones.
+    """Count comparable findings before the edit so the hook can identify new ones.
+
+    Replay the earlier source with the live scan's rules and budget.
 
     Args:
         project_root: Git working tree where the hook command was invoked.
-        paths: Git pathspecs to materialize and analyze; empty selects the whole base tree.
+        paths: Scan operands when source_file_scope is None. An empty tuple selects the whole base tree.
         diff_ref: Selector supplied to `--diff`. Working-tree and staged compare with HEAD, unstaged with the index.
         config_path: Explicit config file. None looks for working-tree config first and leaves discovery to the base scan if none is found.
             The no_config flag disables config loading.
@@ -511,9 +513,11 @@ def stable_identities_from_git_base(
             included in the base analysis.
         deep_scan_budget: Override text shared with working-tree analysis; empty applies no override to the base scan.
         execution_exclude_rules: The same invocation rule exclusions used for the working tree.
+        source_file_scope: Project-relative files accepted by live discovery. None discovers files from paths in the base.
+            An empty set skips the base scan because no files were accepted.
 
     Returns:
-        Counts by hook stable identity. An empty counter means the base was analyzed and produced no findings.
+        Counts by hook stable identity. An empty counter also covers a missing prior commit or a scope with no comparable files.
 
     Raises:
         ValueError: When a requested path sits outside the project root, base-tree materialisation fails,
@@ -526,15 +530,21 @@ def stable_identities_from_git_base(
     # Before the first commit there is no HEAD. Every finding in the staged files is new.
     if diff_ref == "staged" and not _git_bytes(project_root, ["rev-parse", "--revs-only", "HEAD"]).strip():
         return Counter()
-    relative_paths = _project_relative_git_paths(project_root, paths)
+    if source_file_scope is not None and not source_file_scope:
+        return Counter()
+    replay_targets = _project_relative_git_paths(project_root, paths) if source_file_scope is None else tuple(sorted(source_file_scope))
     with tempfile.TemporaryDirectory(prefix="gruff-hook-base-") as tmp:
         base_root = Path(tmp)
-        materialized_paths = _materialize_git_base(project_root, base_root, base_ref, relative_paths)
-        # Newly added files do not exist in the base tree, so there are no prior findings to subtract.
+        materialized_paths = _materialize_git_base(project_root, base_root, base_ref, replay_targets)
+        # A scope containing only newly added files has no prior findings.
         if not materialized_paths:
             return Counter()
-        base_paths = tuple(path for path in relative_paths if (base_root / path).exists())
-        # None of the edited paths exist in the base revision, such as files added since, so there are no earlier findings.
+        if source_file_scope is None:
+            base_paths = tuple(path for path in replay_targets if (base_root / path).exists())
+        else:
+            # Use explicit files because the temporary tree lacks the live .gitignore context that already selected them.
+            base_paths = tuple(path for path in materialized_paths if path in source_file_scope)
+        # Empty scan operands would select the whole temporary tree.
         if not base_paths:
             return Counter()
         base_config_path = config_path
@@ -554,6 +564,7 @@ def stable_identities_from_git_base(
                 baseline=BaselineOptions(disabled=True),
                 deep_scan_budget=deep_scan_budget,
                 execution_exclude_rules=execution_exclude_rules,
+                source_file_scope=source_file_scope,
             )
         )
         fatal = next((diagnostic for diagnostic in report.diagnostics if diagnostic.invalidates_run is not False), None)

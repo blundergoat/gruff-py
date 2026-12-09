@@ -790,15 +790,14 @@ def test_sarif_reporter_projects_security_taxonomy_without_fingerprint_churn():
         None. Checks rule taxonomy, security severity and source label in result metadata, and the baseline-identity fingerprint.
     """
     finding = _finding(
-        rule_id="security.django-raw-sql",
-        message="SQL placeholder is quoted.",
+        rule_id="security.xxe",
+        message="XML parser receives untrusted input.",
         metadata={
-            "target": "QuerySet.raw",
-            "cwe": ["CWE-89"],
-            "owasp": ["A03:2021-Injection"],
+            "cwe": ["CWE-611", "CWE-776"],
+            "owasp": ["A02:2025-Security Misconfiguration"],
             "securitySeverity": "high",
-            "sourceLabel": "quoted-placeholder",
-            "sinkLabel": "sql-execution",
+            "sourceLabel": "xml-input",
+            "sinkLabel": "xml-parser",
         },
     )
     payload = json.loads(SarifReporter().render(_report((finding,))))
@@ -806,13 +805,13 @@ def test_sarif_reporter_projects_security_taxonomy_without_fingerprint_churn():
     rules = {rule["id"]: rule for rule in run["tool"]["driver"]["rules"]}
     result = run["results"][0]
 
-    assert rules["security.django-raw-sql"]["properties"]["documentation"]["security"] == {
-        "cwe": ["CWE-89"],
-        "owasp": ["A03:2021-Injection"],
+    assert rules["security.xxe"]["properties"]["documentation"]["security"] == {
+        "cwe": ["CWE-611", "CWE-776"],
+        "owasp": ["A02:2025-Security Misconfiguration"],
         "securitySeverity": "high",
     }
     assert result["properties"]["metadata"]["securitySeverity"] == "high"
-    assert result["properties"]["metadata"]["sourceLabel"] == "quoted-placeholder"
+    assert result["properties"]["metadata"]["sourceLabel"] == "xml-input"
     assert result["partialFingerprints"]["gruffFingerprint"] == _baseline_identity(finding)
 
 

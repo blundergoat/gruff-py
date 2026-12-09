@@ -1085,6 +1085,70 @@ def test_nested_hook_diff_limits_live_and_base_scans(tmp_path: Path, monkeypatch
     assert any(f["file"] == "app.py" for f in payload["findings"])
 
 
+@pytest.mark.skipif(_GIT is None, reason="git is required for hook --diff conformance")
+def test_staged_hook_base_scan_keeps_default_ignores(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Skip a staged vendored file in the base scan as the live scan does, so its Python 2 syntax cannot fail the hook.
+
+    Args:
+        tmp_path: Git repository holding an application module and a vendored module that does not parse.
+        monkeypatch: Runs Git and the hook inside that repository.
+
+    Returns:
+        None. Checks that the hook succeeds and analyses only the application module.
+    """
+    monkeypatch.chdir(tmp_path)
+    _git("init")
+    app = tmp_path / "app.py"
+    legacy = tmp_path / "vendor" / "legacy.py"
+    legacy.parent.mkdir()
+    app.write_text('"""App."""\nVALUE = 1\n')
+    legacy.write_text('print "old"\n')
+    _git("add", ".")
+    _git("-c", "user.name=Tests", "-c", "user.email=tests@example.invalid", "commit", "-m", "base")
+    app.write_text('"""App."""\n# Reviewed.\nVALUE = 1\n')
+    legacy.write_text('# Reviewed.\nprint "old"\n')
+    _git("add", ".")
+    result = _invoke_hook("--no-config", "--diff", "staged", "--fail-on", "none", "--fail-on-new")
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.stdout)["run"]["analysedFiles"] == 1
+
+
+@pytest.mark.skipif(_GIT is None, reason="git is required for hook --diff conformance")
+@pytest.mark.parametrize("mode", ["staged", "unstaged"])
+def test_hook_replays_only_files_accepted_by_live_discovery(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str) -> None:
+    """Keep a reviewed finding in a tracked build directory while skipping a Git-ignored file in both scans.
+
+    Args:
+        tmp_path: Repository with a Git ignore file that allows build and excludes legacy source.
+        monkeypatch: Runs the hook inside the repository.
+        mode: Selects a staged or unstaged comparison.
+
+    Returns:
+        None. The hook analyses one file and counts no new findings.
+    """
+    monkeypatch.chdir(tmp_path)
+    _git("init")
+    (tmp_path / ".gitignore").write_text("legacy/\n")
+    (tmp_path / "build").mkdir()
+    (tmp_path / "legacy").mkdir()
+    app = tmp_path / "build" / "app.py"
+    legacy = tmp_path / "legacy" / "old.py"
+    app.write_text('"""Server."""\napp.run(host="0.0.0.0", port=8000)\n')
+    legacy.write_text('print "old"\n')
+    _git("add", ".")
+    _git("add", "-f", "legacy/old.py")
+    _git("-c", "user.name=Tests", "-c", "user.email=tests@example.invalid", "commit", "-m", "base")
+    app.write_text(app.read_text().replace("8000", "8001"))
+    legacy.write_text('# A legacy edit.\nprint "old"\n')
+    if mode == "staged":
+        _git("add", "-u")
+
+    result = _invoke_hook("--no-config", "--diff", mode, "--fail-on", "none", "--fail-on-new")
+
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.stdout)["run"]["analysedFiles"] == 1
+
+
 def test_first_staged_hook_uses_empty_base(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Treat a finding in the first staged file as new before the repository has a commit.
 

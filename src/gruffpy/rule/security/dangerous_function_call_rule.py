@@ -1,8 +1,8 @@
 """``security.dangerous-function-call`` - eval / exec / compile / dynamic __import__.
 
-Fires unconditionally on ``eval``, ``exec``, and ``compile``. ``__import__``
-is only flagged when called with a non-literal first argument (literal
-imports are equivalent to a normal import statement).
+Matches bare ``eval`` and ``exec`` calls and ``compile`` calls embedded in another expression or statement.
+Standalone ``compile`` calls can validate syntax without executing code.
+``__import__`` accepts string literals and unchanged loop values drawn from a literal tuple.
 """
 
 import ast
@@ -13,11 +13,13 @@ from gruffpy.finding.pillar import Pillar
 from gruffpy.finding.rule_tier import RuleTier
 from gruffpy.finding.severity import Severity
 from gruffpy.parser.analysis_unit import AnalysisUnit
+from gruffpy.parser.node_index import walk_nodes
 from gruffpy.rule.context import RuleContext
 from gruffpy.rule.definition import RuleDefinition
 from gruffpy.rule.rule import Rule
 from gruffpy.rule.security._security_node_helper import (
     call_target_name,
+    is_literal_loop_string,
     is_string_literal,
 )
 
@@ -26,7 +28,7 @@ _SOURCE_NEEDLES: tuple[str, ...] = ("eval", "exec", "compile", "__import__")
 
 
 class DangerousFunctionCallRule(Rule):
-    """Detect calls to `eval`, `exec`, `compile`, and `__import__` with non-literal arguments."""
+    """Find bare calls by target spelling so a reviewer can check how the code or import name is supplied."""
 
     ID = "security.dangerous-function-call"
 
@@ -50,9 +52,7 @@ class DangerousFunctionCallRule(Rule):
         )
 
     def analyse(self, unit: AnalysisUnit, context: RuleContext) -> list[Finding]:
-        """Flag bare eval, exec and compile calls, plus bare __import__ calls with a first positional argument other than a string literal.
-
-        Imports with no positional argument are skipped. The rule uses only callee spelling and argument syntax.
+        """Flag bare eval and exec calls, non-standalone compile calls, and dynamic bare imports.
 
         Args:
             unit: Parsed source file to inspect.
@@ -76,34 +76,37 @@ def _dangerous_calls(tree: ast.AST) -> list[tuple[ast.Call, str]]:
     Returns:
         Call and target-label pairs in AST traversal order; an empty list when none match.
     """
-    findings: list[tuple[ast.Call, str]] = []
-    for node in ast.walk(tree):
+    matched_calls: list[tuple[ast.Call, str]] = []
+    for node in walk_nodes(tree):
         if not isinstance(node, ast.Call):
             continue
         kind = _dangerous_call_kind(node)
         if kind is not None:
-            findings.append((node, kind))
-    return findings
+            matched_calls.append((node, kind))
+    return matched_calls
 
 
 def _dangerous_call_kind(node: ast.Call) -> str | None:
     """Identify a dangerous target from its spelling and argument syntax.
 
-    Listed execution targets match regardless of arguments; the import target requires a first positional argument that is not a string literal.
+    Compile calls that discard their result are skipped. Imports report when the first positional argument is not fixed.
 
     Args:
         node: Call to check for a listed target or a dynamic import argument.
 
     Returns:
-        Matched target name, or None for other calls and imports with a missing or string-literal first positional argument.
+        Matched target name, or None for unmatched calls.
+        Imports with no first positional argument, a literal string or an unchanged literal-tuple loop value are unmatched.
     """
     target = call_target_name(node)
+    if target == "compile" and isinstance(getattr(node, "parent", None), ast.Expr):
+        return None
     if target in _UNCONDITIONAL_DANGEROUS:
         return target
     if target != "__import__":
         return None
     first = node.args[0] if node.args else None
-    if first is not None and not is_string_literal(first):
+    if first is not None and not (is_string_literal(first) or is_literal_loop_string(first)):
         return "__import__"
     return None
 

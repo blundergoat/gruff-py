@@ -10,6 +10,7 @@ from gruffpy.finding.pillar import Pillar
 from gruffpy.finding.rule_tier import RuleTier
 from gruffpy.finding.severity import Severity
 from gruffpy.parser.analysis_unit import AnalysisUnit
+from gruffpy.parser.node_index import walk_nodes
 from gruffpy.rule._python_dynamism import has_dataclass_decorator
 from gruffpy.rule.context import RuleContext
 from gruffpy.rule.definition import RuleDefinition
@@ -75,7 +76,7 @@ class DataclassAttributesRule(Rule):
         )
         allow_bullets = bool(settings.options.get("allow_bullets", definition.default_options["allow_bullets"]))
         findings: list[Finding] = []
-        for node in ast.walk(unit.tree):
+        for node in walk_nodes(unit.tree):
             if not isinstance(node, ast.ClassDef) or not is_public(node.name) or not has_dataclass_decorator(node):
                 continue
             fields, attribute_docs = _dataclass_fields(node)

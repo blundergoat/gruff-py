@@ -1,56 +1,42 @@
-"""Shared helpers for complexity rules.
+"""Share AST traversal across the complexity rules.
 
-`iter_functions` walks an AST and yields every function-like node (FunctionDef,
-AsyncFunctionDef, Lambda) with its parent chain. `body_nodes` iterates a
-function body without descending into nested function definitions - nested
-functions get their own findings, so per-function rules must stop at the
-nested-def boundary.
+`iter_functions` gives each function, async function and lambda its own turn in `ast.walk` order.
+For a named function, `body_nodes` stops at nested definitions so their bodies do not inflate its cyclomatic score.
 """
 
 import ast
 from collections.abc import Iterator
 from typing import cast
 
+from gruffpy.parser.node_index import nodes_of_type
+
 FunctionLike = ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda
-_FUNCTION_CACHE_ATTR = "_gruffpy_function_nodes"
 
 
 def iter_functions(tree: ast.AST) -> Iterator[FunctionLike]:
-    """Yield cached function-like nodes, or collect them in ast.walk order and cache the tuple on the root.
+    """Yield function-like nodes in ast.walk order, from the module's node index when tree is a module.
 
     Args:
-        tree: AST root to inspect and cache on; later AST changes do not invalidate its cached tuple.
+        tree: AST root to inspect; a module's index is built once and later AST changes do not refresh it.
 
     Yields:
-        Function, async function and lambda nodes in the cached or newly collected order.
+        Function, async function and lambda nodes in ast.walk order.
     """
-    cached = getattr(tree, _FUNCTION_CACHE_ATTR, None)
-    if isinstance(cached, tuple):
-        yield from cast(tuple[FunctionLike, ...], cached)
-        return
-
-    functions = tuple(node for node in ast.walk(tree) if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda))
-    setattr(tree, _FUNCTION_CACHE_ATTR, functions)
-    yield from functions
+    yield from cast(tuple[FunctionLike, ...], nodes_of_type(tree, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)))
 
 
 def body_nodes(fn: FunctionLike) -> Iterator[ast.AST]:
-    """Walk a function body without descending into nested scopes.
+    """Yield the function node first so callers can inspect its arguments or decorators.
 
-    Walks every AST node in the body, but stops at any nested
-    function/class definition (those are scored independently).
-
-    Yields the function node itself first (so callers may inspect its
-    arguments / decorators), then every descendant outside nested scopes.
+    For a named function, stop at nested functions, classes and lambdas. For a lambda, walk the whole body expression.
 
     Args:
         fn: Function-like node whose body should be walked.
 
     Returns:
-        Iterator over the function-like node and non-nested descendants.
+        Iterator over the function-like node followed by its body nodes within those boundaries.
     """
     if isinstance(fn, ast.Lambda):
-        # Lambdas have no nested defs to skip; just walk the body expression.
         yield fn
         yield from ast.walk(fn.body)
         return

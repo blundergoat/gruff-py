@@ -1,4 +1,8 @@
-"""``security.unsafe-yaml-load`` - PyYAML loaders that can construct objects."""
+"""Flag PyYAML load calls that lack a recognised safe loader.
+
+The rule follows recorded import aliases and earlier loader assignments.
+It accepts a fixed choice between PyYAML's safe loaders when the bindings are unambiguous.
+"""
 
 import ast
 from dataclasses import dataclass
@@ -9,11 +13,12 @@ from gruffpy.finding.pillar import Pillar
 from gruffpy.finding.rule_tier import RuleTier
 from gruffpy.finding.severity import Severity
 from gruffpy.parser.analysis_unit import AnalysisUnit
+from gruffpy.parser.node_index import walk_nodes
 from gruffpy.rule.context import RuleContext
 from gruffpy.rule.definition import RuleDefinition
 from gruffpy.rule.rule import Rule
 from gruffpy.rule.security._security_metadata import finding_security_metadata
-from gruffpy.rule.security._security_node_helper import call_keyword, call_target_name
+from gruffpy.rule.security._security_node_helper import binds_name, call_keyword, call_target_name
 
 _UNSAFE_LOADERS: frozenset[str] = frozenset(
     {
@@ -66,12 +71,13 @@ class UnsafeYamlLoadRule(Rule):
             return []
         definition = self.definition()
         aliases = _YamlAliases.from_tree(unit.tree)
+        safe_fallbacks = _safe_loader_fallbacks(unit.tree)
         findings: list[Finding] = []
-        for node in ast.walk(unit.tree):
+        for node in walk_nodes(unit.tree):
             if not isinstance(node, ast.Call):
                 continue
             target = aliases.normalize(call_target_name(node))
-            if not _is_unsafe_yaml_call(node, target, aliases):
+            if not _is_unsafe_yaml_call(node, target, aliases, safe_fallbacks):
                 continue
             findings.append(_finding(definition, unit, node, target or "yaml.load"))
         return findings
@@ -79,14 +85,10 @@ class UnsafeYamlLoadRule(Rule):
 
 @dataclass(frozen=True, slots=True)
 class _YamlAliases:
-    """Resolves PyYAML names through imports and module-level loader assignments.
+    """Resolve PyYAML call and loader names from a file's syntax.
 
-    Imports are order-independent (hoisted by Python at module load).
-    Module-level loader assignments are tracked with their source lineno so
-    a call only sees assignments that appear lexically before it; this
-    prevents a later ``loader = yaml.SafeLoader`` from masking an earlier
-    ``yaml.load(..., Loader=loader)`` and also avoids leaking function-local
-    aliases out of their defining scope.
+    Call-target normalisation uses the collected import aliases without checking their position relative to the call.
+    Loader lookup considers only recorded module-scope assignments on earlier lines, so a later safe assignment cannot clear an earlier warning.
     """
 
     imports: dict[str, str]
@@ -320,6 +322,7 @@ def _is_unsafe_yaml_call(
     call: ast.Call,
     target: str | None,
     aliases: _YamlAliases,
+    safe_fallbacks: dict[str, ast.Assign],
 ) -> bool:
     """Check whether a normalized YAML call lacks a recognized safe loader.
 
@@ -327,6 +330,7 @@ def _is_unsafe_yaml_call(
         call: Call whose loader argument and source line are inspected.
         target: Normalized call-target spelling, or None for a dynamic target.
         aliases: Resolver for loader imports and earlier module-level loader assignments.
+        safe_fallbacks: Earlier assignments whose PyYAML loader choices are both safe.
 
     Returns:
         True for unsafe_load or load without a recognized safe loader; False for other targets or safe-loader matches.
@@ -339,7 +343,117 @@ def _is_unsafe_yaml_call(
     if loader is None:
         return True
     loader_target = aliases.resolve_loader(call_target_name_from_expr(loader), call.lineno)
-    return loader_target not in _SAFE_LOADERS
+    return loader_target not in _SAFE_LOADERS and not _uses_safe_fallback(loader, call, safe_fallbacks)
+
+
+def _safe_loader_fallbacks(tree: ast.AST) -> dict[str, ast.Assign]:
+    """Find unambiguous assignments that select between PyYAML's safe loaders.
+
+    Args:
+        tree: Module whose PyYAML and builtin bindings are checked.
+
+    Returns:
+        Safe loader assignments indexed by their sole bound name, or an empty mapping when none can be proved.
+    """
+    nodes = walk_nodes(tree)
+    candidates: dict[str, ast.Assign] = {}
+    for node in nodes:
+        match node:
+            case ast.Assign(
+                targets=[ast.Name(id=name)],
+                value=ast.Call(
+                    func=ast.Name(id="getattr"),
+                    args=[ast.Name(id="yaml"), ast.Constant(value=str() as choice), ast.Attribute(value=ast.Name(id="yaml"), attr=fallback)],
+                    keywords=[],
+                ),
+            ):
+                owner = getattr(node, "parent", None)
+                if isinstance(owner, ast.Module | ast.FunctionDef | ast.AsyncFunctionDef) and {choice, fallback} <= {"SafeLoader", "CSafeLoader"}:
+                    candidates[name] = node
+    if not candidates:
+        return {}
+
+    yaml_imports = [
+        node
+        for node in nodes
+        if isinstance(node, ast.alias)
+        and node.name == "yaml"
+        and node.asname in (None, "yaml")
+        and isinstance(getattr(node, "parent", None), ast.Import)
+    ]
+    if not yaml_imports or any(binds_name(node, "getattr") for node in nodes):
+        return {}
+    other_bindings = [node for node in nodes if binds_name(node, "yaml") and node not in yaml_imports]
+    if other_bindings:
+        # A local optional importer is acceptable if its only successful result is the imported PyYAML module.
+        importers = {
+            node.name
+            for node in nodes
+            if isinstance(node, ast.FunctionDef)
+            and _returns_optional_pyyaml(node)
+            and not any(other is not node and binds_name(other, node.name) for other in nodes)
+        }
+        for binding in other_bindings:
+            match getattr(binding, "parent", None):
+                case ast.Assign(targets=[target], value=ast.Call(func=ast.Name(id=name), args=args, keywords=[])) if (
+                    target is binding and name in importers and all(isinstance(arg, ast.Constant) for arg in args)
+                ):
+                    continue
+            return {}
+    for node in nodes:
+        match node:
+            case ast.Attribute(value=ast.Name(id="yaml"), attr=("SafeLoader" | "CSafeLoader"), ctx=ast.Store() | ast.Del()):
+                return {}
+    return {name: node for name, node in candidates.items() if not any(other is not node.targets[0] and binds_name(other, name) for other in nodes)}
+
+
+def _returns_optional_pyyaml(function: ast.FunctionDef) -> bool:
+    """Recognize a module-level optional importer whose only successful result is PyYAML.
+
+    Args:
+        function: Candidate function supplying the module used to select a loader.
+
+    Returns:
+        True for an undecorated import-or-raise helper returning the freshly imported module.
+    """
+    if function.decorator_list or not isinstance(getattr(function, "parent", None), ast.Module):
+        return False
+    match function.body:
+        case [
+            ast.Try(
+                body=[ast.Import(names=[ast.alias(name="yaml", asname=None)])],
+                handlers=[ast.ExceptHandler(body=[ast.Raise()])],
+                orelse=[ast.Return(value=ast.Name(id="yaml"))],
+                finalbody=[],
+            )
+        ]:
+            return True
+    return False
+
+
+def _uses_safe_fallback(loader: ast.expr, call: ast.Call, assignments: dict[str, ast.Assign]) -> bool:
+    """Check that the fallback assignment supplies the loader at this call.
+
+    Args:
+        loader: Selected loader argument.
+        call: YAML load that may use the assigned loader.
+        assignments: Safe fallback assignments with unique bindings.
+
+    Returns:
+        True when the assignment is on an earlier line and belongs to the nearest enclosing function or the module.
+    """
+    fallback_assignment = assignments.get(loader.id) if isinstance(loader, ast.Name) else None
+    if fallback_assignment is None or fallback_assignment.lineno >= call.lineno:
+        return False
+    owner = getattr(fallback_assignment, "parent", None)
+    if isinstance(owner, ast.Module):
+        return True
+    parent = getattr(call, "parent", None)
+    while parent is not None:
+        if isinstance(parent, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef | ast.Lambda):
+            return parent is owner
+        parent = getattr(parent, "parent", None)
+    return False
 
 
 def _normalize_with_imports(target: str | None, imports: dict[str, str]) -> str | None:

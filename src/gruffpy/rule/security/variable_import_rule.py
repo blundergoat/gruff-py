@@ -1,7 +1,7 @@
 """``security.variable-import`` - dynamic module name passed to importlib / ``__import__``.
 
 Fires on ``importlib.import_module(<non-literal>)`` and ``__import__(<non-literal>)``.
-Same-module ALL-CAPS string constants are treated as fixed import material.
+Same-module ALL-CAPS string constants and unchanged loop values drawn from a literal tuple count as fixed import names.
 ``exec("import " + name)`` is caught by ``security.dangerous-function-call`` so
 this rule deliberately does not duplicate that shape.
 """
@@ -14,12 +14,14 @@ from gruffpy.finding.pillar import Pillar
 from gruffpy.finding.rule_tier import RuleTier
 from gruffpy.finding.severity import Severity
 from gruffpy.parser.analysis_unit import AnalysisUnit
+from gruffpy.parser.node_index import walk_nodes
 from gruffpy.rule.context import RuleContext
 from gruffpy.rule.definition import RuleDefinition
 from gruffpy.rule.rule import Rule
 from gruffpy.rule.security._security_node_helper import (
     call_target_name,
     is_fixed_string_expression,
+    is_literal_loop_string,
     is_string_literal,
     module_string_constants,
 )
@@ -54,7 +56,7 @@ class VariableImportRule(Rule):
     def analyse(self, unit: AnalysisUnit, context: RuleContext) -> list[Finding]:
         """Check module names passed to importlib.import_module, bare import_module, and __import__.
 
-        String literals and supported expressions built from same-module ALL-CAPS string constants are skipped.
+        String literals, fixed strings from same-module ALL-CAPS constants and unchanged literal tuple loop values are skipped.
 
         Args:
             unit: Parsed source file to inspect.
@@ -69,7 +71,7 @@ class VariableImportRule(Rule):
         definition = self.definition()
         constants = module_string_constants(unit.tree)
         findings: list[Finding] = []
-        for node in ast.walk(unit.tree):
+        for node in walk_nodes(unit.tree):
             if not isinstance(node, ast.Call):
                 continue
             target = call_target_name(node)
@@ -78,7 +80,7 @@ class VariableImportRule(Rule):
             if not node.args:
                 continue
             first = node.args[0]
-            if is_string_literal(first) or is_fixed_string_expression(first, constants):
+            if is_string_literal(first) or is_fixed_string_expression(first, constants) or is_literal_loop_string(first):
                 continue
             findings.append(
                 Finding(

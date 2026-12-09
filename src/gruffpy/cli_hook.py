@@ -1,8 +1,7 @@
-"""Click command for the ``gruff.hook.v2`` agent-hook contract.
+"""Run analysis for the ``gruff-py hook`` command.
 
-The ``hook`` subcommand lives in its own module so its CLI wiring sits next to
-the projection logic in :mod:`gruffpy.hook_contract` without growing
-:mod:`gruffpy.cli`. It is registered on the root group from :mod:`gruffpy.cli`.
+The root CLI registers this command for coding-agent hooks. It selects the scan scope and any Git comparison or baseline.
+The command uses ``gruffpy.hook_contract`` to build the ``gruff.hook.v2`` response that hooks read alongside the exit code.
 """
 
 from __future__ import annotations
@@ -276,7 +275,7 @@ def _execute_hook(
             base_identities = _hook_base_identities(
                 project_root=project_root,
                 paths=scan_paths,
-                source_file_scope=changed_source_files,
+                source_file_scope=report.scoped_source_paths,
                 diff_ref=diff_ref,
                 config_path=config_path,
                 no_config=no_config,
@@ -581,7 +580,7 @@ def _hook_base_identities(
     Args:
         project_root: Same root used to identify findings in the live scan.
         paths: Requested paths to read from the base tree; empty selects its whole tree.
-        source_file_scope: Files to compare in Git. None uses the requested paths and an empty set has no prior findings.
+        source_file_scope: Live discovery's accepted files. None uses the requested paths and an empty set has no prior findings.
         diff_ref: Git comparison selector. A dash or an empty value skips the base scan.
         config_path: Explicit configuration file, or None to discover the working-tree default.
         no_config: Whether automatic configuration discovery is disabled.
@@ -598,15 +597,13 @@ def _hook_base_identities(
     """
     # A piped patch identifies changed lines without choosing a base tree to replay.
     if diff_ref and diff_ref != "-":
-        # Compare the same changed files in the base revision so unrelated files cannot affect the hook.
-        if source_file_scope is not None:
-            # An empty diff has no prior findings to subtract.
-            if not source_file_scope:
-                return Counter()
-            paths = tuple(sorted(source_file_scope))
+        # An empty diff has no prior findings to subtract.
+        if source_file_scope is not None and not source_file_scope:
+            return Counter()
         return stable_identities_from_git_base(
             project_root=project_root,
             paths=paths,
+            source_file_scope=source_file_scope,
             diff_ref=diff_ref,
             config_path=config_path,
             no_config=no_config,

@@ -1,5 +1,7 @@
 import ast
 
+import pytest
+
 from gruffpy.config.analysis_config import AnalysisConfig
 from gruffpy.config.rule_settings import RuleSettings
 from gruffpy.parser.analysis_unit import AnalysisUnit
@@ -82,6 +84,30 @@ def test_early_exit_negated_guard_fires():
         None. Asserts one guarded-string finding for the conversion after the early exit.
     """
     src = 'def parse(raw):\n    if not raw.isdigit():\n        raise ValueError("not a number")\n    return int(raw)\n'
+    findings = _analyse(src)
+    assert len(findings) == 1
+    assert findings[0].metadata["shape"] == "guarded-string-coercion"
+
+
+@pytest.mark.parametrize(
+    "src",
+    [
+        "def parse(raw):\n    try:\n        pass\n    except KeyError:\n"
+        '        if not raw.isdigit():\n            raise ValueError("bad")\n        return int(raw)\n',
+        'def parse(raw, kind):\n    match kind:\n        case "n":\n'
+        '            if not raw.isdigit():\n                raise ValueError("bad")\n            return int(raw)\n',
+    ],
+    ids=["except-handler-body", "match-case-body"],
+)
+def test_early_exit_guard_in_handler_or_case_body_fires(src: str) -> None:
+    """Flag int() after a negated isdigit() early exit inside an except handler or a match case, whose bodies are statement lists too.
+
+    Args:
+        src: A function whose guard and conversion sit in an except handler or a match case.
+
+    Returns:
+        None. Asserts one guarded-string finding for the conversion after the early exit.
+    """
     findings = _analyse(src)
     assert len(findings) == 1
     assert findings[0].metadata["shape"] == "guarded-string-coercion"

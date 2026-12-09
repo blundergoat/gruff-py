@@ -18,7 +18,6 @@ import xml.etree.ElementTree as ET
 import yaml
 
 from contextlib import suppress
-from django.db.models.expressions import RawSQL
 from django.utils.safestring import mark_safe
 from flask import Flask, request
 from flask_cors import CORS
@@ -38,8 +37,6 @@ def echo():
     body = request.json
     pickle.loads(body)
     yaml.unsafe_load(body)
-    response = make_response("hi")
-    response.headers[request.args["h"]] = "x"
     Foo(**request.json)
     cursor.execute(f"SELECT * FROM t WHERE id = {request.args['id']}")
     password_hash = hashlib.md5(request.args["password"].encode()).hexdigest()
@@ -49,8 +46,6 @@ def echo():
     tree = ET.parse(request.args["doc"])
     env = jinja2.Environment(loader=loader)
     rendered = mark_safe(request.args["html"])
-    raw = Model.objects.raw(f"SELECT * FROM t WHERE x={request.args['x']}")
-    expr = RawSQL(f"SUM(x) WHERE id = {request.args['id']}", [])
     client = paramiko.SSHClient()
     client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
     sock = socket.socket()
@@ -63,7 +58,7 @@ def echo():
         risky()
     except Exception:
         pass
-    return response
+    return rendered
 
 
 app.run(host="0.0.0.0", debug=True)
@@ -73,13 +68,11 @@ _EXPECTED_RULE_IDS = {
     "security.cors-wildcard-with-credentials",
     "security.dangerous-function-call",
     "security.disabled-ssl-verification",
-    "security.django-raw-sql",
     "security.error-suppression",
     "security.extract-compact-user-input",
     "security.flask-debug-enabled",
     "security.hardcoded-bind-all-interfaces",
     "security.hardcoded-framework-secret-key",
-    "security.header-injection",
     "security.insecure-random",
     "security.insecure-temp-file",
     "security.insecure-tls-protocol",
@@ -116,9 +109,6 @@ import secrets
 import subprocess
 import yaml
 
-from django.db.models.expressions import RawSQL
-
-
 def process(items):
     """Safe equivalents - every line is the recommended alternative."""
     requests.get("https://api.example.com", verify=True)
@@ -127,13 +117,11 @@ def process(items):
     digest = hashlib.sha256(items["content"]).hexdigest()
     token = secrets.token_hex(32)
     subprocess.run(["ls", "-la"])
-    rows = Model.objects.raw("SELECT * FROM t WHERE id = %s", [items["id"]])
-    total = RawSQL("SUM(x) WHERE id = %s", [items["id"]])
     try:
         risky()
     except KeyError:
         handle_missing()
-    return digest, token, rows, total
+    return digest, token
 '''
 
 

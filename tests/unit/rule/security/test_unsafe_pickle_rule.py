@@ -141,15 +141,16 @@ def test_json_loads_not_flagged():
     assert UnsafePickleRule().analyse(make_unit(src), default_ctx()) == []
 
 
-def test_default_off_and_explicit_enable_use_the_same_detector():
-    """Verify that the rule is off by default and reports one finding for the same input when enabled.
+def test_default_scan_and_explicit_enable_use_the_same_detector():
+    """Verify that the rule is on by default and reports the same one finding with or without an explicit enable.
 
     Returns:
         None. Fails the test if the rule's default setting or either registry result differs from that contract.
     """
     registry = RuleRegistry.defaults()
     unit = make_unit("import pickle\nx = request_body\npickle.loads(x)\n")
-    assert not UnsafePickleRule().definition().default_enabled
-    assert not any(finding.rule_id == UnsafePickleRule.ID for finding in registry.analyse([unit], default_ctx()))
+    assert UnsafePickleRule().definition().default_enabled
+    default = [finding for finding in registry.analyse([unit], default_ctx()) if finding.rule_id == UnsafePickleRule.ID]
     enabled = [finding for finding in registry.analyse([unit], ctx_enabling(UnsafePickleRule.ID)) if finding.rule_id == UnsafePickleRule.ID]
-    assert len(enabled) == 1
+    assert len(default) == 1
+    assert enabled == default

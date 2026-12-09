@@ -94,6 +94,8 @@ class AnalysisReport:
         suppressed_findings: Findings another tool's comment or a repeated claim removed (FAMILY-CONTRACT.md
             section 13c). Never serialized into the JSON envelope, which counts them in ``suppressions``;
             SARIF keeps each as a result marked suppressed.
+        scoped_source_paths: Files accepted by discovery for an explicitly scoped scan, used for Git hook replay.
+            An empty set means discovery accepted no files. None means the caller supplied no file scope. This field stays in memory.
     """
 
     tool_version: str
@@ -120,6 +122,7 @@ class AnalysisReport:
     suppressions: tuple[SuppressionSummary, ...] = ()
     machine_context: MachineReportContext = field(default_factory=MachineReportContext)
     suppressed_findings: tuple[SuppressedFinding, ...] = ()
+    scoped_source_paths: frozenset[str] | None = None
 
     def finding_counts(self) -> dict[str, int]:
         """Count published findings by severity so terminal summaries and JSON envelopes show totals at a glance.

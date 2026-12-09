@@ -328,6 +328,21 @@ On 2026-12-06 a pattern for ty's ignore comment was first placed after the pyrig
 
 With the pattern last, a grid of 5,168 mixed comments lost or changed no existing finding. `tests/unit/rule/docs/test_ignore_directive_reason_rule.py` (search: `def test_unexplained_pragma_after_an_explained_ty_ignore_still_emits`) pins the pragma case.
 
+## Footgun: a rule that parses text can decide differently in a forked worker on Python 3.12
+
+**Status:** active | **Created:** 2026-12-06 | **Evidence:** ACTUAL_MEASURED
+
+On Linux, `RuleRegistry.analyse` runs per-file rules in forked workers (`src/gruffpy/rule/registry.py`, search: `def _analyse_batch`).
+The workers raise their recursion limit until a rule has the serial path's Python recursion headroom (search: `def _recursion_headroom`).
+CPython 3.12 bounds recursion in C code, such as `ast.parse` building a tree, with a fixed counter that `sys.setrecursionlimit` cannot move.
+A worker's stack holds more C-level calls from `multiprocessing`, so it reaches that bound sooner: three nesting levels in the measurements below.
+`security.silent-except` parses comment text (`src/gruffpy/rule/security/silent_except_rule.py`, search: `ast.parse(candidate)`) and treats a RecursionError as prose.
+A comment of about 9,984 to 9,986 `+a` terms was reported serially and not with workers (measured from the console script: serial 9986, pooled 9983).
+The serial bound itself moves with the caller: 9989 under Click's test runner. On Python 3.11 the parse counts against the Python limit, and workers matched exactly.
+
+Do not add a rule that parses unbounded text from a file, such as comments, strings or docstrings, without bounding that text first.
+Text inside the parsed tree is safe: the parser's 320-level guard (`src/gruffpy/parser/python_parser.py`, search: `MAX_SYNTAX_TREE_DEPTH = 320`) keeps it far below the bound.
+
 ## Resolved Entries
 
 ## Footgun: a weak-key scope cache kept discarded syntax trees alive

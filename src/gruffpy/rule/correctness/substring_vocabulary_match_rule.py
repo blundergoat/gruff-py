@@ -37,6 +37,7 @@ from gruffpy.finding.pillar import Pillar
 from gruffpy.finding.rule_tier import RuleTier
 from gruffpy.finding.severity import Severity
 from gruffpy.parser.analysis_unit import AnalysisUnit
+from gruffpy.parser.node_index import walk_nodes
 from gruffpy.rule._ast_scope import walk_function_scope
 from gruffpy.rule.context import RuleContext
 from gruffpy.rule.definition import RuleDefinition
@@ -142,7 +143,7 @@ class SubstringVocabularyMatchRule(Rule):
             return []
         definition = self.definition()
         findings: list[Finding] = []
-        for function in (node for node in ast.walk(unit.tree) if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))):
+        for function in (node for node in walk_nodes(unit.tree) if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))):
             findings.extend(_scan_function(definition, unit, function, vocabularies))
         return findings
 

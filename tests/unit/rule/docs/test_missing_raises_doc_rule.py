@@ -1,5 +1,8 @@
 import ast
 
+import pytest
+
+from gruffpy.rule.docs import _helpers
 from gruffpy.rule.docs._helpers import has_raise_in_body
 from gruffpy.rule.docs.missing_raises_doc_rule import MissingRaisesDocRule
 from tests.unit.rule.docs._helpers import default_ctx, every_callable_ctx, make_unit
@@ -99,3 +102,39 @@ def test_deep_expression_tree_does_not_overflow_raise_search():
     fn.body = [ast.Expr(value=_wrap_in_unary_ops(ast.Constant(value=0), depth=2000))]
 
     assert has_raise_in_body(fn) is False
+
+
+def test_raise_search_walks_each_function_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Answer a repeated question about one function from the first walk, and walk a second function separately.
+
+    Args:
+        monkeypatch: Counts the body walks the raise search performs.
+
+    Returns:
+        None after the assertions pass.
+    """
+    module = ast.parse("def raises():\n    raise ValueError\n\ndef quiet():\n    return 1\n")
+    raising, quiet = module.body
+    assert isinstance(raising, ast.FunctionDef)
+    assert isinstance(quiet, ast.FunctionDef)
+    walked: list[str] = []
+    original = _helpers._own_scope_raises
+
+    def counting_walk(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
+        """Record the function's name, then search its body as the helper would.
+
+        Args:
+            fn: Function whose body is searched.
+
+        Returns:
+            The real search's answer.
+        """
+        walked.append(fn.name)
+        return original(fn)
+
+    monkeypatch.setattr(_helpers, "_own_scope_raises", counting_walk)
+
+    answers = [has_raise_in_body(raising), has_raise_in_body(raising), has_raise_in_body(quiet), has_raise_in_body(quiet)]
+
+    assert answers == [True, True, False, False]
+    assert walked == ["raises", "quiet"]

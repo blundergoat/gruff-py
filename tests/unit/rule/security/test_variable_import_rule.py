@@ -1,5 +1,53 @@
+import pytest
+
 from gruffpy.rule.security.variable_import_rule import VariableImportRule
 from tests.unit.rule.security._helpers import default_ctx, make_unit
+
+
+def test_import_from_literal_loop_stays_quiet() -> None:
+    """Accept a compatibility fallback over a fixed tuple of module names.
+
+    Returns:
+        None. Checks that the fallback import inside the try suite stays quiet.
+    """
+    source = """from importlib import import_module
+def resolve():
+    module = None
+    for name in ("chardet", "charset_normalizer"):
+        if module is None:
+            try:
+                module = import_module(name)
+            except ImportError:
+                pass
+    return module
+"""
+
+    assert VariableImportRule().analyse(make_unit(source), default_ctx()) == []
+
+
+@pytest.mark.parametrize(
+    "body",
+    (
+        "for name in available:\n    import_module(name)\n",
+        "for name in ('json', 'csv'):\n    name = requested\n    import_module(name)\n",
+        "for name in ('json', 'csv'):\n    def load(name):\n        import_module(name)\n",
+        "for name in ('json', 'csv'):\n    pass\nelse:\n    import_module(name)\n",
+        "for name in ('json', 'csv'):\n    import inputs as name\n    import_module(name)\n",
+    ),
+    ids=("computed-iterable", "rebound-name", "nested-scope", "loop-else", "import-binding"),
+)
+def test_unproven_loop_import_still_reports(body: str) -> None:
+    """Keep the warning when the import can use something besides a tuple item.
+
+    Args:
+        body: Loop and import statements appended to the common import declaration.
+
+    Returns:
+        None. Asserts that the analysis produces one warning.
+    """
+    source = "from importlib import import_module\n" + body
+
+    assert len(VariableImportRule().analyse(make_unit(source), default_ctx())) == 1
 
 
 def test_importlib_dynamic_emits():

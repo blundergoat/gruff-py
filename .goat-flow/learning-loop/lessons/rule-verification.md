@@ -1,7 +1,38 @@
 ---
 category: rule-verification
-last_reviewed: 2026-10-18
+last_reviewed: 2026-12-09
 ---
+
+## Lesson: Check reachability at the exact warning before assigning its label
+
+**Created:** 2026-12-09
+**Decision changed:** Trace the branch condition and the value consumed downstream before accepting a production warning as right.
+**Trigger phase:** VERIFY
+
+**Prevention:** Bind the judgment to the emitted occurrence. If an adjacent expression supplies the value, check whether that expression also reports.
+
+The M104 supplemental review credited an MD5 call inside a writer's key-extension loop. The initial digest already supplied the required 16 bytes, so the loop body could never run. The real key derivation occurred two lines earlier and the rule missed its passphrase argument. The regression now checks the line that supplies the encryption key in `tests/unit/rule/security/test_weak_crypto_rule.py` (search: `test_md5_used_for_passphrase_key_derivation_reports_at_the_hash`).
+
+## Lesson: Compare suppression counts alongside emitted findings
+
+**Created:** 2026-12-09
+**Decision changed:** Compare emitted findings, test-path policy and per-file audit counts separately when replaying a detector repair.
+**Trigger phase:** VERIFY
+
+**Prevention:** Assert exact finding identity for unaffected cases. When an audit count changes, check the rule, path and direction against the intended detector change. Verify the default profile separately.
+
+The M104 replay reused a check that treated any new audit-count change as a failure. The weak-crypto repair stopped producing three fast-hash candidates in the pinned aiohttp token-refresh example. The example remained covered by the built-in policy in `src/gruffpy/suppression/sensitive_exclusion_filter.py` (search: `apply_built_in_test_path_skip`). The sealed replay retained all 182 calibration findings and 64 default findings.
+
+## Lesson: Match retained positive fixtures to the repaired finding contract
+
+**Created:** 2026-12-08
+**Decision changed:** Review existing positive fixtures for the exact distinction a repair introduces before running the full gate.
+**Trigger phase:** READ
+**Caught at:** VERIFY
+
+**Prevention:** When a repair keeps a warning for a used result, check whether its existing positive fixture uses that result. Keep a quiet case for the discarded form.
+
+The M104 gate still expected a warning from a standalone `compile()` after the detector began skipping discarded results. The positive fixture now binds the result. The paired fixture checks both forms in `tests/unit/rule/security/test_dangerous_function_call_rule.py` (search: `test_discarded_compile_result_stays_quiet`).
 
 ## Lesson: New test docstrings need complete fixture and failure contracts before dogfood
 
@@ -335,9 +366,9 @@ and after.
 
 `test-quality.parametrize-annotation` counted only literal tables, so a named
 constant also stopped it asking for `ids=`; ADR-029 retired the rule in 0.6.0
-(`7f146cc`). Name the rows anyway, with
-`pytest.param(..., id=...)` or a sibling `_..._IDS` tuple, as
-`tests/unit/rule/security/test_github_actions_secrets_in_pr_rule.py` (search: `_OWN_WORKFLOW_EVENT_GUARD_IDS`) does.
+(`7f146cc`). Name each case with `pytest.param(..., id=...)` or a sibling
+`_..._IDS` tuple. The table in
+`tests/unit/rule/security/test_security_taint_helper.py` (search: `_REQUEST_ACCESSOR_SOURCE_EXPRESSIONS`) names each case with `pytest.param`.
 
 ## Lesson: A safe-form check proves nothing for a rule the fixture never exercises
 

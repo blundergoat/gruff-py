@@ -1,9 +1,7 @@
-"""The family's built-in test-path skip, as a gruff-py user meets it.
+"""Verify how Gruff reports the built-in test-path skip.
 
-Test, fixture and example files hold sample credentials and call insecure APIs on purpose, so sensitive-data and
-security findings there are dropped by path.
-``FAMILY-CONTRACT.md`` (search: ``### 13a. Sensitive exclusions``) lets no surface filter in silence, so every drop is
-counted and published as a built-in audit row, and production files keep reporting.
+Eligible findings in test, fixture and example files become audit counts, and production findings stay visible.
+When a user enables the dangerous-function-call rule, its findings stay visible on test paths too.
 """
 
 import json
@@ -14,6 +12,7 @@ import pytest
 from click.testing import CliRunner
 
 from gruffpy.cli import main
+from gruffpy.suppression.sensitive_exclusion_filter import is_built_in_test_path
 
 _AWS_RULE = "sensitive-data.aws-access-key"
 
@@ -86,8 +85,8 @@ def test_test_path_class_skips_sensitive_findings_and_counts_them(sample_key_pro
     assert _SYNTHETIC_AWS_KEY not in json.dumps(built_in_rows)
 
 
-def test_test_path_class_skips_security_findings_and_counts_them(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Skip a deliberate ``eval`` in test and example files with the security reason, and keep production code reporting.
+def test_measured_security_rule_reports_on_test_paths_when_enabled(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Report opted-in dangerous calls and count skipped pickle findings in test and example files.
 
     Args:
         tmp_path: Directory populated with test, example and production modules and a rule-enabling config.
@@ -96,21 +95,26 @@ def test_test_path_class_skips_security_findings_and_counts_them(tmp_path: Path,
     Returns:
         None; the assertions check retained findings and suppression rows.
     """
-    source = 'def run(expression):\n    """Evaluate an expression."""\n    return eval(expression)\n'
+    source = 'import pickle\n\ndef run(expression, data):\n    """Read both inputs."""\n    return eval(expression), pickle.loads(data)\n'
     for relative_path in ("src/probe/runner.py", "tests/test_runner.py", "examples/run_demo.py"):
         (tmp_path / relative_path).parent.mkdir(parents=True, exist_ok=True)
         (tmp_path / relative_path).write_text(source)
     monkeypatch.chdir(tmp_path)
 
+    rule = "security.dangerous-function-call"
+    assert all(finding["ruleId"] != rule for finding in _analyse(tmp_path)["findings"])
     (tmp_path / ".gruff-py.yaml").write_text("schemaVersion: gruff-py.config.v0.1\nrules:\n  security.dangerous-function-call:\n    enabled: true\n")
     result = CliRunner().invoke(main, ["analyse", "--format", "json", "--fail-on", "none", "--config", ".gruff-py.yaml", str(tmp_path)])
     assert result.exit_code == 0, result.output
     payload = json.loads(result.stdout)
-    security_files = sorted({finding["file"] for finding in payload["findings"] if finding["ruleId"].startswith("security.")})
+    security_files = sorted(finding["file"] for finding in payload["findings"] if finding["ruleId"] == rule)
     security_rows = [row for row in payload["suppressions"] if row.get("source") == "built-in" and row["rule"].startswith("security.")]
 
-    assert security_files == ["src/probe/runner.py"]
-    assert sorted({row["paths"][0] for row in security_rows}) == ["examples/run_demo.py", "tests/test_runner.py"]
+    assert security_files == ["examples/run_demo.py", "src/probe/runner.py", "tests/test_runner.py"]
+    assert [(row["rule"], row["paths"][0], row["suppressed"]) for row in security_rows] == [
+        ("security.unsafe-pickle", "examples/run_demo.py", 1),
+        ("security.unsafe-pickle", "tests/test_runner.py", 1),
+    ]
     assert {row["reason"] for row in security_rows} == {
         "Test, fixture and example files exercise insecure calls on purpose, so security rules skip them by path."
     }
@@ -140,3 +144,20 @@ def test_the_skip_is_counted_on_text(sample_key_project: Path, arguments: list[s
 
     assert result.exit_code == 0, result.output
     assert expected in result.stdout, f"{arguments[0]} text does not count the skip:\n{result.stdout}"
+
+
+@pytest.mark.parametrize(
+    ("path", "expected"),
+    [("web/login.spec.mts", True), ("web/keys.test.cts", True), ("test_login.py", True), ("web/login.mts", False), ("web/login.spec.vue", False)],
+)
+def test_built_in_test_file_names_match_the_family_list(path: str, expected: bool) -> None:
+    """Read the same test-file names as every port (FAMILY-CONTRACT.md section 13a), including gruff-ts's ``.mts`` and ``.cts`` scripts.
+
+    Args:
+        path: Project-relative finding path.
+        expected: Whether the path names a test file.
+
+    Returns:
+        None; the assertion checks the classification.
+    """
+    assert is_built_in_test_path(path) is expected

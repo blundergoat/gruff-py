@@ -8,9 +8,12 @@ A reviewer can compare code size without documentation or formatting padding rai
 """
 
 import ast
+import bisect
 import io
 import tokenize
 from collections.abc import Iterator
+
+from gruffpy.parser.node_index import walk_nodes
 
 LineCountableNode = ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef | ast.Lambda
 
@@ -218,6 +221,7 @@ def _token_code_lines(source: str, tree: ast.AST | None) -> frozenset[int]:
         One-based line numbers that hold code or data, still including decorator lines.
     """
     docstring_spans = _docstring_source_spans(tree, source.split("\n"))
+    docstring_starts = [start for start, _ in docstring_spans]
     try:
         tokens = tuple(tokenize.generate_tokens(io.StringIO(source).readline))
     except (IndentationError, SyntaxError, tokenize.TokenError):
@@ -233,7 +237,7 @@ def _token_code_lines(source: str, tree: ast.AST | None) -> frozenset[int]:
         if token.type == tokenize.ERRORTOKEN and token.string.isspace():
             continue
         # Documentation is free even when the first line shares a physical line with executable code.
-        if _is_inside_docstring_span(token, docstring_spans):
+        if _is_inside_docstring_span(token, docstring_spans, docstring_starts):
             continue
         lines.update(range(token.start[0], token.end[0] + 1))
     return frozenset(lines)
@@ -265,7 +269,7 @@ def _decorator_lines(tree: ast.AST | None) -> frozenset[int]:
     if tree is None:
         return frozenset()
     lines: set[int] = set()
-    for node in ast.walk(tree):
+    for node in walk_nodes(tree):
         if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
             for decorator in node.decorator_list:
                 lines.update(range(decorator.lineno, (decorator.end_lineno or decorator.lineno) + 1))
@@ -283,12 +287,13 @@ def _docstring_source_spans(
         source_lines: Source without newline terminators, used to normalize byte columns.
 
     Returns:
-        Start/end line and character-column pairs enclosing docstring expressions; empty when tree is None or no docstrings are found.
+        Start/end line and character-column pairs enclosing docstring expressions, sorted by start; empty when tree is None or no docstrings are
+        found. The spans never overlap, because each one is a single string statement.
     """
     if tree is None:
         return ()
     spans: list[tuple[tuple[int, int], tuple[int, int]]] = []
-    for node in ast.walk(tree):
+    for node in walk_nodes(tree):
         if not isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
             continue
         body = getattr(node, "body", [])
@@ -306,7 +311,7 @@ def _docstring_source_spans(
                 (end_line, _character_column(source_lines, end_line, end_column)),
             )
         )
-    return tuple(spans)
+    return tuple(sorted(spans))
 
 
 def _character_column(source_lines: list[str], line_number: int, byte_column: int) -> int:
@@ -327,17 +332,21 @@ def _character_column(source_lines: list[str], line_number: int, byte_column: in
 def _is_inside_docstring_span(
     token: tokenize.TokenInfo,
     spans: tuple[tuple[tuple[int, int], tuple[int, int]], ...],
+    starts: list[tuple[int, int]],
 ) -> bool:
     """Return whether a token belongs to a conventional docstring expression.
 
     Args:
         token: Token whose physical lines would otherwise count as source.
-        spans: Parsed docstring boundaries in tokenize-compatible coordinates.
+        spans: Parsed docstring boundaries in tokenize-compatible coordinates, sorted by start and never overlapping.
+        starts: The start of each span, in the same order, for the binary search.
 
     Returns:
         True only when the complete token lies inside one docstring expression.
     """
-    return any(start <= token.start and token.end <= end for start, end in spans)
+    # Spans never overlap, so only the last span starting at or before the token can contain it.
+    index = bisect.bisect_right(starts, token.start) - 1
+    return index >= 0 and token.end <= spans[index][1]
 
 
 def qualified_symbol(node: ast.AST, parents: list[ast.AST]) -> str:

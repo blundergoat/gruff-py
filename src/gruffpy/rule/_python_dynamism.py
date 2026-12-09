@@ -6,6 +6,8 @@ Each predicate uses the parsed declaration and its available context to decide w
 
 import ast
 
+from gruffpy.parser.node_index import walk_nodes
+
 # Decorators whose presence on a function/method means that name IS referenced
 # by an external framework - never flag the function as unused.
 _FRAMEWORK_DECORATOR_HINTS: frozenset[str] = frozenset(
@@ -112,7 +114,7 @@ def unambiguous_module_imports(tree: ast.AST, *, module: str | None = None) -> d
         bindings = {name: target for name, target in bindings.items() if target == module or target.startswith(module + ".")}
     if not bindings:
         return {}
-    for descendant in ast.walk(tree):
+    for descendant in walk_nodes(tree):
         if isinstance(descendant, ast.Name) and isinstance(descendant.ctx, ast.Store | ast.Del):
             blocked.add(descendant.id)
         elif isinstance(descendant, ast.arg):

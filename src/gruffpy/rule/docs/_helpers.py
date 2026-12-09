@@ -12,6 +12,7 @@ from gruffpy.rule.definition import RuleDefinition
 
 EVERY_CALLABLE_OPTION = "everyCallable"
 """Rule option that widens a docs rule to every callable; each rule's ``default_options`` sets its own default."""
+_RAISE_CACHE_ATTR = "_gruffpy_has_raise_in_body"
 
 
 def every_callable_enabled(context: RuleContext, definition: RuleDefinition) -> bool:
@@ -250,12 +251,30 @@ def has_raise_in_body(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
     """Return whether a function body contains a direct raise statement.
 
     Walks control-flow blocks but stops at nested function/lambda boundaries so a wrapped helper's raise does not trigger the outer rule.
+    The answer is stored on the function node, so the docs rules that ask about one function walk its body once.
+
+    Args:
+        fn: Function node whose body should be inspected; later changes to its body do not refresh the stored answer.
+
+    Returns:
+        True when a raise appears outside nested functions and lambdas, including inside a nested class body. False otherwise.
+    """
+    cached = getattr(fn, _RAISE_CACHE_ATTR, None)
+    if isinstance(cached, bool):
+        return cached
+    raises = _own_scope_raises(fn)
+    setattr(fn, _RAISE_CACHE_ATTR, raises)
+    return raises
+
+
+def _own_scope_raises(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
+    """Walk a function body for a raise statement, stopping at nested functions and lambdas.
 
     Args:
         fn: Function node whose body should be inspected.
 
     Returns:
-        True when a raise appears outside nested functions and lambdas, including inside a nested class body. False otherwise.
+        True at the first raise outside nested functions and lambdas, including inside a nested class body; False when there is none.
     """
     stack: list[ast.AST] = list(fn.body)
     while stack:

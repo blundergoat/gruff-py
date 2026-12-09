@@ -17,6 +17,7 @@ from gruffpy.finding.pillar import Pillar
 from gruffpy.finding.rule_tier import RuleTier
 from gruffpy.finding.severity import Severity
 from gruffpy.parser.analysis_unit import AnalysisUnit
+from gruffpy.parser.node_index import walk_nodes
 from gruffpy.rule._python_dynamism import (
     is_abstract_method,
     is_overload_stub,
@@ -93,7 +94,7 @@ class MissingFunctionDocstringRule(Rule):
         definition = self.definition()
         every_callable = every_callable_enabled(context, definition)
         findings: list[Finding] = []
-        for node in ast.walk(unit.tree):
+        for node in walk_nodes(unit.tree):
             if not isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
                 continue
             parents = parent_chain(node)

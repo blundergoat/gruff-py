@@ -29,6 +29,7 @@ from gruffpy.finding.pillar import Pillar
 from gruffpy.finding.rule_tier import RuleTier
 from gruffpy.finding.severity import Severity
 from gruffpy.parser.analysis_unit import AnalysisUnit
+from gruffpy.parser.node_index import walk_nodes
 from gruffpy.rule.context import RuleContext
 from gruffpy.rule.definition import RuleDefinition
 from gruffpy.rule.rule import Rule
@@ -89,7 +90,7 @@ class RuntimeSysPathMutationRule(Rule):
         is_script = _is_standalone_script(unit, unit.tree)
         definition = self.definition()
         findings: list[Finding] = []
-        for node in ast.walk(unit.tree):
+        for node in walk_nodes(unit.tree):
             if not isinstance(node, ast.Call):
                 continue
             method = _sys_path_mutation_method(node)
@@ -153,7 +154,7 @@ def _is_standalone_script(unit: AnalysisUnit, tree: ast.AST) -> bool:
     directories = PurePosixPath(unit.file.display_path.replace("\\", "/")).parts[:-1]
     if not _SCRIPT_DIRECTORIES.isdisjoint(directories):
         return True
-    return any(isinstance(node, ast.If) and _is_main_guard(node.test) for node in ast.walk(tree))
+    return any(isinstance(node, ast.If) and _is_main_guard(node.test) for node in walk_nodes(tree))
 
 
 def _is_module_level(node: ast.AST) -> bool:

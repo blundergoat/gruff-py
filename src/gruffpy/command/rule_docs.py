@@ -60,6 +60,15 @@ _GROUP_ORDER = (
     "Design",
 )
 
+_SECURITY_BEHAVIOR_NOTES = {
+    "security.shell-injection": "Dynamic shell commands report in production. Prefer passing the executable and its arguments as a list.",
+    "security.silent-except": "A pass-only broad exception handler produces an advisory unless a comment explains why it swallows the exception.",
+    "security.timing-safe-comparison": (
+        "A session value read under the literal key `text_hash` can be a plain text fingerprint. "
+        "Other credential names in the comparison keep the warning visible."
+    ),
+}
+
 _DEFAULT_OFF_REASONS = {
     "test-quality.test-function-too-long": (
         "Opt-in: 9 of 25 judged findings were worth acting on, below the 0.70 test-quality precision floor. "
@@ -83,8 +92,11 @@ _DEFAULT_OFF_REASONS = {
         "below the sample minimum needed to assess the 0.80 sensitive-data precision floor. Explicit enablement keeps the detector active."
     ),
     "security.weak-crypto": (
-        "Opt-in: fewer than 10 findings remained in the explicitly enabled evaluation corpus, "
-        "below the sample minimum needed to assess the 0.80 security precision floor. Explicit enablement keeps the detector active."
+        "Six of eight judged production findings were worth acting on, below the 0.80 security floor. "
+        "Two SHA-1 findings used fresh randomness to generate HTTP Digest client nonces. "
+        "MD5 and SHA-1 checks recognize passphrase arguments. A full MD5 digest can already satisfy a fixed local key length, "
+        "so the rule skips hashes inside the extension loop when its first length check is false. "
+        "The separate fast SHA-256 and SHA-512 password check looks for password-specific names."
     ),
     "security.hardcoded-framework-secret-key": (
         "Opt-in: only 1 finding remained in the evaluation corpus after the shared test-path exclusion, "
@@ -94,30 +106,24 @@ _DEFAULT_OFF_REASONS = {
         "Opt-in: no findings remained in the evaluation corpus after the shared test-path exclusion, "
         "below the sample minimum of 10 needed to assess the 0.80 security precision floor. Explicit enablement keeps the detector active."
     ),
-    "security.silent-except": (
-        "Opt-in: 21 of 29 judged findings were worth acting on, below the 0.80 security precision floor. "
-        "Default scans omit these findings until the rule is explicitly enabled."
-    ),
     "docs.missing-return-doc": (
         "Opt-in: 4 of 20 judged findings were worth acting on, below the 0.60 documentation precision floor. "
         "The rule accepts recognised result prose, while fresh blind validation is still pending."
     ),
     "complexity.cyclomatic": ("Opt-in: 26 of 50 judged upper-band findings were worth acting on, below the 0.60 complexity precision floor."),
     "security.dangerous-function-call": (
-        "Opt-in: blind provenance review left insufficient evidence for default-on status "
-        "(10 of 15 judged findings were worth acting on, with 10 unresolved)."
-    ),
-    "security.header-injection": (
-        "Opt-in: blind provenance review left insufficient evidence for default-on status "
-        "(0 of 2 judged findings were worth acting on, with 1 unresolved)."
+        "The release replay found 19 right production findings among 35 judged, with 23 unresolved. "
+        "Opting in also reports in tests, fixtures and examples, where 20 of 24 judged findings were right. "
+        "Standalone compile calls that discard their result and fixed imports from literal tuple loops stay quiet."
     ),
     "security.unsafe-yaml-load": (
-        "Opt-in: blind provenance review left insufficient evidence for default-on status "
-        "(2 of 3 judged findings were worth acting on, with 1 unresolved)."
+        "Two of three judged production findings were worth acting on, with one unresolved. "
+        "The rule accepts a fixed choice between PyYAML's SafeLoader and CSafeLoader, including a module obtained "
+        "from a local optional importer that returns PyYAML on success and raises on failure."
     ),
     "security.variable-import": (
-        "Opt-in: blind provenance review left insufficient evidence for default-on status "
-        "(3 of 11 judged findings were worth acting on, with 8 unresolved)."
+        "Opt-in: the release replay preserves four right findings in 26 judged, with 22 unresolved. "
+        "Imports from unchanged literal tuple loop values stay quiet."
     ),
     "security.xxe": (
         "Opt-in: only 3 findings appeared in evaluation (2 worth acting on and 1 unresolved), "
@@ -381,6 +387,8 @@ def _rule_detail_lines(definition: RuleDefinition) -> list[str]:
     # A rule that ships turned off says why, so a reader can decide whether to turn it on.
     if not definition.default_enabled and definition.id in _DEFAULT_OFF_REASONS:
         lines.append(f"- Default-off reason: {_DEFAULT_OFF_REASONS[definition.id]}")
+    if definition.id in _SECURITY_BEHAVIOR_NOTES:
+        lines.append(f"- Behavior: {_SECURITY_BEHAVIOR_NOTES[definition.id]}")
     # Show the threshold and severity together because users configure them as a pair.
     if _has_severity_thresholds(definition):
         lines.append(f"- Config threshold: `threshold` = `{definition.default_threshold!r}`, `severity` = `{definition.default_severity.value}`")

@@ -6,14 +6,26 @@ All notable changes to `gruff-py`. Format: [Keep a Changelog](https://keepachang
 
 ### Added
 
+- **Three new security rules, on by default** - `security.timing-safe-comparison` reports an HMAC, or a hash beside a secret-looking name such as `signature` or `password`, compared with `==` or `!=` instead of `hmac.compare_digest()`. `security.jwt-verify-bypass` reports a PyJWT or python-jose decode that lists the `none` algorithm, and one that skips signature verification when the same function verifies no token and uses the claims beyond logging. `security.plaintext-transport-literal` reports an `http://` URL naming a remote host that reaches `requests`, `httpx`, `aiohttp` or `urllib.request`. Flask, SQLAlchemy and Django report none of them. Set `rules.<id>.enabled: false` to turn one off.
 - The hook accepts staged changes, unstaged changes, and patches piped to `--diff -`. New-only gating needs a Git comparison or baseline.
 
 ### Changed
 
+- When enabled, `security.dangerous-function-call` now reports in tests, fixtures and examples. The rule is opt-in.
+- `security.shell-injection` now reports dynamic shell commands in default scans. The built-in test-path skip still applies.
+- `security.silent-except` now reports unexplained, pass-only broad exception handlers in default scans. Findings are advisory, and the built-in test-path skip still applies.
+- **`security.hardcoded-framework-secret-key`, `security.insecure-temp-file`, `security.unsafe-pickle`, `security.xxe` and `sensitive-data.private-key` are on by default** - They report without a config change, and a baseline generated while they were off does not cover their findings. On Flask, SQLAlchemy and Django they add 12 findings: `security.unsafe-pickle` reports 4 in SQLAlchemy and 7 in Django, and `security.xxe` 1 in Django. Set `rules.<id>.enabled: false` to turn one off; a `sensitive-data.private-key` finding cannot be baselined, so record a reviewed one under `sensitiveExclusions:` with a reason.
+- **13 security rules now give OWASP Top 10:2025 categories** - Rule documentation, `list-rules`, SARIF and finding metadata carry the 2025 value, such as `A05:2025-Injection` for `security.jinja2-autoescape-off`. Eight rules whose CWEs sit in more than one 2025 category, or in none, keep their 2021 value. Update any filter or dashboard keyed on the old values.
 - Constructor parameters can be documented on the class, on `__init__`, or across both. On the same 100 Flask files, `docs.missing-function-docstring` rose from 553 to 577 findings (+24). The parameter rules now read grouped NumPy names, typed Sphinx fields and escaped variadic names. Dataclass fields can use adjacent string literals, and a `functools.cached_property` summary can describe its value. These corrections left the other Flask rule counts unchanged.
 - The generated fix guidance for 77 rules now directs readers to address the finding. Rule-specific guidance is retained.
 
 - **BREAKING: unknown or retired rule IDs in `# gruff:` suppression comments now warn instead of exiting `2`** - They give a `suppression-unknown-rule` warning and the run continues, which reverses 0.6.0; a retired ID's message says to remove it from the comment. To keep blocking on them, run `hook --fail-on-diagnostics`, which exits `1` on the warning.
+
+- **BREAKING: Scans use the project root wherever you run them, so reviewed findings keep their baseline matches** - `analyse`, `report`, `summary`, `hook` and `check-ignore` read that root's config. Running `analyse sample.py` from `src` now reports `src/sample.py`. There was no deprecation window because the same file previously had a different baseline path from each launch directory.
+  - `analyse` and `report` look for `gruff-baseline.json` in that root. Pass `--baseline PATH` to apply a file in `hook`. `summary` counts findings before baseline filtering, and `check-ignore` only reads config.
+  - The root is the nearest directory at or above the scanned files, or above the directory you run in when you name none, that holds `pyproject.toml`, `.git`, `.gruff-py.yaml` or `.gruff.yaml`. A directory tree with none of these files keeps the previous root.
+  - A package with its own `pyproject.toml` is its own root, even when scanned from the repository root: there, `analyse packages/a` reports `src/sample.py` instead of `packages/a/src/sample.py`.
+  - A baseline generated with 0.6.0 from a subdirectory, or from the repository root for such a package, may contain paths that now come back as new findings. Review those findings, then run `analyse --generate-baseline` from the project root to replace the baseline. Paths given to `--config` and `--baseline` still resolve from the launch directory.
 
 - `size.function-length` counts code lines, including continuations in calls and literals. The Flask scan reported zero findings before and after at the default limit. Existing baseline entries still match their declarations. Review new findings before refreshing a baseline with `gruff-py analyse . --generate-baseline gruff-baseline.json`.
 
@@ -21,8 +33,18 @@ All notable changes to `gruff-py`. Format: [Keep a Changelog](https://keepachang
 
 - `docs.ignore-directive-reason` reports a `# ty: ignore` comment that gives no reason, whether it names one rule, several or none. The comment is reported at the end of a line of code and on a line of its own, including the form at the top of a file that covers the whole file. An ignore comment that directly follows another on the same line no longer counts as its reason, so `# type: ignore[assignment]  # ty: ignore[invalid-assignment]` is reported once until a reason is added. On FastAPI's 1,181 Python files the rule reported 296 findings, up from 230 (+66): 50 name a ty comment and 16 name the `# type: ignore` beside one. To clear a finding, add a reason on the same line after ` - `, ` -- ` or a second `#`; `rules.docs.ignore-directive-reason.enabled: false` turns the whole rule off.
 
+- **`analyse` is faster on large Python projects** - In median timings of five runs on one machine, SQLAlchemy (682 files) took 12.0 s instead of 62.0 s and Django (3,032 files) 16.1 s instead of 72.0 s, with identical findings and output.
+  - On Linux, a scan of more than one file runs the per-file rules in up to eight worker processes, never more than the available CPUs. Peak memory, counting every worker, rose to 1.9 times the previous figure on SQLAlchemy and 1.5 times on Django. macOS, Windows, one-file scans and the `dashboard` server keep a single process.
+
 ### Fixed
 
+- `security.weak-crypto` uses password-specific names for its SHA-256 and SHA-512 password-storage check.
+- `security.weak-crypto` recognizes passphrase arguments to MD5 and SHA-1, including passphrases used to derive encryption keys.
+- `security.weak-crypto` skips hashes inside a key-extension loop when the initial MD5 digest already meets its fixed local length. The initial hash and extensions for larger or variable lengths still report.
+- `security.unsafe-yaml-load` accepts an explicit fallback between PyYAML's Python and C safe loaders when the loader binding is fixed. This includes a local optional importer that returns PyYAML on success and raises on failure.
+- `security.variable-import` and `security.dangerous-function-call` accept imports that use an unchanged loop variable from a literal tuple of module names.
+- `security.dangerous-function-call` skips standalone `compile()` calls that discard their result.
+- `security.timing-safe-comparison` skips plain text fingerprints read from session state with a literal `text_hash` key when the key and compared values carry no other secret names.
 - Python source containing a NUL byte exits 2 with a `parse-error` diagnostic even when the file exceeds the structural scan budget.
 - `dead-code.unused-private-attribute` counts reads through any receiver in the same file, including reads of the previous value in augmented assignments.
 - With a baseline or Git base, `hook` no longer reports file- or project-level findings in files outside the selected changes.
@@ -35,6 +57,10 @@ All notable changes to `gruff-py`. Format: [Keep a Changelog](https://keepachang
 - **Python files that start with a byte-order mark now analyse** - Files saved with the mark, as some Windows editors do, used to fail with `invalid non-printable character U+FEFF` and exit `2`; text files also lose the mark before text checks read them.
 - **A deeply nested Python file no longer crashes the scan** - A file whose syntax tree nests more than 320 levels deep, such as a 600-term expression, now gets a `parse-error` diagnostic and keeps its text checks, so the run exits `2` with a report instead of a `RecursionError` traceback; some deeper trees that analysed before, such as a 400-term `+` chain, now get this diagnostic too.
 - **Five rules no longer crash on deeply nested expressions** - An assertion message, return annotation or class base nested about 190 brackets deep, or a comment or quoted annotation holding a long run of `-`, used to end the scan with a `RecursionError` or `MemoryError` traceback in `test-quality.static-analysis-redundant-test`, `docs.missing-return-doc`, `naming.generic-function`, `security.silent-except` or `dead-code.exported-but-unreferenced`; those rules now treat the expression as one they cannot read.
+
+### Removed
+
+- **BREAKING** Retired three opt-in rules after the precision review. Remove `security.django-raw-sql`, `security.github-actions-secrets-in-pr` and `security.header-injection` from rule settings, selections and inline suppressions.
 
 ## v0.6.0 - 2026-11-29
 

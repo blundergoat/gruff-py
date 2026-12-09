@@ -14,9 +14,11 @@ from gruffpy.finding.pillar import Pillar
 from gruffpy.finding.rule_tier import RuleTier
 from gruffpy.finding.severity import Severity
 from gruffpy.parser.analysis_unit import AnalysisUnit
+from gruffpy.parser.node_index import walk_nodes
 from gruffpy.rule.context import RuleContext
 from gruffpy.rule.definition import RuleDefinition
 from gruffpy.rule.rule import Rule
+from gruffpy.rule.security._digest_extension import skipped_digest_calls
 from gruffpy.rule.security._security_metadata import finding_security_metadata
 from gruffpy.rule.security._security_node_helper import (
     call_keyword,
@@ -27,20 +29,7 @@ from gruffpy.rule.security._security_node_helper import (
 _WEAK_ALGORITHMS: frozenset[str] = frozenset({"md5", "sha1"})
 _FAST_PASSWORD_HASH_ALGORITHMS: frozenset[str] = frozenset({"sha256", "sha512"})
 _SOURCE_NEEDLES: tuple[str, ...] = ("hashlib", "md5", "sha1", "sha256", "sha512")
-_PASSWORD_HASH_TOKENS: frozenset[str] = frozenset(
-    {
-        "password",
-        "passwd",
-        "passphrase",
-        "secret",
-        "token",
-        "credential",
-        "credentials",
-        "api_key",
-        "apikey",
-        "private_key",
-    }
-)
+_PASSWORD_HASH_TOKENS: frozenset[str] = frozenset({"password", "passwd", "passphrase"})
 
 
 class WeakCryptoRule(Rule):
@@ -86,11 +75,14 @@ class WeakCryptoRule(Rule):
             return []
         definition = self.definition()
         findings: list[Finding] = []
-        for node in ast.walk(unit.tree):
+        skipped_calls = skipped_digest_calls(unit.tree)
+        for node in walk_nodes(unit.tree):
             candidate = _weak_crypto_call(node)
             if candidate is None:
                 continue
             call, algorithm, source_label = candidate
+            if call in skipped_calls:
+                continue
             findings.append(_finding_for_call(definition, unit.file.display_path, call, algorithm, source_label))
         return findings
 
@@ -250,7 +242,7 @@ def _has_security_smelling_argument(call: ast.Call) -> bool:
     """
     for arg in call.args:
         for node in ast.walk(arg):
-            if isinstance(node, ast.Name) and has_security_smell(node.id):
+            if isinstance(node, ast.Name) and (has_security_smell(node.id) or _has_password_hashing_smell(node.id)):
                 return True
     return False
 

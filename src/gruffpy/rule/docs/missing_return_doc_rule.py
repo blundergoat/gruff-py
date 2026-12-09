@@ -14,6 +14,7 @@ from gruffpy.finding.pillar import Pillar
 from gruffpy.finding.rule_tier import RuleTier
 from gruffpy.finding.severity import Severity
 from gruffpy.parser.analysis_unit import AnalysisUnit
+from gruffpy.parser.node_index import walk_nodes
 from gruffpy.rule._python_dynamism import is_overload_stub, unambiguous_module_imports
 from gruffpy.rule.context import RuleContext
 from gruffpy.rule.definition import RuleDefinition
@@ -107,7 +108,7 @@ def _missing_return_doc_nodes(tree: ast.AST, tests: set[FunctionNode], *, every_
             properties.add(f"{local}.cached_property")
         elif imported == "functools.cached_property":
             properties.add(local)
-    for node in ast.walk(tree):
+    for node in walk_nodes(tree):
         if not isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
             continue
         style = _missing_return_doc_style(node, properties, every_callable=every_callable, is_test=node in tests)

@@ -259,3 +259,26 @@ def test_check_ignore_text_format_is_git_style_for_ignored_paths() -> None:
 
     assert result.exit_code == 0, result.output
     assert result.output == "skipme/bad.py\tconfig:skipme/**\n"
+
+
+def test_check_ignore_from_a_subdirectory_reads_the_project_config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Agree with analyse when launched from ``src``: both read the parent config, which ignores ``src/skip.py``.
+
+    Args:
+        tmp_path: Temporary project root holding the config and the ignored module.
+        monkeypatch: Used to ``chdir`` into the project's ``src`` directory.
+
+    Returns:
+        None; the assertions check that check-ignore reports the file ignored and analyse scans nothing.
+    """
+    _write(tmp_path / ".gruff-py.yaml", 'schemaVersion: gruff-py.config.v0.1\npaths:\n  ignore:\n    - "src/skip.py"\n')
+    _write(tmp_path / "src" / "skip.py", _FLAGGABLE_MODULE)
+    monkeypatch.chdir(tmp_path / "src")
+
+    verdict = CliRunner().invoke(main, ["check-ignore", "--format", "text", "skip.py"])
+    scan = CliRunner().invoke(main, ["analyse", "--format", "json", "--fail-on", "none", "--no-baseline", "skip.py"])
+
+    assert verdict.exit_code == 0, verdict.output
+    assert verdict.output == "skip.py\tconfig:src/skip.py\n"
+    assert scan.exit_code == 0, scan.output
+    assert json.loads(scan.output)["findings"] == []

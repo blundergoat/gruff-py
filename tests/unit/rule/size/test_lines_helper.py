@@ -152,3 +152,30 @@ def test_qualified_symbol_lambda_uses_line_marker():
     assert isinstance(lam, ast.Lambda)
     sym = qualified_symbol(lam, parents=[])
     assert sym.startswith("<lambda:")
+
+
+def test_docstrings_are_free_when_walk_order_differs_from_source_order():
+    """Leave every docstring line out of the code lines when a nested method's docstring precedes a later top-level one.
+
+    The walk reaches the method docstring last although it sits above the last function, so the span lookup must not depend on walk order.
+
+    Returns:
+        None. Asserts the exact code lines of a module, a class, a method with a two-line docstring and a later function.
+    """
+    src = '''"""Module docstring."""
+
+
+class Outer:
+    """Outer docstring."""
+
+    def method(self):
+        """Method docstring
+        spanning two lines."""
+        return 1
+
+
+def later():
+    """Later docstring."""
+    return 2
+'''
+    assert code_line_numbers(src, ast.parse(src)) == frozenset({4, 7, 10, 13, 15})

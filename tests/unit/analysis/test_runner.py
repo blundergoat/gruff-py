@@ -1,16 +1,22 @@
-"""Protect two private runner steps: the scan-scope label and the changed regions read from stdin.
+"""Protect three runner steps: the scan-scope label, the changed regions read from stdin and the declarations collected per file.
 
 _scan_scope labels a run full-project or partial-scope from the paths the user passes; "." and the project root count as full-project.
 _resolve_changed_regions reads ``--diff -`` stdin: text with no patch gets a changed-region diagnostic; an empty or rename-only patch is accepted.
+run_analysis collects each parsed file's declaration spans once, for both baseline identities and baseline matching.
 """
 
+import ast
 from pathlib import Path
 
 import pytest
+from click.testing import CliRunner
 
+from gruffpy.analysis import runner
 from gruffpy.analysis.changed_region import CHANGED_REGION_DIAGNOSTIC_TYPE, ChangedRegionSet
 from gruffpy.analysis.run_diagnostic import RunDiagnostic
 from gruffpy.analysis.runner import _resolve_changed_regions, _scan_scope
+from gruffpy.cli import main
+from gruffpy.finding.baseline_identity import DeclarationSpan
 
 
 @pytest.mark.parametrize(
@@ -119,3 +125,40 @@ def test_empty_and_rename_only_stdin_patches_stay_valid(tmp_path: Path, patch: s
     changed = _resolve_stdin_patch(tmp_path, patch, diagnostics)
     assert diagnostics == []
     assert changed.source == "stdin"
+
+
+def test_each_parsed_file_has_its_declarations_collected_once_per_scan(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Collect each file's declaration spans once in a scan, although baseline identities and baseline matching both rank findings by them.
+
+    Args:
+        tmp_path: Project root holding two small modules.
+        monkeypatch: Counts the runner's declaration-span calls and runs the scan from the project root.
+
+    Returns:
+        None after the assertions pass.
+    """
+    (tmp_path / "first.py").write_text("def first():\n    return 1\n", encoding="utf-8")
+    (tmp_path / "second.py").write_text("class Second:\n    def method(self):\n        return 2\n", encoding="utf-8")
+    collected: list[ast.AST | None] = []
+    original = runner.declaration_spans
+
+    def counting_spans(tree: ast.AST | None) -> tuple[DeclarationSpan, ...]:
+        """Record the tree, then collect its spans as the runner would.
+
+        Args:
+            tree: Parsed module, or None for a file without one.
+
+        Returns:
+            The spans the real function collects.
+        """
+        collected.append(tree)
+        return original(tree)
+
+    monkeypatch.setattr(runner, "declaration_spans", counting_spans)
+    monkeypatch.chdir(tmp_path)
+
+    result = CliRunner().invoke(main, ["analyse", ".", "--format", "json", "--fail-on", "none", "--no-config", "--no-baseline"])
+
+    assert result.exit_code == 0, result.output
+    assert len(collected) == 2
+    assert len({id(tree) for tree in collected}) == 2

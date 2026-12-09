@@ -23,7 +23,7 @@ To get oriented quickly, read these four files in order - they cover the orchest
 - `src/gruffpy/command/` = focused command helpers for init/migration, generated rule docs, ignore verdicts, calibration, and the local dashboard server/page.
 - `src/gruffpy/config/` = project config loading in this order: explicit `--config`, modern `.gruff-py.yaml`, legacy `.gruff.yaml`, modern `[tool.gruff-py]`, legacy `[tool.gruff]`, then defaults; rule selection and immutable-style config update helpers live here too.
 - `src/gruffpy/source/` = source file discovery, default ignored directories, lockfile filename filter, configured ignore matching, and `SourceFile` records.
-- `src/gruffpy/parser/` = source parsing into `AnalysisUnit`; Python files receive ASTs and parent links.
+- `src/gruffpy/parser/` = source parsing into `AnalysisUnit`; Python files receive ASTs, parent links and a cached node index (`node_index.walk_nodes`) that rules read instead of walking the module again.
 - `src/gruffpy/rule/` = `Rule` ABC, `ProjectRuleProtocol`, definitions, context, registry, enabled-rule execution, deduplication, and stable ordering.
 - `src/gruffpy/rule/size/` = file/class/function length and parameter/attribute count rules.
 - `src/gruffpy/rule/complexity/` = cyclomatic, cognitive, and nesting-depth rules plus the shared `_walks.py` traversal helpers; `_halstead.py` now serves only `src/gruffpy/command/metric_calibration.py`. NPATH is retired, and ADR-029 retired Halstead volume and maintainability index in 0.6.0.

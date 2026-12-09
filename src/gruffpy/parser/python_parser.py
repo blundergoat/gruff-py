@@ -8,6 +8,7 @@ import ast
 
 from gruffpy.config.analysis_config import DeepScanBudget
 from gruffpy.parser.analysis_unit import AnalysisUnit, ParseDiagnostic
+from gruffpy.parser.node_index import walk_nodes
 from gruffpy.source.source_file import SourceFile
 
 # Deepest syntax tree handed to the rules.
@@ -163,12 +164,14 @@ def _nests_deeper_than(tree: ast.AST, limit: int) -> bool:
 def _attach_parents(tree: ast.AST) -> None:
     """Attach parent links so AST checks can walk from a child to its enclosing node.
 
+    A module's walk becomes its node index, so the rules read that list instead of walking the module again.
+
     Args:
         tree: Parsed tree or subtree whose descendants receive parent references; this pass does not assign the root a parent.
 
     Returns:
         None; descendants of tree receive parent attributes in place.
     """
-    for node in ast.walk(tree):
+    for node in walk_nodes(tree):
         for child in ast.iter_child_nodes(node):
             child.parent = node  # type: ignore[attr-defined]  # ast.AST has no declared parent attribute; checks use these links.
