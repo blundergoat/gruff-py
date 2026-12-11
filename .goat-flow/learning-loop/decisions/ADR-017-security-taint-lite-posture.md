@@ -6,6 +6,19 @@
 sanitizer posture with bounded same-unit import binding recognition.
 **Clarified:** 2026-07-12 — bounded request accessor calls preserve the finite
 source vocabulary without changing the conservative unknown-call default.
+**Updated:** 2026-12-10 — request cookies, uploaded files and the raw request body
+became sources, `await` keeps its operand's taint, the standard base64 decoders
+preserve a tainted first argument under any name a same-file `base64` import
+gives them, and
+`security.unsafe-pickle` and the explicit-loader check in
+`security.unsafe-yaml-load` became consumers. The operator approved this change after the 0.7.0 precision
+review found that request data in the same function was the only signal that
+separated the rule's two right findings from fifteen cache, file and library loads.
+The same review found that an uploaded file was the only request data among the
+YAML rule's explicit unsafe loads, and its two wrong or unresolved loads read
+repository config files. The review of that change added the raw body,
+`request.get_data()`, an awaited `request.body()` and renamed decoders, because
+the two rules otherwise missed the most direct unsafe loads of request data.
 **Ticket/Context:** M35 ships `security.ssrf` and `security.path-traversal`,
 the first gruff-py rules that require source-to-sink reasoning rather than
 single-AST-node pattern matching. Without an explicit posture the helper
@@ -23,10 +36,10 @@ analysis lives in a single module - `src/gruffpy/rule/security/_security_taint_h
    Module-scope code is analysed as if it were a single anonymous
    function.
 2. **Sources are an explicit, finite set.** Today this is
-   `request.json/form/args/GET/POST/data/query_params/values`, direct
+   `request.json/form/args/GET/POST/COOKIES/cookies/FILES/files/body/data/query_params/values`, direct
    `request.get_json()` (reused from `security.extract-compact-user-input`),
-   plus FastAPI parameter annotations (`Query`, `Body`, `Path`, `Form`,
-   `Header`, `Cookie`). New sources require an explicit code change, not
+   `request.get_data()` and `request.body()`, plus FastAPI parameter
+   annotations (`Query`, `Body`, `Path`, `Form`, `Header`, `Cookie`, `File`). New sources require an explicit code change, not
    configuration.
 3. **Sanitisers are an explicit allowlist per rule.** Today:
    `urllib.parse.urlparse(...).netloc` chains and `validators.url(...)` for
@@ -35,16 +48,21 @@ analysis lives in a single module - `src/gruffpy/rule/security/_security_taint_h
    conservative posture - see the trade-off table below).
 4. **Taint propagates through:** `Name` references, `Subscript`,
    `Attribute`, `BinOp(Add | Mod)`, `JoinedStr` (f-string),
-   `<tainted>.format(...)`, and `get`/`getlist` only when their receiver is
-   already tainted. Generic mappings, caches, unrelated `.data` attributes,
-   and other methods such as `pop` remain untainted.
+   `<tainted>.format(...)`, `get`/`getlist` only when their receiver is
+   already tainted, `await` of a tainted value, and `base64.b64decode`,
+   `base64.standard_b64decode` and `base64.urlsafe_b64decode` only when their
+   first argument is tainted. A decoder counts under any name a same-file
+   `import base64 as ...` or `from base64 import ...` gives it. Decoding
+   changes the encoding, not who chose the bytes. Generic mappings,
+   caches, unrelated `.data` attributes, and other methods such as `pop`
+   remain untainted.
 5. **Reassignment kills taint.** `x = request.json; x = "literal"`
    leaves `x` untainted at the sink.
 6. **Branch joins are conservative.** If `x` is tainted in one branch and
    untainted in another, the join is **untainted** - favouring low
    false-positive rate over completeness.
 7. **No interprocedural analysis, no import-graph resolution, no symbolic
-   execution.** Apart from the finite direct/request-accessor seam above, a
+   execution.** Apart from the finite request-accessor and base64-decoder seams above, a
    call result is untainted; an attribute read on a non-tainted name is
    untainted; a comprehension is treated as a single expression.
 8. **No fingerprint or schema change.** Optional `metadata.source` and
@@ -102,7 +120,9 @@ posture to identifier provenance, not just literal-false provenance.
 | Reuse the conservative unknown-call posture for Markdown link slots | `str(raw)` and `identity(raw)` silence the one rule whose purpose is to prove delimiter removal. | Rejected for this sink only. The Markdown rule is advisory, has explicit configurable sanitizer targets, and keeps its proof separate from the shared helper. |
 | Match Markdown sanitizers by pure lexical spelling only | The dominant `from urllib.parse import quote; quote(url)` spelling produces a false positive unless every project repeats a bare-name override. | Rejected. Same-unit import bindings are finite syntax and rebinding-safe; they do not require import-graph resolution. |
 | Resolve Markdown sanitizer bindings across modules | Trust can depend on runtime exports, monkeypatching, and import order that the local AST cannot prove. | Rejected - outside the intra-procedural budget and a direct route to false negatives. |
-| Add taint to every existing rule that "might benefit" | The visitor protocol expands beyond what we can document; per-rule cost grows. | Rejected - taint stays restricted to rules where it is essential. SSRF and path-traversal are the two today. |
+| Add taint to every existing rule that "might benefit" | The visitor protocol expands beyond what we can document; per-rule cost grows. | Rejected - taint stays restricted to rules where it is essential. SSRF, path traversal, unsafe pickle and the explicit loaders in unsafe YAML load are the four today. |
+| Keep unsafe pickle on every non-literal load | Cache, file, database and library loads outnumbered the right findings, which all read request data. Precision stayed below the security floor. | Rejected for unsafe pickle. It reports only request data, and loads whose writer the function cannot see stay quiet. |
+| Keep every explicit unsafe YAML loader reporting | A docs script's unsafe loads of its own config files could not be told apart from an uploaded file's unsafe load in one function. | Rejected for explicit loaders. They report only request data; `yaml.load` without a loader still always reports. |
 | Skip taint entirely; only ship single-node sinks | Cannot detect `requests.get(user_url)` or `open(user_path)` shapes - the most common SSRF / path-traversal patterns. | Rejected - leaves two of the highest-value Python security gaps uncovered. |
 
 ## Reversibility

@@ -102,18 +102,20 @@ def test_hook_changed_ranges_omit_file_scope_and_keep_line_scope(
     Without changed ranges, the same module reports file length with file scope.
 
     Args:
-        tmp_path: Project root holding a config that enables dangerous-call findings and a 1,011-line module with an ``eval`` call on line 500.
+        tmp_path: Project root holding a rule config and a 1,011-line module with an unverified request on line 500.
         monkeypatch: Changes into the project so the relative module and config paths resolve.
 
     Returns:
         None. Compares scoped and full hook findings and checks the suppression count for both changed ranges.
     """
     monkeypatch.chdir(tmp_path)
-    (tmp_path / ".gruff-py.yaml").write_text("schemaVersion: gruff-py.config.v0.1\nrules:\n  security.dangerous-function-call:\n    enabled: true\n")
+    (tmp_path / ".gruff-py.yaml").write_text(
+        "schemaVersion: gruff-py.config.v0.1\nrules:\n  security.disabled-ssl-verification:\n    enabled: true\n"
+    )
     src = tmp_path / "src"
     src.mkdir()
     sample = src / "sample.py"
-    _write_long_file_with_eval(sample, eval_line=500, total_lines=1010)
+    _write_long_file_with_unverified_request(sample, request_line=500, total_lines=1010)
 
     scoped = _hook("--config", ".gruff-py.yaml", "--changed-ranges", "500-500", "src/sample.py")
     anchor = _hook("--config", ".gruff-py.yaml", "--changed-ranges", "1-1", "src/sample.py")
@@ -127,7 +129,7 @@ def test_hook_changed_ranges_omit_file_scope_and_keep_line_scope(
     assert "size.file-length" not in anchor_rules
     assert scoped["suppressed"]["count"] >= 1
     assert anchor["suppressed"]["count"] >= 1
-    assert scoped_rules["security.dangerous-function-call"]["scope"] == "line"
+    assert scoped_rules["security.disabled-ssl-verification"]["scope"] == "line"
     assert full_rules["size.file-length"]["scope"] == "file"
     assert "suppressed" in full
 
@@ -139,7 +141,7 @@ def test_hook_findings_have_contract_fields_and_threshold_metadata(
     """Give every hook finding a remediation, a known severity and scope, a stable identity, metadata and complete threshold fields where present.
 
     Args:
-        tmp_path: Project root holding a 1,011-line module with an ``eval`` call on line 10.
+        tmp_path: Project root holding a 1,011-line module with an unverified request on line 10.
         monkeypatch: Changes into the project so the relative module path resolves.
 
     Returns:
@@ -148,7 +150,7 @@ def test_hook_findings_have_contract_fields_and_threshold_metadata(
     monkeypatch.chdir(tmp_path)
     src = tmp_path / "src"
     src.mkdir()
-    _write_long_file_with_eval(src / "sample.py", eval_line=10, total_lines=1010)
+    _write_long_file_with_unverified_request(src / "sample.py", request_line=10, total_lines=1010)
 
     payload = _hook("--no-config", "src/sample.py")
 
@@ -174,23 +176,24 @@ def test_hook_stable_identity_survives_line_shift_and_measured_value_change(
     """Keep a finding's stable identity while its fingerprint changes, both when an inserted line moves it and when its measured length grows.
 
     Args:
-        tmp_path: Project root holding a config that enables dangerous-call findings, a one-line ``eval`` module and a long module rewritten ten lines
-            longer.
+        tmp_path: Project root holding a rule config, a one-line unverified request module and a long module rewritten ten lines longer.
         monkeypatch: Changes into the project so the relative module and config paths resolve.
 
     Returns:
         None. Checks identities and fingerprints before and after a line shift and a file-length increase.
     """
     monkeypatch.chdir(tmp_path)
-    (tmp_path / ".gruff-py.yaml").write_text("schemaVersion: gruff-py.config.v0.1\nrules:\n  security.dangerous-function-call:\n    enabled: true\n")
+    (tmp_path / ".gruff-py.yaml").write_text(
+        "schemaVersion: gruff-py.config.v0.1\nrules:\n  security.disabled-ssl-verification:\n    enabled: true\n"
+    )
     src = tmp_path / "src"
     src.mkdir()
 
     line_file = src / "line.py"
-    line_file.write_text('value = eval("1")\n')
-    before_shift = _finding_by_rule(_hook("--config", ".gruff-py.yaml", "src/line.py"), "security.dangerous-function-call")
+    line_file.write_text('value = requests.get("https://example.com", verify=False)\n')
+    before_shift = _finding_by_rule(_hook("--config", ".gruff-py.yaml", "src/line.py"), "security.disabled-ssl-verification")
     line_file.write_text("# inserted\n" + line_file.read_text())
-    after_shift = _finding_by_rule(_hook("--config", ".gruff-py.yaml", "src/line.py"), "security.dangerous-function-call")
+    after_shift = _finding_by_rule(_hook("--config", ".gruff-py.yaml", "src/line.py"), "security.disabled-ssl-verification")
 
     assert before_shift["stableIdentity"] == after_shift["stableIdentity"]
     assert before_shift["fingerprint"] != after_shift["fingerprint"]
@@ -262,20 +265,22 @@ def test_hook_baseline_with_no_findings_is_accepted(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Accept a valid v3 baseline with no occurrences, exit 0 and report the module's dangerous call as new.
+    """Accept a valid v3 baseline with no occurrences, exit 0 and report the module's unverified request as new.
 
     Args:
-        tmp_path: Project root holding a config that enables dangerous-call findings, a one-line ``eval`` module and an empty v3 baseline.
+        tmp_path: Project root holding a rule config, a one-line unverified request module and an empty v3 baseline.
         monkeypatch: Changes into the project so the relative module and config paths resolve.
 
     Returns:
         None. Checks the hook's exit status and findings when the baseline contains no occurrences.
     """
     monkeypatch.chdir(tmp_path)
-    (tmp_path / ".gruff-py.yaml").write_text("schemaVersion: gruff-py.config.v0.1\nrules:\n  security.dangerous-function-call:\n    enabled: true\n")
+    (tmp_path / ".gruff-py.yaml").write_text(
+        "schemaVersion: gruff-py.config.v0.1\nrules:\n  security.disabled-ssl-verification:\n    enabled: true\n"
+    )
     src = tmp_path / "src"
     src.mkdir()
-    (src / "sample.py").write_text('value = eval("1")\n')
+    (src / "sample.py").write_text('value = requests.get("https://example.com", verify=False)\n')
     clean_baseline = tmp_path / "clean-baseline.json"
     clean_baseline.write_text(
         json.dumps(
@@ -295,7 +300,7 @@ def test_hook_baseline_with_no_findings_is_accepted(
     payload = json.loads(result.output)
     assert payload["run"]["baseline"] == {"applied": True, "schemaVersion": "gruff.baseline.v3", "path": "clean-baseline.json"}
     # Nothing existed in the clean base, so a newly added finding is surfaced.
-    assert "security.dangerous-function-call" in _rule_ids(payload)
+    assert "security.disabled-ssl-verification" in _rule_ids(payload)
 
 
 def test_hook_baseline_refuses_a_document_that_is_not_a_v3_baseline(
@@ -520,29 +525,31 @@ def test_hook_exclude_rule_removes_finding_from_payload(
     """Remove an excluded rule's finding from a hook payload that reports it without the flag.
 
     Args:
-        tmp_path: Project root holding a config that enables dangerous-call findings and a one-line ``eval`` module.
+        tmp_path: Project root holding a config that enables TLS-verification findings and a one-line module that disables TLS verification.
         monkeypatch: Changes into the project so the relative module and config paths resolve.
 
     Returns:
-        None. Checks whether the dangerous-call rule appears in the hook reports with and without the exclusion flag.
+        None. Checks whether the TLS-verification rule appears in the hook reports with and without the exclusion flag.
     """
     monkeypatch.chdir(tmp_path)
-    (tmp_path / ".gruff-py.yaml").write_text("schemaVersion: gruff-py.config.v0.1\nrules:\n  security.dangerous-function-call:\n    enabled: true\n")
+    (tmp_path / ".gruff-py.yaml").write_text(
+        "schemaVersion: gruff-py.config.v0.1\nrules:\n  security.disabled-ssl-verification:\n    enabled: true\n"
+    )
     src = tmp_path / "src"
     src.mkdir()
-    (src / "sample.py").write_text('value = eval("1")\n')
+    (src / "sample.py").write_text('value = requests.get("https://example.com", verify=False)\n')
 
     full = _hook("--config", ".gruff-py.yaml", "src/sample.py")
     excluded = _hook(
         "--config",
         ".gruff-py.yaml",
         "--exclude-rule",
-        "security.dangerous-function-call",
+        "security.disabled-ssl-verification",
         "src/sample.py",
     )
 
-    assert "security.dangerous-function-call" in _rule_ids(full)
-    assert "security.dangerous-function-call" not in _rule_ids(excluded)
+    assert "security.disabled-ssl-verification" in _rule_ids(full)
+    assert "security.disabled-ssl-verification" not in _rule_ids(excluded)
 
 
 def test_hook_exclude_rule_accepts_repeated_and_csv_values(
@@ -552,7 +559,7 @@ def test_hook_exclude_rule_accepts_repeated_and_csv_values(
     """Report none of the three rules named through repeated and comma-separated ``--exclude-rule`` values.
 
     Args:
-        tmp_path: Project root holding a one-line module that calls ``eval``.
+        tmp_path: Project root holding a one-line module that disables TLS verification.
         monkeypatch: Changes into the project so the relative module path resolves.
 
     Returns:
@@ -561,12 +568,12 @@ def test_hook_exclude_rule_accepts_repeated_and_csv_values(
     monkeypatch.chdir(tmp_path)
     src = tmp_path / "src"
     src.mkdir()
-    (src / "sample.py").write_text('value = eval("1")\n')
+    (src / "sample.py").write_text('value = requests.get("https://example.com", verify=False)\n')
 
     payload = _hook(
         "--no-config",
         "--exclude-rule",
-        "security.dangerous-function-call,docs.missing-module-docstring",
+        "security.disabled-ssl-verification,docs.missing-module-docstring",
         "--exclude-rule",
         "docs.missing-readme",
         "src/sample.py",
@@ -574,7 +581,7 @@ def test_hook_exclude_rule_accepts_repeated_and_csv_values(
 
     assert _rule_ids(payload).isdisjoint(
         {
-            "security.dangerous-function-call",
+            "security.disabled-ssl-verification",
             "docs.missing-module-docstring",
             "docs.missing-readme",
         }
@@ -587,10 +594,10 @@ def test_hook_publishes_nonfatal_bounded_deep_scan_diagnostic(
 ) -> None:
     """Check that the CLI-budget payload reports a non-fatal bounded-deep-scan diagnostic and the AWS key rule, with the synthetic key absent.
 
-    The payload has no dangerous-call finding for the module's ``eval`` call.
+    The payload has no TLS-verification finding for the module's unverified request.
 
     Args:
-        tmp_path: Project root holding ``large.py``, which assigns a synthetic AWS key and calls ``eval``.
+        tmp_path: Project root holding ``large.py``, which assigns a synthetic AWS key and sends a request without TLS verification.
         monkeypatch: Changes into the project so the relative module path resolves.
 
     Returns:
@@ -598,7 +605,7 @@ def test_hook_publishes_nonfatal_bounded_deep_scan_diagnostic(
     """
     monkeypatch.chdir(tmp_path)
     aws_key = "AKIA" + "1234567890ABCDEF"
-    (tmp_path / "large.py").write_text(f"AWS_KEY = {aws_key!r}\nresult = eval('payload')\n")
+    (tmp_path / "large.py").write_text(f"AWS_KEY = {aws_key!r}\nresult = requests.get('https://example.com', verify=False)\n")
 
     payload = _hook(
         "--no-config",
@@ -611,7 +618,7 @@ def test_hook_publishes_nonfatal_bounded_deep_scan_diagnostic(
     assert payload["diagnostics"][0]["invalidatesRun"] is False
     assert "override=cli" in payload["diagnostics"][0]["message"]
     assert "sensitive-data.aws-access-key" in _rule_ids(payload)
-    assert "security.dangerous-function-call" not in _rule_ids(payload)
+    assert "security.disabled-ssl-verification" not in _rule_ids(payload)
     assert aws_key not in json.dumps(payload)
 
 
@@ -991,7 +998,7 @@ def test_long_file_helpers_honor_substantive_line_contract(tmp_path: Path) -> No
     eval_file = tmp_path / "eval.py"
 
     _write_long_file(plain_file, total_lines=3)
-    _write_long_file_with_eval(eval_file, eval_line=3, total_lines=3)
+    _write_long_file_with_unverified_request(eval_file, request_line=3, total_lines=3)
 
     plain_tree = ast.parse(plain_file.read_text())
     eval_tree = ast.parse(eval_file.read_text())
@@ -1016,12 +1023,12 @@ def _write_long_file(path: Path, *, total_lines: int) -> None:
     path.write_text("".join(lines))
 
 
-def _write_long_file_with_eval(path: Path, *, eval_line: int, total_lines: int) -> None:
-    """Write a module of substantive assignments for the hook tests, with an optional eval assignment.
+def _write_long_file_with_unverified_request(path: Path, *, request_line: int, total_lines: int) -> None:
+    """Write a module of substantive assignments for the hook tests, with an optional request that disables TLS verification.
 
     Args:
         path: Module to create or overwrite.
-        eval_line: Physical line for the eval call, counting the docstring as line 1. A line outside the assignments produces no eval call.
+        request_line: Physical line for the request, counting the docstring as line 1. A line outside the assignments produces no request.
         total_lines: Number of assignment lines after the docstring line. A nonpositive count leaves only the docstring.
 
     Returns:
@@ -1029,8 +1036,8 @@ def _write_long_file_with_eval(path: Path, *, eval_line: int, total_lines: int) 
     """
     lines = ['"""Utilities for hook contract conformance."""\n']
     for line in range(2, total_lines + 2):
-        if line == eval_line:
-            lines.append('value = eval("1")\n')
+        if line == request_line:
+            lines.append('value = requests.get("https://example.com", verify=False)\n')
         else:
             lines.append(f"value_{line} = {line}\n")
     path.write_text("".join(lines))

@@ -295,3 +295,71 @@ def test_empty_hash_constructor_size_query_vs_incremental(source: str, expected_
     findings = WeakCryptoRule().analyse(make_unit(source), default_ctx())
 
     assert len(findings) == expected_finding_count
+
+
+_CLIENT_NONCE_SHAPES = (
+    "import hashlib, os, time\n"
+    "def build(count, nonce_bytes):\n"
+    "    cnonce = hashlib.sha1(\n"
+    '        b"".join([str(count).encode(), nonce_bytes, time.ctime().encode(), os.urandom(8)])\n'
+    "    ).hexdigest()[:16]\n"
+    "    return cnonce\n",
+    "import hashlib, os, time\n"
+    "def _get_client_nonce(nonce_count, nonce):\n"
+    "    s = str(nonce_count).encode()\n"
+    "    s += nonce\n"
+    "    s += time.ctime().encode()\n"
+    "    s += os.urandom(8)\n"
+    "    return hashlib.sha1(s).hexdigest()[:16].encode()\n",
+)
+
+_RANDOM_INPUT_CONTROLS = (
+    "import hashlib, os\ndef store(password):\n    salt = os.urandom(16)\n    password_hash = hashlib.md5(salt + password.encode())\n",
+    "import hashlib, os\ndef sign_nonce(password):\n    s = os.urandom(8)\n    s += password.encode()\n    return hashlib.sha1(s).hexdigest()\n",
+    "import hashlib, os\ndef sign_nonce(user_id):\n    s = os.urandom(8)\n    s = user_id.encode()\n    return hashlib.sha1(s).hexdigest()\n",
+    "import hashlib, os\ndef sign_nonce(user_id):\n    def later():\n        s = os.urandom(8)\n"
+    "    s = user_id.encode()\n    return hashlib.sha1(s).hexdigest()\n",
+    "import hashlib, os\ndef sign_nonce(password, use_password):\n"
+    "    if use_password:\n        material = password.encode()\n"
+    "    else:\n        material = os.urandom(8)\n"
+    "    return hashlib.sha1(material).hexdigest()\n",
+    "import hashlib, os\ndef sign_nonce(password):\n    material = os.urandom(8)\n"
+    "    material: bytes = password.encode()\n    return hashlib.sha1(material).hexdigest()\n",
+)
+
+
+@pytest.mark.parametrize("source", _CLIENT_NONCE_SHAPES, ids=("inline-random-bytes", "accumulated-random-bytes"))
+def test_weak_hash_of_fresh_random_bytes_stays_quiet(source: str) -> None:
+    """Keep HTTP Digest client nonces quiet when fresh random bytes supply their unpredictability.
+
+    Args:
+        source: Client-nonce construction recorded at a judged production site.
+
+    Returns:
+        None. Checks that the rule emits no finding for the supplied function.
+    """
+    assert WeakCryptoRule().analyse(make_unit(source), default_ctx()) == []
+
+
+@pytest.mark.parametrize(
+    "source",
+    _RANDOM_INPUT_CONTROLS,
+    ids=(
+        "salted-password",
+        "password-added-to-random",
+        "random-value-replaced",
+        "nested-function-binding",
+        "alternate-password-assignment",
+        "annotated-password-overwrite",
+    ),
+)
+def test_random_input_keeps_password_and_replaced_value_warnings(source: str) -> None:
+    """Report a weak hash when password material joins the random bytes or the random value is gone.
+
+    Args:
+        source: Weak hash whose input mixes in a password, or whose random binding was replaced or never reached it.
+
+    Returns:
+        None. Checks that the rule emits exactly one finding.
+    """
+    assert len(WeakCryptoRule().analyse(make_unit(source), default_ctx())) == 1

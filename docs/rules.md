@@ -1,6 +1,6 @@
 # Rules
 
-gruff-py `0.6.0` registers 94 rules across 10 pillars in `RuleRegistry.defaults()`.
+gruff-py `0.6.0` registers 92 rules across 10 pillars in `RuleRegistry.defaults()`.
 
 This file is generated from the first-party built-in rule catalog.
 Run `uv run python -m gruffpy.command.rule_docs --check docs/rules.md` to verify it.
@@ -15,7 +15,7 @@ Run `uv run python -m gruffpy.command.rule_docs --check docs/rules.md` to verify
 | `dead-code` | 4 | Unused and waste-oriented rules |
 | `naming` | 5 | Intent-layer names; PEP 8 case style stays with ruff |
 | `documentation` | 11 | Docstring presence and quality, stale docs, TODO density, README presence |
-| `security` | 32 | Heuristic AST-level dangerous patterns |
+| `security` | 30 | Heuristic AST-level dangerous patterns |
 | `sensitive-data` | 9 | Secret, key, PII, and PHI patterns |
 | `test-quality` | 19 | Pytest-aware test smells and project config checks |
 | `design` | 2 | Project-level abstraction and runtime import-path checks |
@@ -75,7 +75,6 @@ Run `uv run python -m gruffpy.command.rule_docs --check docs/rules.md` to verify
 ### Security
 
 - `security.cors-wildcard-with-credentials`
-- `security.dangerous-function-call` (default off)
 - `security.dependency-git-reference`
 - `security.dependency-local-path`
 - `security.dependency-url-reference`
@@ -102,9 +101,8 @@ Run `uv run python -m gruffpy.command.rule_docs --check docs/rules.md` to verify
 - `security.ssrf`
 - `security.timing-safe-comparison`
 - `security.unsafe-pickle`
-- `security.unsafe-yaml-load` (default off)
-- `security.variable-import` (default off)
-- `security.weak-crypto` (default off)
+- `security.unsafe-yaml-load`
+- `security.weak-crypto`
 - `security.xxe`
 
 ### Sensitive Data
@@ -608,21 +606,6 @@ except ValueError:
 - Bad example: Code that triggers `security.cors-wildcard-with-credentials` leaves cors wildcard origin with credentials unaddressed.
 - Good example: Code that satisfies `security.cors-wildcard-with-credentials` makes cors wildcard origin with credentials explicit or simpler.
 
-### `security.dangerous-function-call`
-
-- Name: Dangerous function call
-- Pillar: `security`
-- Tier: `v0.1`
-- Default severity: `error`
-- Confidence: `high`
-- Default enabled: no
-- Rationale: `security.dangerous-function-call` protects the security pillar by flagging dangerous function call before it becomes costly to review, maintain, or trust.
-- Fix guidance: Address the reported dangerous function call directly.
-- Confidence rationale: High confidence: the rule matches precise AST or source patterns.
-- Default-off reason: The release replay found 19 right production findings among 35 judged, with 23 unresolved. Opting in also reports in tests, fixtures and examples, where 20 of 24 judged findings were right. Standalone compile calls that discard their result and fixed imports from literal tuple loops stay quiet.
-- Bad example: Code that triggers `security.dangerous-function-call` leaves dangerous function call unaddressed.
-- Good example: Code that satisfies `security.dangerous-function-call` makes dangerous function call explicit or simpler.
-
 ### `security.dependency-git-reference`
 
 - Name: Dependency installed from Git reference
@@ -1028,6 +1011,7 @@ except ValueError:
 - Rationale: `security.unsafe-pickle` protects the security pillar by flagging unsafe pickle deserialisation before it becomes costly to review, maintain, or trust.
 - Fix guidance: Address the reported unsafe pickle deserialisation directly.
 - Confidence rationale: High confidence: the rule matches precise AST or source patterns.
+- Behavior: Reports only when web request data reaches the loader in the same function, including the raw request body, cookies, uploaded files and base64 decoding of request text. Loads of caches, files on disk, sockets and library arguments stay quiet.
 - Bad example: Code that triggers `security.unsafe-pickle` leaves unsafe pickle deserialisation unaddressed.
 - Good example: Code that satisfies `security.unsafe-pickle` makes unsafe pickle deserialisation explicit or simpler.
 
@@ -1038,32 +1022,14 @@ except ValueError:
 - Tier: `v0.1`
 - Default severity: `error`
 - Confidence: `high`
-- Default enabled: no
+- Default enabled: yes
 - Rationale: `security.unsafe-yaml-load` protects the security pillar by flagging unsafe yaml load before it becomes costly to review, maintain, or trust.
 - Fix guidance: Address the reported unsafe yaml load directly.
 - Confidence rationale: High confidence: the rule matches precise AST or source patterns.
-- Default-off reason: Two of three judged production findings were worth acting on, with one unresolved. The rule accepts a fixed choice between PyYAML's SafeLoader and CSafeLoader, including a module obtained from a local optional importer that returns PyYAML on success and raises on failure.
+- Behavior: A `yaml.load` call with no Loader always reports. `yaml.unsafe_load` and any other loader not proven safe report only when web request data, including the raw body or an uploaded file, reaches the stream in the same function. Explicit unsafe loads of repository files, caches and function arguments stay quiet. A fixed choice between SafeLoader and CSafeLoader stays quiet, including through a local optional importer that returns PyYAML on success and raises on failure.
 - Security metadata: `cwe` = `['CWE-502']`, `owasp` = `['A08:2025-Software or Data Integrity Failures']`, `securitySeverity` = `'high'`
 - Bad example: Code that triggers `security.unsafe-yaml-load` leaves unsafe yaml load unaddressed.
 - Good example: Code that satisfies `security.unsafe-yaml-load` makes unsafe yaml load explicit or simpler.
-
-### `security.variable-import`
-
-- Name: Variable import
-- Pillar: `security`
-- Tier: `v0.1`
-- Default severity: `warning`
-- Confidence: `medium`
-- Default enabled: no
-- Rationale: `security.variable-import` protects the security pillar by flagging variable import before it becomes costly to review, maintain, or trust.
-- Fix guidance: Address the reported variable import directly.
-- Confidence rationale: Medium confidence: the rule uses bounded heuristics with known safe escapes.
-- Default-off reason: Opt-in: the release replay preserves four right findings in 26 judged, with 22 unresolved. Imports from unchanged literal tuple loop values stay quiet.
-- Common false-positive shapes:
-  - A dynamic module name can come from a closed plugin registry or internal allowlist that the import expression does not expose.
-    Mitigation: Map allowed names to explicit imports, or suppress the reviewed import with the registry boundary that prevents user control.
-- Bad example: Code that triggers `security.variable-import` leaves variable import unaddressed.
-- Good example: Code that satisfies `security.variable-import` makes variable import explicit or simpler.
 
 ### `security.weak-crypto`
 
@@ -1072,11 +1038,11 @@ except ValueError:
 - Tier: `v0.1`
 - Default severity: `warning`
 - Confidence: `high`
-- Default enabled: no
+- Default enabled: yes
 - Rationale: MD5 and SHA1 are broken for signatures, tokens, and password material, but they remain valid for cache keys and content digests. The rule reports them only where surrounding names or arguments imply security-sensitive material, so non-security digests stay quiet without configuration.
 - Fix guidance: Use a KDF (argon2, bcrypt, scrypt, pbkdf2) for passwords and SHA-256 or better for signatures and tokens. When the digest is genuinely non-security, pass the standard-library keyword `usedforsecurity=False` rather than suppressing the rule.
 - Confidence rationale: High confidence: the call target must resolve to a literal weak algorithm, and a security-context smell in the surrounding names or arguments is required before reporting.
-- Default-off reason: Six of eight judged production findings were worth acting on, below the 0.80 security floor. Two SHA-1 findings used fresh randomness to generate HTTP Digest client nonces. MD5 and SHA-1 checks recognize passphrase arguments. A full MD5 digest can already satisfy a fixed local key length, so the rule skips hashes inside the extension loop when its first length check is false. The separate fast SHA-256 and SHA-512 password check looks for password-specific names.
+- Behavior: MD5 and SHA-1 report in a security context, including passphrase arguments. MD5 or SHA-1 over fresh random bytes without password material, such as an HTTP Digest client nonce, stays quiet. A full MD5 digest can already satisfy a fixed local key length, so hashes inside the extension loop stay quiet when its first length check is false. The separate fast SHA-256 and SHA-512 password check looks for password-specific names.
 - Security metadata: `cwe` = `['CWE-327', 'CWE-916']`, `owasp` = `['A04:2025-Cryptographic Failures']`, `securitySeverity` = `'medium'`
 - Common false-positive shapes:
   - Reading `sha1().digest_size` to choose a random salt length queries a size rather than hashing security material.
@@ -1785,8 +1751,8 @@ app.run(host="0.0.0.0")  # gruff: disable=security.hardcoded-bind-all-interfaces
 Suppress one or more rules on the next physical line:
 
 ```python
-# gruff: disable-next=security.dangerous-function-call,security.variable-import
-eval(payload)
+# gruff: disable-next=security.weak-crypto,security.timing-safe-comparison
+return hashlib.md5(token).hexdigest() == expected_signature
 ```
 
 Suppress one or more rules for the current file:

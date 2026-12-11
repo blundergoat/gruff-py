@@ -24,7 +24,6 @@ _DOCS_MISSING_POSTURE: dict[str, Posture] = {
 
 _SECURITY_POSTURE: dict[str, Posture] = {
     "security.cors-wildcard-with-credentials": (True, "error", "high"),
-    "security.dangerous-function-call": (False, "error", "high"),
     "security.dependency-git-reference": (True, "warning", "high"),
     "security.dependency-local-path": (True, "warning", "high"),
     "security.dependency-url-reference": (True, "warning", "high"),
@@ -51,9 +50,8 @@ _SECURITY_POSTURE: dict[str, Posture] = {
     "security.ssrf": (True, "error", "high"),
     "security.timing-safe-comparison": (True, "warning", "medium"),
     "security.unsafe-pickle": (True, "error", "high"),
-    "security.unsafe-yaml-load": (False, "error", "high"),
-    "security.variable-import": (False, "warning", "medium"),
-    "security.weak-crypto": (False, "warning", "high"),
+    "security.unsafe-yaml-load": (True, "error", "high"),
+    "security.weak-crypto": (True, "warning", "high"),
     "security.xxe": (True, "error", "high"),
 }
 

@@ -1,8 +1,10 @@
-"""``security.unsafe-pickle`` - pickle-family deserialisation of non-literal input.
+"""``security.unsafe-pickle`` - pickle-family deserialisation of request data.
 
-``pickle.loads(b'...')`` against a literal byte string is safe (well, as safe as
-shipping a literal bytes object can be). ``pickle.loads(user_input)`` is the
-canonical RCE vector. The rule fires when the first argument is not a literal.
+``pickle.loads(user_input)`` is the canonical RCE vector. The rule fires when the
+first argument carries web request data in the same function, as ADR-017's
+taint helper tracks it, including request cookies, uploaded files and base64
+decoding of request text. Loads of caches, files on disk, sockets and library
+arguments stay quiet, because the function alone cannot show who wrote those bytes.
 
 Also covers the same shape across the pickle-compatible deserialiser family:
 ``cPickle`` (legacy), ``pickle.Unpickler(file).load()``, ``dill.loads``/``load``,
@@ -24,6 +26,7 @@ from gruffpy.rule.context import RuleContext
 from gruffpy.rule.definition import RuleDefinition
 from gruffpy.rule.rule import Rule
 from gruffpy.rule.security._security_node_helper import call_target_name
+from gruffpy.rule.security._security_taint_helper import TaintAnalyser, TaintMap
 
 _UNSAFE_LOAD_TARGETS: frozenset[str] = frozenset(
     {
@@ -51,7 +54,7 @@ _SOURCE_NEEDLES: tuple[str, ...] = (
 
 
 class UnsafePickleRule(Rule):
-    """Detect `pickle.load`/`loads` (and `cPickle`/`dill` equivalents) on non-literal input."""
+    """Detect `pickle.load`/`loads` (and `cPickle`/`dill` equivalents) on request data."""
 
     ID = "security.unsafe-pickle"
 
@@ -73,9 +76,9 @@ class UnsafePickleRule(Rule):
         )
 
     def analyse(self, unit: AnalysisUnit, context: RuleContext) -> list[Finding]:
-        """Flag configured deserialization calls and directly chained pickle-family Unpickler loads.
+        """Flag configured deserialization calls and directly chained pickle-family Unpickler loads that receive request data.
 
-        A string or bytes literal as the first positional argument exempts a direct call. Recognized Unpickler load chains are always reported.
+        A direct call reports when its first positional argument is tainted; a chained load reports when the Unpickler's is.
 
         Args:
             unit: Parsed source file to inspect.
@@ -87,58 +90,57 @@ class UnsafePickleRule(Rule):
         if unit.tree is None or not any(needle in unit.source for needle in _SOURCE_NEEDLES):
             return []
         definition = self.definition()
+        taint = TaintAnalyser(sanitisers=frozenset()).analyse_tree(unit.tree)
         findings: list[Finding] = []
         for node in walk_nodes(unit.tree):
             if not isinstance(node, ast.Call):
                 continue
             target = call_target_name(node)
-            label = _unsafe_pickle_label(node, target)
+            label = _unsafe_pickle_label(node, target, taint)
             if label is None:
                 continue
             findings.append(_build_finding(definition, unit, node, label))
         return findings
 
 
-def _unsafe_pickle_label(call: ast.Call, target: str | None) -> str | None:
-    """Select a configured deserialization target or a chained Unpickler load label.
+def _unsafe_pickle_label(call: ast.Call, target: str | None, taint: TaintMap) -> str | None:
+    """Select a configured deserialization target or a chained Unpickler load label that receives request data.
 
     Args:
-        call: Call supplying the literal-argument exemption and possible chained receiver.
+        call: Call supplying the first argument and possible chained receiver.
         target: Bare or dotted call-target spelling, or None when the target cannot be resolved syntactically.
+        taint: Request-data map for the call's module.
 
     Returns:
-        The configured target if no first positional string or bytes literal exempts it, a recognized chained label, or None when neither matches.
+        The configured target or chained label when request data reaches it; None otherwise.
     """
-    if target is not None and target in _UNSAFE_LOAD_TARGETS and not _has_safe_literal_first_arg(call):
-        return target
-    return _unpickler_load_label(call)
+    if target is not None and target in _UNSAFE_LOAD_TARGETS:
+        return target if _first_arg_is_tainted(call, taint) else None
+    return _unpickler_load_label(call, taint)
 
 
-def _has_safe_literal_first_arg(call: ast.Call) -> bool:
-    """Check whether the first positional argument qualifies for the literal exemption.
-
-    This tests syntax only; it does not validate the contents of the literal.
+def _first_arg_is_tainted(call: ast.Call, taint: TaintMap) -> bool:
+    """Check whether request data reaches the call's first positional argument.
 
     Args:
         call: Call whose first positional argument is inspected.
+        taint: Request-data map for the call's module.
 
     Returns:
-        True for a string or bytes constant; False if the argument is absent or has another AST shape.
+        True when the argument was marked tainted; False if it is absent or untainted.
     """
-    if not call.args:
-        return False
-    first = call.args[0]
-    return isinstance(first, ast.Constant) and isinstance(first.value, bytes | str)
+    return bool(call.args) and taint.is_tainted(call.args[0])
 
 
-def _unpickler_load_label(call: ast.Call) -> str | None:
-    """Return ``pickle.Unpickler.load`` (or cPickle/dill variant) for the chained pattern.
+def _unpickler_load_label(call: ast.Call, taint: TaintMap) -> str | None:
+    """Return ``pickle.Unpickler.load`` (or cPickle/dill variant) for the chained pattern on request data.
 
     Args:
         call: Call to inspect for load on a directly called pickle-family Unpickler constructor.
+        taint: Request-data map for the call's module.
 
     Returns:
-        The recognized constructor target followed by .load, or None when the chained shape does not match.
+        The recognized constructor target followed by .load, or None when the chained shape does not match or its file is not request data.
     """
     callee = call.func
     if not isinstance(callee, ast.Attribute) or callee.attr != "load":
@@ -152,6 +154,8 @@ def _unpickler_load_label(call: ast.Call) -> str | None:
         "cPickle.Unpickler",
         "dill.Unpickler",
     }:
+        return None
+    if not _first_arg_is_tainted(receiver, taint):
         return None
     return f"{receiver_target}.load"
 

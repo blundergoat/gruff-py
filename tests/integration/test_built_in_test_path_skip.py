@@ -1,7 +1,6 @@
 """Verify how Gruff reports the built-in test-path skip.
 
 Eligible findings in test, fixture and example files become audit counts, and production findings stay visible.
-When a user enables the dangerous-function-call rule, its findings stay visible on test paths too.
 """
 
 import json
@@ -85,35 +84,31 @@ def test_test_path_class_skips_sensitive_findings_and_counts_them(sample_key_pro
     assert _SYNTHETIC_AWS_KEY not in json.dumps(built_in_rows)
 
 
-def test_measured_security_rule_reports_on_test_paths_when_enabled(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Report opted-in dangerous calls and count skipped pickle findings in test and example files.
+def test_security_findings_skip_test_and_example_files_and_count_them(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Report a request-data pickle load in production code and count the same load skipped in test and example files.
 
     Args:
-        tmp_path: Directory populated with test, example and production modules and a rule-enabling config.
+        tmp_path: Directory populated with test, example and production modules.
         monkeypatch: Fixture used to make that directory the working directory.
 
     Returns:
         None; the assertions check retained findings and suppression rows.
     """
-    source = 'import pickle\n\ndef run(expression, data):\n    """Read both inputs."""\n    return eval(expression), pickle.loads(data)\n'
+    source = 'import pickle\n\nfrom flask import request\n\n\ndef run():\n    """Read the body."""\n    return pickle.loads(request.data)\n'
     for relative_path in ("src/probe/runner.py", "tests/test_runner.py", "examples/run_demo.py"):
         (tmp_path / relative_path).parent.mkdir(parents=True, exist_ok=True)
         (tmp_path / relative_path).write_text(source)
     monkeypatch.chdir(tmp_path)
 
-    rule = "security.dangerous-function-call"
-    assert all(finding["ruleId"] != rule for finding in _analyse(tmp_path)["findings"])
-    (tmp_path / ".gruff-py.yaml").write_text("schemaVersion: gruff-py.config.v0.1\nrules:\n  security.dangerous-function-call:\n    enabled: true\n")
-    result = CliRunner().invoke(main, ["analyse", "--format", "json", "--fail-on", "none", "--config", ".gruff-py.yaml", str(tmp_path)])
-    assert result.exit_code == 0, result.output
-    payload = json.loads(result.stdout)
+    payload = _analyse(tmp_path)
+    rule = "security.unsafe-pickle"
     security_files = sorted(finding["file"] for finding in payload["findings"] if finding["ruleId"] == rule)
     security_rows = [row for row in payload["suppressions"] if row.get("source") == "built-in" and row["rule"].startswith("security.")]
 
-    assert security_files == ["examples/run_demo.py", "src/probe/runner.py", "tests/test_runner.py"]
+    assert security_files == ["src/probe/runner.py"]
     assert [(row["rule"], row["paths"][0], row["suppressed"]) for row in security_rows] == [
-        ("security.unsafe-pickle", "examples/run_demo.py", 1),
-        ("security.unsafe-pickle", "tests/test_runner.py", 1),
+        (rule, "examples/run_demo.py", 1),
+        (rule, "tests/test_runner.py", 1),
     ]
     assert {row["reason"] for row in security_rows} == {
         "Test, fixture and example files exercise insecure calls on purpose, so security rules skip them by path."

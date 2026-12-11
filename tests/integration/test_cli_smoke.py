@@ -512,24 +512,26 @@ def test_analyse_changed_scope_symbol_and_hunk_gate_different_surfaces(
     """Gate a finding elsewhere in the changed function under symbol scope, but suppress it under hunk scope, which covers only the changed line.
 
     Args:
-        tmp_path: Project root holding a config that enables dangerous-call findings and a function that calls ``eval`` above the changed line.
+        tmp_path: Project root holding a rule config and a function that sends an unverified request above the changed line.
         monkeypatch: Changes into the project so the relative module and config paths resolve.
 
     Returns:
-        None. Checks that symbol scope fails the gate on the dangerous call and hunk scope suppresses the finding.
+        None. Checks that symbol scope fails the gate on the unverified request and hunk scope suppresses the finding.
     """
     monkeypatch.chdir(tmp_path)
-    (tmp_path / ".gruff-py.yaml").write_text("schemaVersion: gruff-py.config.v0.1\nrules:\n  security.dangerous-function-call:\n    enabled: true\n")
+    (tmp_path / ".gruff-py.yaml").write_text(
+        "schemaVersion: gruff-py.config.v0.1\nrules:\n  security.disabled-ssl-verification:\n    enabled: true\n"
+    )
     src = tmp_path / "src"
     src.mkdir()
-    # The changed range covers the return statement, so hunk scope excludes the finding on the eval call.
+    # The changed range covers the return statement, so hunk scope excludes the finding on the request.
     (src / "sample.py").write_text(
         '"""Module."""\n'
         'PREFIX = "diag"\n\n\n'
         "def changed():\n"
-        '    """Evaluate the legacy expression for compatibility and return the status."""\n'
-        '    command = "ls"\n'
-        "    eval(command)\n"
+        '    """Fetch the legacy status page and return the status."""\n'
+        '    url = "https://example.com"\n'
+        "    requests.get(url, verify=False)\n"
         "    return 1\n"
     )
 
@@ -553,7 +555,7 @@ def test_analyse_changed_scope_symbol_and_hunk_gate_different_surfaces(
     symbol_payload = json.loads(symbol.output)
     hunk_payload = json.loads(hunk.output)
     assert symbol.exit_code == 1, symbol.output
-    assert [finding["ruleId"] for finding in symbol_payload["findings"]] == ["security.dangerous-function-call"]
+    assert [finding["ruleId"] for finding in symbol_payload["findings"]] == ["security.disabled-ssl-verification"]
     assert hunk.exit_code == 0, hunk.output
     assert hunk_payload["findings"] == []
     assert hunk_payload["summary"]["suppressedFindings"] >= 1
@@ -3273,7 +3275,7 @@ def test_cli_parse_error_keeps_redacted_source_text_finding(
     src = tmp_path / "src"
     src.mkdir()
     aws_key = "AKIA" + "1234567890ABCDEF"
-    (src / "broken.py").write_text(f"AWS_KEY = {aws_key!r}\neval('payload')\ndef broken(:\n")
+    (src / "broken.py").write_text(f"AWS_KEY = {aws_key!r}\nrequests.get('https://example.com', verify=False)\ndef broken(:\n")
 
     result = CliRunner().invoke(
         main,
@@ -3292,7 +3294,7 @@ def test_cli_parse_error_keeps_redacted_source_text_finding(
     assert result.exit_code == 2, result.output
     assert "[PARSE-ERROR]" in result.output
     assert "sensitive-data.aws-access-key" in result.output
-    assert "security.dangerous-function-call" not in result.output
+    assert "security.disabled-ssl-verification" not in result.output
     assert aws_key not in result.output
 
 
@@ -3302,10 +3304,10 @@ def test_cli_bounded_deep_scan_retains_text_rules_and_nonfatal_exit(
 ) -> None:
     """Keep text-based rules running under a one-line deep-scan budget, with a non-fatal diagnostic naming the CLI limits.
 
-    The module still reports the AWS key pattern and file length, never echoes the key, and has no dangerous-call finding.
+    The module still reports the AWS key pattern and file length, never echoes the key, and has no TLS-verification finding.
 
     Args:
-        tmp_path: Project root holding a 1,002-line module that assigns a synthetic AWS key and calls ``eval``.
+        tmp_path: Project root holding a 1,002-line module that assigns a synthetic AWS key and disables TLS verification.
         monkeypatch: Changes into the project so the module path resolves.
 
     Returns:
@@ -3315,7 +3317,7 @@ def test_cli_bounded_deep_scan_retains_text_rules_and_nonfatal_exit(
     src = tmp_path / "src"
     src.mkdir()
     aws_key = "AKIA" + "1234567890ABCDEF"
-    lines = [f"AWS_KEY = {aws_key!r}", "result = eval('payload')"]
+    lines = [f"AWS_KEY = {aws_key!r}", "result = requests.get('https://example.com', verify=False)"]
     lines.extend(f"value_{index} = {index}" for index in range(1_000))
     (src / "large.py").write_text("\n".join(lines) + "\n")
 
@@ -3346,7 +3348,7 @@ def test_cli_bounded_deep_scan_retains_text_rules_and_nonfatal_exit(
     rule_ids = {finding["ruleId"] for finding in payload["findings"]}
     assert "sensitive-data.aws-access-key" in rule_ids
     assert "size.file-length" in rule_ids
-    assert "security.dangerous-function-call" not in rule_ids
+    assert "security.disabled-ssl-verification" not in rule_ids
     assert aws_key not in result.output
 
 
@@ -3356,21 +3358,21 @@ def test_cli_deep_scan_budget_overrides_config_atomically(
     monkeypatch: pytest.MonkeyPatch,
     override: str,
 ) -> None:
-    """Let a larger or disabled CLI deep-scan budget override the config's one-byte budget, so the dangerous call reports with no bounded diagnostic.
+    """Let a larger or disabled CLI deep-scan budget override the config's one-byte budget, so the request reports with no bounded diagnostic.
 
     Args:
-        tmp_path: Project root holding a one-line ``eval`` module and a config with a one-line, one-byte budget and dangerous calls on.
+        tmp_path: Project root holding a one-line unverified request and a config with a one-line, one-byte budget and that rule on.
         monkeypatch: Changes into the project so the config and module resolve.
         override: CLI budget; the cases cover a larger limit pair and turning the budget off.
 
     Returns:
-        None. Checks that each override restores the dangerous-call finding and clears the bounded-scan diagnostic.
+        None. Checks that each override restores the TLS-verification finding and clears the bounded-scan diagnostic.
     """
     monkeypatch.chdir(tmp_path)
-    (tmp_path / "sample.py").write_text("result = eval('payload')\n")
+    (tmp_path / "sample.py").write_text("result = requests.get('https://example.com', verify=False)\n")
     (tmp_path / ".gruff-py.yaml").write_text(
         "schemaVersion: gruff-py.config.v0.1\ndeepScanBudget:\n  enabled: true\n  maxLines: 1\n  maxBytes: 1\n"
-        "rules:\n  security.dangerous-function-call:\n    enabled: true\n"
+        "rules:\n  security.disabled-ssl-verification:\n    enabled: true\n"
     )
 
     result = CliRunner().invoke(
@@ -3391,7 +3393,7 @@ def test_cli_deep_scan_budget_overrides_config_atomically(
     assert result.exit_code == 0, result.output
     payload = json.loads(result.output)
     assert not any(item["type"] == "bounded-deep-scan" for item in payload["diagnostics"])
-    assert "security.dangerous-function-call" in {finding["ruleId"] for finding in payload["findings"]}
+    assert "security.disabled-ssl-verification" in {finding["ruleId"] for finding in payload["findings"]}
 
 
 def test_cli_rejects_partial_deep_scan_budget_override_as_json(

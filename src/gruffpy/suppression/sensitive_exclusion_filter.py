@@ -70,8 +70,7 @@ def apply_built_in_test_path_skip(
 ) -> tuple[list[Finding], tuple[SuppressionSummary, ...]]:
     """Apply the counted skip to eligible sensitive-data and security findings in test, fixture and example files.
 
-    A sample credential or deliberate pickle load in a test file appears in the ``builtInTestPath[...]`` audit counts.
-    The opt-in dangerous-function-call rule still reports on test paths.
+    A sample credential or an unverified TLS request in a test file appears in the ``builtInTestPath[...]`` audit counts.
 
     Args:
         findings: Findings left after the user's exclusions, in report order.
@@ -111,15 +110,13 @@ def apply_built_in_test_path_skip(
 def _is_skipped_on_test_paths(rule_id: str) -> bool:
     """Return whether the rule belongs to the counted test-path class in FAMILY-CONTRACT.md section 13a.
 
-    Opting into dangerous-function-call includes test, fixture and example files in its findings.
-
     Args:
         rule_id: The finding's rule id, e.g. ``security.shell-injection``.
 
     Returns:
         True when a finding of this rule on a test path is skipped and counted.
     """
-    return rule_id != "security.dangerous-function-call" and rule_id.startswith(("security.", "sensitive-data."))
+    return rule_id.startswith(("security.", "sensitive-data."))
 
 
 def is_built_in_test_path(file_path: str) -> bool:

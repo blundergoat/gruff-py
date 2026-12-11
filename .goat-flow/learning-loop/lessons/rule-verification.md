@@ -1,6 +1,6 @@
 ---
 category: rule-verification
-last_reviewed: 2026-12-09
+last_reviewed: 2026-12-11
 ---
 
 ## Lesson: Check reachability at the exact warning before assigning its label
@@ -11,7 +11,9 @@ last_reviewed: 2026-12-09
 
 **Prevention:** Bind the judgment to the emitted occurrence. If an adjacent expression supplies the value, check whether that expression also reports.
 
-The M104 supplemental review credited an MD5 call inside a writer's key-extension loop. The initial digest already supplied the required 16 bytes, so the loop body could never run. The real key derivation occurred two lines earlier and the rule missed its passphrase argument. The regression now checks the line that supplies the encryption key in `tests/unit/rule/security/test_weak_crypto_rule.py` (search: `test_md5_used_for_passphrase_key_derivation_reports_at_the_hash`).
+The 0.7.0 Python supplemental review credited an MD5 call inside a writer's key-extension loop. The initial digest already supplied the required 16 bytes, so the loop body could never run. The real key derivation occurred two lines earlier and the rule missed its passphrase argument. The regression now checks the line that supplies the encryption key in `tests/unit/rule/security/test_weak_crypto_rule.py` (search: `test_md5_used_for_passphrase_key_derivation_reports_at_the_hash`).
+
+The pre-commit review found that the nonce exemption also hid a warning when a later assignment ran only on another branch or an annotated assignment replaced the value. Check both forms when a rule uses a local assignment to suppress a finding. The regression cases are `alternate-password-assignment` and `annotated-password-overwrite` in the same test file.
 
 ## Lesson: Compare suppression counts alongside emitted findings
 
@@ -21,18 +23,20 @@ The M104 supplemental review credited an MD5 call inside a writer's key-extensio
 
 **Prevention:** Assert exact finding identity for unaffected cases. When an audit count changes, check the rule, path and direction against the intended detector change. Verify the default profile separately.
 
-The M104 replay reused a check that treated any new audit-count change as a failure. The weak-crypto repair stopped producing three fast-hash candidates in the pinned aiohttp token-refresh example. The example remained covered by the built-in policy in `src/gruffpy/suppression/sensitive_exclusion_filter.py` (search: `apply_built_in_test_path_skip`). The sealed replay retained all 182 calibration findings and 64 default findings.
+The 0.7.0 Python security replay reused a check that treated any new audit-count change as a failure. The weak-crypto repair stopped producing three fast-hash candidates in the pinned aiohttp token-refresh example. The example remained covered by the built-in policy in `src/gruffpy/suppression/sensitive_exclusion_filter.py` (search: `apply_built_in_test_path_skip`). The sealed replay retained all 182 calibration findings and 64 default findings.
 
 ## Lesson: Match retained positive fixtures to the repaired finding contract
 
 **Created:** 2026-12-08
+**Status:** historical
+**Reason:** 0.7.0 deleted `security.dangerous-function-call` and its tests. The principle still applies to any repair that keeps a warning for one form and quiets another.
 **Decision changed:** Review existing positive fixtures for the exact distinction a repair introduces before running the full gate.
 **Trigger phase:** READ
 **Caught at:** VERIFY
 
 **Prevention:** When a repair keeps a warning for a used result, check whether its existing positive fixture uses that result. Keep a quiet case for the discarded form.
 
-The M104 gate still expected a warning from a standalone `compile()` after the detector began skipping discarded results. The positive fixture now binds the result. The paired fixture checks both forms in `tests/unit/rule/security/test_dangerous_function_call_rule.py` (search: `test_discarded_compile_result_stays_quiet`).
+The 0.7.0 gate still expected a warning from a standalone `compile()` after `security.dangerous-function-call` began skipping discarded results. The positive fixture was changed to bind the result, and a paired fixture checked both forms. The rule and its tests were later deleted: `.goat-flow/learning-loop/decisions/ADR-029-rules-wrong-more-often-than-right-are-retired.md` (search: `## Security rules deleted in 0.7.0`).
 
 ## Lesson: New test docstrings need complete fixture and failure contracts before dogfood
 
@@ -399,3 +403,16 @@ shapes: `tests/unit/rule/security/test_security_pillar_integration.py`
 **Recurrence 2026-10-18:** M02 setup-bloat became opt-in, and the full-pillar fixture lost its expected finding. Inspect cumulative positive fixtures before changing a default, then explicitly enable the detector in their existing configuration. The correction adds setup-bloat to `_ctx_with_opt_in_rules` and preserves both exact count assertions and the fixture source. Evidence: `tests/unit/rule/test_quality/test_full_pillar_integration.py` (search: `test_full_pillar_fixture_exercises_every_test_quality_rule`).
 
 **Recurrence 2026-10-18:** A setup-bloat CLI positive exposed a different missing input: selecting Django's test helper directly reduced its display path to `utils.py`, hiding its test directory. The original detector emitted one finding; the first repair emitted none. Test explicit-file context as well as corpus context. The predicate now uses the full source path, and the regression separates that path from the displayed basename. Evidence: `tests/unit/rule/test_quality/test_setup_bloat_rule.py` (search: `test_plain_setup_keeps_test_path_for_explicit_file_input`).
+
+## Lesson: Before narrowing a security rule to one signal, run each framework's textbook unsafe spelling through both builds
+
+**Created:** 2026-12-10
+**Decision changed:** Before gating a rule on a narrower signal such as request taint, write one firing test per supported framework's textbook unsafe spelling and show both the earlier and the narrowed build report it.
+**Trigger phase:** ACT
+**Caught at:** VERIFY
+**Incident count:** 1
+**Latest occurrence:** 2026-12-10
+
+**Prevention:** A rescore over recorded corpus findings measures only the shapes the corpus happened to contain. It can show perfect precision while the narrowed rule stops reporting the most common real attack. List the textbook spellings first, such as Django's `request.body`, Flask's `request.get_data()` and Starlette's `await request.body()` for request data, then widen the signal or document the gap before handoff.
+
+**Incident:** In 0.7.0, `security.unsafe-pickle` and the explicit-loader check in `security.unsafe-yaml-load` began reporting only ADR-017 request data. Both recorded right findings read cookies or uploaded files, and the replay scored them 2 of 2. ADR-017's sources had no request body, so `pickle.loads(request.body)`, `pickle.loads(request.get_data())` and `pickle.loads(await request.body())` reported before the change and were quiet after it. The review found this by running one probe on both builds. The repair added the body reads to the shared sources: `src/gruffpy/rule/security/_security_taint_helper.py` (search: `_DIRECT_REQUEST_SOURCE_METHODS: frozenset[str]`), with firing tests in `tests/unit/rule/security/test_unsafe_pickle_rule.py` (search: `id="starlette-await-body"`).

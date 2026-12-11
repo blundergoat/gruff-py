@@ -11,10 +11,13 @@ All notable changes to `gruff-py`. Format: [Keep a Changelog](https://keepachang
 
 ### Changed
 
-- When enabled, `security.dangerous-function-call` now reports in tests, fixtures and examples. The rule is opt-in.
 - `security.shell-injection` now reports dynamic shell commands in default scans. The built-in test-path skip still applies.
+- `security.weak-crypto` now reports in default scans; on Flask, SQLAlchemy and Django it adds 1 finding, in Django. The built-in test-path skip still applies.
+- **`security.unsafe-pickle` reports only request data** - A pickle-family load reports when web request data reaches it in the same function, including the raw request body, cookies, uploaded files and base64-decoded request text, such as `pickle.loads(base64.b64decode(request.COOKIES["token"]))`. Loads of caches, files on disk, database rows and function arguments no longer report, and baseline entries for them go stale.
+- **`security.unsafe-yaml-load` is on by default, and explicit unsafe loaders report only request data** - `yaml.load` without a Loader still always reports. `yaml.unsafe_load`, and `yaml.load` with a loader not proven safe, report when web request data, including the raw body or an uploaded file, reaches the stream in the same function, such as `yaml.load(request.FILES["file"], yaml.Loader)`. Explicit unsafe loads of repository files, caches and function arguments no longer report, and baseline entries for them go stale. On Flask, SQLAlchemy and Django the rule adds no finding.
+- `security.ssrf` and `security.path-traversal` treat request cookies, uploaded files and the raw request body as user input, and follow request text through `base64.b64decode`, `base64.standard_b64decode` and `base64.urlsafe_b64decode`, including when a `base64` import renames them.
 - `security.silent-except` now reports unexplained, pass-only broad exception handlers in default scans. Findings are advisory, and the built-in test-path skip still applies.
-- **`security.hardcoded-framework-secret-key`, `security.insecure-temp-file`, `security.unsafe-pickle`, `security.xxe` and `sensitive-data.private-key` are on by default** - They report without a config change, and a baseline generated while they were off does not cover their findings. On Flask, SQLAlchemy and Django they add 12 findings: `security.unsafe-pickle` reports 4 in SQLAlchemy and 7 in Django, and `security.xxe` 1 in Django. Set `rules.<id>.enabled: false` to turn one off; a `sensitive-data.private-key` finding cannot be baselined, so record a reviewed one under `sensitiveExclusions:` with a reason.
+- **`security.hardcoded-framework-secret-key`, `security.insecure-temp-file`, `security.unsafe-pickle`, `security.xxe` and `sensitive-data.private-key` are on by default** - They report without a config change, and a baseline generated while they were off does not cover their findings. On Flask, SQLAlchemy and Django they add 1 finding, from `security.xxe` in Django. Set `rules.<id>.enabled: false` to turn one off; a `sensitive-data.private-key` finding cannot be baselined, so record a reviewed one under `sensitiveExclusions:` with a reason.
 - **13 security rules now give OWASP Top 10:2025 categories** - Rule documentation, `list-rules`, SARIF and finding metadata carry the 2025 value, such as `A05:2025-Injection` for `security.jinja2-autoescape-off`. Eight rules whose CWEs sit in more than one 2025 category, or in none, keep their 2021 value. Update any filter or dashboard keyed on the old values.
 - Constructor parameters can be documented on the class, on `__init__`, or across both. On the same 100 Flask files, `docs.missing-function-docstring` rose from 553 to 577 findings (+24). The parameter rules now read grouped NumPy names, typed Sphinx fields and escaped variadic names. Dataclass fields can use adjacent string literals, and a `functools.cached_property` summary can describe its value. These corrections left the other Flask rule counts unchanged.
 - The generated fix guidance for 77 rules now directs readers to address the finding. Rule-specific guidance is retained.
@@ -41,9 +44,8 @@ All notable changes to `gruff-py`. Format: [Keep a Changelog](https://keepachang
 - `security.weak-crypto` uses password-specific names for its SHA-256 and SHA-512 password-storage check.
 - `security.weak-crypto` recognizes passphrase arguments to MD5 and SHA-1, including passphrases used to derive encryption keys.
 - `security.weak-crypto` skips hashes inside a key-extension loop when the initial MD5 digest already meets its fixed local length. The initial hash and extensions for larger or variable lengths still report.
+- `security.weak-crypto` no longer reports MD5 or SHA-1 over fresh `os.urandom` or `secrets.token_*` bytes, such as an HTTP Digest client nonce. A hash that also takes a password still reports.
 - `security.unsafe-yaml-load` accepts an explicit fallback between PyYAML's Python and C safe loaders when the loader binding is fixed. This includes a local optional importer that returns PyYAML on success and raises on failure.
-- `security.variable-import` and `security.dangerous-function-call` accept imports that use an unchanged loop variable from a literal tuple of module names.
-- `security.dangerous-function-call` skips standalone `compile()` calls that discard their result.
 - `security.timing-safe-comparison` skips plain text fingerprints read from session state with a literal `text_hash` key when the key and compared values carry no other secret names.
 - Python source containing a NUL byte exits 2 with a `parse-error` diagnostic even when the file exceeds the structural scan budget.
 - `dead-code.unused-private-attribute` counts reads through any receiver in the same file, including reads of the previous value in augmented assignments.
@@ -60,7 +62,7 @@ All notable changes to `gruff-py`. Format: [Keep a Changelog](https://keepachang
 
 ### Removed
 
-- **BREAKING** Retired three opt-in rules after the precision review. Remove `security.django-raw-sql`, `security.github-actions-secrets-in-pr` and `security.header-injection` from rule settings, selections and inline suppressions.
+- **BREAKING** Retired five opt-in rules after the precision review. Remove `security.dangerous-function-call`, `security.django-raw-sql`, `security.github-actions-secrets-in-pr`, `security.header-injection` and `security.variable-import` from rule settings, selections and inline suppressions.
 
 ## v0.6.0 - 2026-11-29
 

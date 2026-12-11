@@ -1,6 +1,6 @@
 ---
 category: rules
-last_reviewed: 2026-12-06
+last_reviewed: 2026-12-10
 ---
 
 ## Footgun: `RuleDefinition.description` is a short label, not sentence-level prose
@@ -131,7 +131,7 @@ treating the ancestor as exempting; `_main_guard_branch` returns `"body"` or
 ## Footgun: exemption / safe-guard matchers recognize only the canonical spelling and miss equivalent variants
 
 **Status:** active | **Created:** 2026-06-14 | **Evidence:** ACTUAL_MEASURED
-**Incident count:** 6 | **Latest occurrence:** 2026-08-11
+**Incident count:** 7 | **Latest occurrence:** 2026-12-10
 **Decision changed:** Resolve import aliases and equivalent syntax at the file
 boundary before classifying individual nodes.
 
@@ -160,6 +160,14 @@ findings from the direct-import form.
 `src/gruffpy/rule/test_quality/no_assertions_rule.py` (search:
 `_imported_pytest_assertion_callees`) now resolves supported helper bindings
 once per source file before it inspects test functions.
+
+The seventh incident was found in review on 2026-12-10. The shared taint helper
+kept request data through `base64.b64decode` but not through
+`from base64 import b64decode` or `import base64 as b`, so
+`pickle.loads(b64decode(request.form[...]))` stopped reporting. This time the
+miss was a false negative on an unsafe load.
+`src/gruffpy/rule/security/_security_taint_helper.py` (search:
+`_base64_decoder_bindings`) now resolves those bindings once per file.
 
 When matching a shape for an exemption or safe guard, enumerate equivalent
 spellings up front: aliases and direct imports, Boolean conjunctions,

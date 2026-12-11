@@ -70,6 +70,20 @@ The operator approved continuation of M02's accepted nine-row default-off table 
 
 The workspace records the six enablement changes as an additive M103 catalogue transition, preserving the earlier chain, and marks their review records shadow, score-neutral, exit-ineligible and hook-ineligible. Measurements and reviewed judgments are unchanged; capture, recall accounting and final milestone acceptance remain separate verification gates.
 
+## Security rules deleted in 0.7.0, 2026-12-10
+
+Workspace ADR-012 lets a security rule below the 0.80 floor stay only if a bounded repair quiets every recorded wrong
+shape; otherwise the operator names it for deletion. The operator named five opt-in rules:
+
+- `security.django-raw-sql`, `security.github-actions-secrets-in-pr` and `security.header-injection` had no right
+  production finding.
+- `security.dangerous-function-call` and `security.variable-import` stayed below the floor even with every unresolved
+  label counted right, at 42 of 58 and 26 of 48. The same code shape also carried opposite labels in different files,
+  so no repair could quiet one and keep the other.
+
+The retired-ID configuration behaviour above still applies. A dynamic `__import__` no longer has two rules to merge,
+so gruff-py publishes no repeated-claim pair.
+
 ## Reversibility
 
 A retired rule can return as a new, measured rule; the rules-to-rebuild list in the workspace's 0.9.0 roadmap plan

@@ -23,6 +23,19 @@ _REQUEST_ACCESSOR_SOURCE_EXPRESSIONS = (
     pytest.param("request.POST.getlist('url')", id="django-post-getlist"),
     pytest.param("request.data.get('url')", id="drf-data-get"),
     pytest.param("request.query_params.get('url')", id="starlette-query-params-get"),
+    pytest.param("request.COOKIES.get('token')", id="django-cookies-get"),
+    pytest.param("request.cookies.get('token')", id="flask-cookies-get"),
+    pytest.param("request.FILES.get('upload')", id="django-files-get"),
+    pytest.param("request.files.get('upload')", id="flask-files-get"),
+    pytest.param("request.body", id="django-body"),
+    pytest.param("request.get_data()", id="flask-get-data"),
+    pytest.param("await request.body()", id="starlette-await-body"),
+)
+
+_DECODED_REQUEST_EXPRESSIONS = (
+    pytest.param("base64.b64decode(request.form['blob'])", id="b64decode"),
+    pytest.param("base64.standard_b64decode(request.form['blob'])", id="standard-b64decode"),
+    pytest.param("base64.urlsafe_b64decode(request.form['blob'])", id="urlsafe-b64decode"),
 )
 
 _ACCESSOR_COLLISION_EXPRESSIONS = (
@@ -30,6 +43,24 @@ _ACCESSOR_COLLISION_EXPRESSIONS = (
     pytest.param("cache.get('url')", id="cache-get"),
     pytest.param("object.data.get('url')", id="object-data-get"),
     pytest.param("request.args.pop('url')", id="tainted-receiver-pop"),
+    pytest.param("response.body", id="response-body"),
+    pytest.param("message.get_data()", id="message-get-data"),
+    pytest.param("await request.json()", id="await-unlisted-request-method"),
+)
+
+_ALIASED_DECODER_SOURCES = (
+    pytest.param(
+        "from base64 import b64decode\nfrom flask import request\ndef view():\n    sink(b64decode(request.form['blob']))\n",
+        id="from-import",
+    ),
+    pytest.param(
+        "from base64 import urlsafe_b64decode as decode\nfrom flask import request\ndef view():\n    sink(decode(request.form['blob']))\n",
+        id="from-import-alias",
+    ),
+    pytest.param(
+        "import base64 as b64\nfrom flask import request\ndef view():\n    sink(b64.b64decode(request.form['blob']))\n",
+        id="module-alias",
+    ),
 )
 
 
@@ -169,6 +200,65 @@ def test_format_call_with_tainted_arg_is_tainted():
     taint_map = analyser.analyse_tree(tree)
     sink = _find_call(tree, "sink")
     assert taint_map.is_tainted(sink.args[0])
+
+
+@pytest.mark.parametrize("decoded_expression", _DECODED_REQUEST_EXPRESSIONS)
+def test_base64_decode_of_request_text_stays_tainted(decoded_expression: str) -> None:
+    """Keep request text tainted through a standard base64 decoder.
+
+    Args:
+        decoded_expression: Decoder call on request text inserted as the sink argument.
+
+    Returns:
+        None; assertion failures report mismatches to the test runner.
+    """
+    src = f"import base64\nfrom flask import request\ndef view():\n    sink({decoded_expression})\n"
+    tree, analyser = _analyse(src)
+    taint_map = analyser.analyse_tree(tree)
+    sink = _find_call(tree, "sink")
+    assert taint_map.is_tainted(sink.args[0])
+
+
+@pytest.mark.parametrize("source", _ALIASED_DECODER_SOURCES)
+def test_base64_decoder_imported_under_another_name_keeps_taint(source: str) -> None:
+    """Keep request text tainted through a decoder bound by a same-file base64 import.
+
+    Args:
+        source: Module that imports a base64 decoder under a local name and decodes request text.
+
+    Returns:
+        None; assertion failures report mismatches to the test runner.
+    """
+    tree, analyser = _analyse(source)
+    taint_map = analyser.analyse_tree(tree)
+    sink = _find_call(tree, "sink")
+    assert taint_map.is_tainted(sink.args[0])
+
+
+def test_local_function_named_like_a_decoder_stays_untainted() -> None:
+    """Leave a local helper's result untainted when it only shares a base64 decoder's name.
+
+    Returns:
+        None; assertion failures report mismatches to the test runner.
+    """
+    src = "from flask import request\ndef b64decode(value):\n    return value\ndef view():\n    sink(b64decode(request.form['blob']))\n"
+    tree, analyser = _analyse(src)
+    taint_map = analyser.analyse_tree(tree)
+    sink = _find_call(tree, "sink")
+    assert not taint_map.is_tainted(sink.args[0])
+
+
+def test_base64_decode_of_stored_text_stays_untainted() -> None:
+    """Leave a base64 decode of a non-request value untainted.
+
+    Returns:
+        None; assertion failures report mismatches to the test runner.
+    """
+    src = "import base64\ndef get(value):\n    sink(base64.b64decode(value.encode()))\n"
+    tree, analyser = _analyse(src)
+    taint_map = analyser.analyse_tree(tree)
+    sink = _find_call(tree, "sink")
+    assert not taint_map.is_tainted(sink.args[0])
 
 
 def test_unknown_call_returns_untainted():

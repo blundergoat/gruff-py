@@ -29,7 +29,7 @@ Before adding any config validator that needs rule metadata, or any suppression 
 
 **Status:** active | **Created:** 2026-12-08 | **Evidence:** ACTUAL_MEASURED
 
-M104 enabled `security.silent-except` in the rule definition. The CLI control with `--no-config` reported the advisory. The example `.gruff-py.yaml` (search: `security.silent-except:`) still set `enabled: false`. The full suite caught the mismatch in `tests/unit/config/test_gruff_py_yaml_registry_coverage.py` (search: `def test_repo_yaml_rule_enabled_matches_definition`).
+0.7.0 enabled `security.silent-except` in the rule definition. The CLI control with `--no-config` reported the advisory. The example `.gruff-py.yaml` (search: `security.silent-except:`) still set `enabled: false`. The full suite caught the mismatch in `tests/unit/config/test_gruff_py_yaml_registry_coverage.py` (search: `def test_repo_yaml_rule_enabled_matches_definition`).
 
 When changing a native default, update the matching `rules` entry in the example YAML and check one production finding with that configuration loaded.
 

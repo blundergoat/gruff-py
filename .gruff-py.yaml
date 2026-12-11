@@ -101,7 +101,6 @@ selection:
   - naming.short-variable
   - naming.test-naming-consistency
   - security.cors-wildcard-with-credentials
-  - security.dangerous-function-call
   - security.dependency-git-reference
   - security.dependency-local-path
   - security.dependency-url-reference
@@ -129,7 +128,6 @@ selection:
   - security.timing-safe-comparison
   - security.unsafe-pickle
   - security.unsafe-yaml-load
-  - security.variable-import
   - security.weak-crypto
   - security.xxe
   - sensitive-data.api-key-pattern
@@ -317,9 +315,6 @@ rules:
   # CORS wildcard origin with credentials
   security.cors-wildcard-with-credentials:
     enabled: true
-  # Dangerous function call
-  security.dangerous-function-call:
-    enabled: false
   # Dependency installed from Git reference
   security.dependency-git-reference:
     enabled: true
@@ -400,13 +395,10 @@ rules:
     enabled: true
   # Unsafe YAML load
   security.unsafe-yaml-load:
-    enabled: false
-  # Variable import
-  security.variable-import:
-    enabled: false
-  # Weak cryptographic hash remains opt-in while the enabled corpus is too small to assess its precision floor.
+    enabled: true
+  # Weak cryptographic hash
   security.weak-crypto:
-    enabled: false
+    enabled: true
   # XML external entity (XXE)
   security.xxe:
     enabled: true

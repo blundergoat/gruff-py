@@ -47,9 +47,6 @@ _ALL_DEFINITIONS = catalog_definitions()
 
 _M02_OPT_IN_CASES = (
     ("complexity.cyclomatic", "def f(x):\n" + "\n".join(f"    if x == {i}: return {i}" for i in range(25)) + "\n", "x.py"),
-    ("security.dangerous-function-call", "eval(user_input)\n", "x.py"),
-    ("security.unsafe-yaml-load", "import yaml\nyaml.unsafe_load(data)\n", "x.py"),
-    ("security.variable-import", "import importlib\nname = request.args['mod']\nimportlib.import_module(name)\n", "x.py"),
     ("sensitive-data.database-url-password", "DATABASE_URL = 'postgresql://admin:" + "s3cret!" + "@db.example.com/myapp'\n", "x.py"),
     ("test-quality.no-assertions", "def test_foo():\n    x = 1\n", "test_x.py"),
     ("test-quality.sut-not-called", "def test_foo():\n    assert True\n", "test_x.py"),

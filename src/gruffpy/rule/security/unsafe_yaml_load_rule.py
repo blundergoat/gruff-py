@@ -1,5 +1,7 @@
-"""Flag PyYAML load calls that lack a recognised safe loader.
+"""Flag PyYAML loads that pick no loader, and unsafe loads of web request data.
 
+A ``yaml.load`` call without a loader always reports. An explicit unsafe loader, including
+``yaml.unsafe_load``, reports only when ADR-017 taint reaches the loaded stream in the same function.
 The rule follows recorded import aliases and earlier loader assignments.
 It accepts a fixed choice between PyYAML's safe loaders when the bindings are unambiguous.
 """
@@ -19,6 +21,7 @@ from gruffpy.rule.definition import RuleDefinition
 from gruffpy.rule.rule import Rule
 from gruffpy.rule.security._security_metadata import finding_security_metadata
 from gruffpy.rule.security._security_node_helper import binds_name, call_keyword, call_target_name
+from gruffpy.rule.security._security_taint_helper import TaintAnalyser, TaintMap
 
 _UNSAFE_LOADERS: frozenset[str] = frozenset(
     {
@@ -51,14 +54,14 @@ class UnsafeYamlLoadRule(Rule):
             tier=RuleTier.V01,
             default_severity=Severity.ERROR,
             confidence=Confidence.HIGH,
-            default_enabled=False,
         )
 
     def analyse(self, unit: AnalysisUnit, context: RuleContext) -> list[Finding]:
-        """Flag ``yaml.unsafe_load`` and ``yaml.load`` without a safe Loader.
+        """Flag ``yaml.load`` without a Loader, and unsafe loads of request data.
 
         Resolve recorded PyYAML import aliases and earlier module-level loader aliases.
         The Loader keyword or second positional argument can select SafeLoader or CSafeLoader.
+        Any other explicit loader, and ``yaml.unsafe_load``, needs request data in the loaded stream.
 
         Args:
             unit: Parsed source file to inspect.
@@ -72,12 +75,13 @@ class UnsafeYamlLoadRule(Rule):
         definition = self.definition()
         aliases = _YamlAliases.from_tree(unit.tree)
         safe_fallbacks = _safe_loader_fallbacks(unit.tree)
+        taint = TaintAnalyser(sanitisers=frozenset()).analyse_tree(unit.tree)
         findings: list[Finding] = []
         for node in walk_nodes(unit.tree):
             if not isinstance(node, ast.Call):
                 continue
             target = aliases.normalize(call_target_name(node))
-            if not _is_unsafe_yaml_call(node, target, aliases, safe_fallbacks):
+            if not _is_unsafe_yaml_call(node, target, aliases, safe_fallbacks, taint):
                 continue
             findings.append(_finding(definition, unit, node, target or "yaml.load"))
         return findings
@@ -323,27 +327,46 @@ def _is_unsafe_yaml_call(
     target: str | None,
     aliases: _YamlAliases,
     safe_fallbacks: dict[str, ast.Assign],
+    taint: TaintMap,
 ) -> bool:
-    """Check whether a normalized YAML call lacks a recognized safe loader.
+    """Check whether a normalized YAML call picks no loader, or unsafely loads request data.
 
     Args:
-        call: Call whose loader argument and source line are inspected.
+        call: Call whose loader argument, stream and source line are inspected.
         target: Normalized call-target spelling, or None for a dynamic target.
         aliases: Resolver for loader imports and earlier module-level loader assignments.
         safe_fallbacks: Earlier assignments whose PyYAML loader choices are both safe.
+        taint: Request-data map for the call's module.
 
     Returns:
-        True for unsafe_load or load without a recognized safe loader; False for other targets or safe-loader matches.
+        True for load without a loader, or for unsafe_load or load with a loader not proven safe whose stream is request data.
+        False for other targets, safe-loader matches and explicit unsafe loads of other data.
     """
     if target == "yaml.unsafe_load":
-        return True
+        return _stream_is_tainted(call, taint)
     if target != "yaml.load":
         return False
     loader = _loader_argument(call)
     if loader is None:
         return True
     loader_target = aliases.resolve_loader(call_target_name_from_expr(loader), call.lineno)
-    return loader_target not in _SAFE_LOADERS and not _uses_safe_fallback(loader, call, safe_fallbacks)
+    if loader_target in _SAFE_LOADERS or _uses_safe_fallback(loader, call, safe_fallbacks):
+        return False
+    return _stream_is_tainted(call, taint)
+
+
+def _stream_is_tainted(call: ast.Call, taint: TaintMap) -> bool:
+    """Check whether request data reaches the YAML stream argument.
+
+    Args:
+        call: YAML load whose first positional or ``stream`` keyword argument is inspected.
+        taint: Request-data map for the call's module.
+
+    Returns:
+        True when the stream was marked tainted; False when it is absent or untainted.
+    """
+    stream = call.args[0] if call.args else call_keyword(call, "stream")
+    return stream is not None and taint.is_tainted(stream)
 
 
 def _safe_loader_fallbacks(tree: ast.AST) -> dict[str, ast.Assign]:

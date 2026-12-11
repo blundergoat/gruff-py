@@ -66,7 +66,6 @@ app.run(host="0.0.0.0", debug=True)
 
 _EXPECTED_RULE_IDS = {
     "security.cors-wildcard-with-credentials",
-    "security.dangerous-function-call",
     "security.disabled-ssl-verification",
     "security.error-suppression",
     "security.extract-compact-user-input",
@@ -138,18 +137,16 @@ def test_safe_equivalents_emit_no_security_findings():
 
 
 def test_security_registry_has_expected_rule_count():
-    """Register 32 security rules, including every expected rule, the three dependency rules and ``security.variable-import``.
+    """Register 30 security rules, including every expected rule and the three dependency rules.
 
     Returns:
         None after the assertions pass.
     """
     ids = {rule.definition().id for rule in RuleRegistry.defaults().all() if rule.definition().id.startswith("security.")}
-    assert len(ids) == 32
+    assert len(ids) == 30
     assert _EXPECTED_RULE_IDS.issubset(ids)
     assert {
         "security.dependency-git-reference",
         "security.dependency-local-path",
         "security.dependency-url-reference",
     }.issubset(ids)
-    # The fixture has no dynamic import call, so this assertion checks registration only.
-    assert "security.variable-import" in ids

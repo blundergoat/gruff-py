@@ -17,7 +17,7 @@ from gruffpy.rule.registry import RuleRegistry
 
 _AWS_RULE = "sensitive-data.aws-access-key"
 _JWT_RULE = "sensitive-data.jwt-token"
-_NON_SENSITIVE_RULE = "security.dangerous-function-call"
+_NON_SENSITIVE_RULE = "security.shell-injection"
 
 
 def _defaults() -> AnalysisConfig:

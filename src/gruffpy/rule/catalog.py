@@ -47,7 +47,6 @@ from gruffpy.rule.security._security_metadata import rule_security_metadata
 from gruffpy.rule.security.cors_wildcard_with_credentials_rule import (
     CorsWildcardWithCredentialsRule,
 )
-from gruffpy.rule.security.dangerous_function_call_rule import DangerousFunctionCallRule
 from gruffpy.rule.security.dependency_git_reference_rule import DependencyGitReferenceRule
 from gruffpy.rule.security.dependency_local_path_rule import DependencyLocalPathRule
 from gruffpy.rule.security.dependency_url_reference_rule import DependencyUrlReferenceRule
@@ -89,7 +88,6 @@ from gruffpy.rule.security.ssrf_rule import SsrfRule
 from gruffpy.rule.security.timing_safe_comparison_rule import TimingSafeComparisonRule
 from gruffpy.rule.security.unsafe_pickle_rule import UnsafePickleRule
 from gruffpy.rule.security.unsafe_yaml_load_rule import UnsafeYamlLoadRule
-from gruffpy.rule.security.variable_import_rule import VariableImportRule
 from gruffpy.rule.security.weak_crypto_rule import WeakCryptoRule
 from gruffpy.rule.security.xxe_rule import XxeRule
 from gruffpy.rule.sensitive_data.api_key_pattern_rule import ApiKeyPatternRule
@@ -457,10 +455,6 @@ _REVIEWED_FALSE_POSITIVE_GUIDANCE: dict[str, tuple[str, str]] = {
         "A literal `session.get()` key ending in `text_hash` counts as a content fingerprint when the key has no secret words.",
         "Use a name that identifies the public content being compared. Use `hmac.compare_digest()` for secret digests.",
     ),
-    "security.variable-import": (
-        "A dynamic module name can come from a closed plugin registry or internal allowlist that the import expression does not expose.",
-        "Map allowed names to explicit imports, or suppress the reviewed import with the registry boundary that prevents user control.",
-    ),
     "sensitive-data.hardcoded-env-value": (
         "A non-secret value can use a key containing PASS, TOKEN, or SECRET while its length and entropy resemble a credential.",
         "Rename the non-secret key or move the value to runtime configuration so the env-file "
@@ -668,7 +662,6 @@ BUILTIN_RULES: tuple[BuiltInRule, ...] = (
     _entry(ShortVariableRule),
     _entry(TestNamingConsistencyRule),
     _entry(CorsWildcardWithCredentialsRule),
-    _entry(DangerousFunctionCallRule),
     _entry(DependencyGitReferenceRule),
     _entry(DependencyLocalPathRule),
     _entry(DependencyUrlReferenceRule),
@@ -696,7 +689,6 @@ BUILTIN_RULES: tuple[BuiltInRule, ...] = (
     _entry(TimingSafeComparisonRule),
     _entry(UnsafePickleRule),
     _entry(UnsafeYamlLoadRule),
-    _entry(VariableImportRule),
     _entry(WeakCryptoRule),
     _entry(XxeRule),
     _entry(ApiKeyPatternRule),
