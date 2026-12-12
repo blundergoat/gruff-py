@@ -334,7 +334,7 @@ wheels = [
 
 [[package]]
 name = "gruff-py"
-version = "0.6.0"
+version = "0.7.0"
 source = { editable = "." }
 dependencies = [
     { name = "click" },

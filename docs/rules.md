@@ -1,6 +1,6 @@
 # Rules
 
-gruff-py `0.6.0` registers 92 rules across 10 pillars in `RuleRegistry.defaults()`.
+gruff-py `0.7.0` registers 92 rules across 10 pillars in `RuleRegistry.defaults()`.
 
 This file is generated from the first-party built-in rule catalog.
 Run `uv run python -m gruffpy.command.rule_docs --check docs/rules.md` to verify it.
