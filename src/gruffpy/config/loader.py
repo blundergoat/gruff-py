@@ -24,6 +24,7 @@ from gruffpy.finding.fail_threshold import FailThreshold
 from gruffpy.finding.pillar import Pillar
 from gruffpy.finding.rule_tier import RuleTier
 from gruffpy.finding.severity import Severity
+from gruffpy.suppression.parser import retired_rule_release
 
 VALID_TOP_LEVEL_KEYS = frozenset(
     {
@@ -636,11 +637,20 @@ class ConfigLoader:
             if not isinstance(rule_section, dict):
                 raise ConfigError(f'[tool.gruff-py.rules."{rule_id}"] must be a table.')
             if rule_id not in config.rules:
-                self._warn_or_raise(
-                    f'Unknown rule id "{rule_id}" in rules config.',
-                    "Section ignored.",
-                    MIGRATION_HINT,
-                )
+                retired_in = retired_rule_release(rule_id)
+                # migrate-config leaves a retired rule's section in place, so its hint would send the user in a circle.
+                if retired_in is not None:
+                    self._warn_or_raise(
+                        f'Rule "{rule_id}" in rules config was retired in {retired_in}.',
+                        "Section ignored.",
+                        "Delete its section by hand; migrate-config leaves it in place.",
+                    )
+                else:
+                    self._warn_or_raise(
+                        f'Unknown rule id "{rule_id}" in rules config.',
+                        "Section ignored.",
+                        MIGRATION_HINT,
+                    )
                 continue
             rule_settings = config.rules[rule_id]
             section = self._sanitised_rule_section(rule_id, rule_section, rule_settings)

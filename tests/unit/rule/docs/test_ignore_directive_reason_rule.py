@@ -264,6 +264,20 @@ def test_reason_beside_two_ignore_comments_is_accepted(source: str) -> None:
     assert IgnoreDirectiveReasonRule().analyse(make_unit(source), default_ctx()) == []
 
 
+def test_weak_reason_after_two_ignore_comments_is_reported() -> None:
+    """Judge only the text after the second ignore comment, so its rule name cannot pass as part of a reason.
+
+    Returns:
+        None. Asserts that one finding records the one-word reason on its own.
+    """
+    source = "value = load()  # type: ignore[assignment]  # ty: ignore[invalid-assignment] -- fix\n"
+
+    findings = IgnoreDirectiveReasonRule().analyse(make_unit(source), default_ctx())
+
+    assert len(findings) == 1
+    assert findings[0].metadata == {"directive": "type: ignore[assignment]", "reasonPresent": True, "reason": "fix"}
+
+
 def test_long_run_of_ignore_comments_is_judged_without_deep_calls():
     """Report a line that chains more bare ignore comments than Python allows nested calls, instead of failing on it.
 

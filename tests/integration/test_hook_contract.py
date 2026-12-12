@@ -747,8 +747,12 @@ def test_hook_diff_accepts_absolute_paths_and_gates_fail_on_new(tmp_path: Path, 
 
 @pytest.mark.parametrize(
     ("rule_id", "message"),
-    [("waste.unused-parameter", "was retired in 0.6.0"), ("waste.unusd-parameter", "Unknown gruff rule id")],
-    ids=["retired", "typo"],
+    [
+        ("waste.unused-parameter", "was retired in 0.6.0"),
+        ("security.header-injection", "was retired in 0.7.0"),
+        ("waste.unusd-parameter", "Unknown gruff rule id"),
+    ],
+    ids=["retired-in-0.6.0", "retired-in-0.7.0", "typo"],
 )
 def test_hook_warns_about_unknown_suppression_rules(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, rule_id: str, message: str) -> None:
     """Let a stale directive remain visible while the hook still analyses the file.

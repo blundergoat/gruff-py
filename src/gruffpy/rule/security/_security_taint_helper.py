@@ -21,7 +21,8 @@ _REQUEST_ATTRS: frozenset[str] = frozenset(
 # Decoding changes the encoding, not who chose the bytes.
 _TAINT_PRESERVING_DECODERS: frozenset[str] = frozenset({"base64.b64decode", "base64.standard_b64decode", "base64.urlsafe_b64decode"})
 _DIRECT_REQUEST_SOURCE_METHODS: frozenset[str] = frozenset({"get_json", "get_data", "body"})
-_REQUEST_ACCESSOR_METHODS: frozenset[str] = frozenset({"get", "getlist"})
+# read() is here for uploads: request.files["model"].read() returns the bytes the user sent.
+_REQUEST_ACCESSOR_METHODS: frozenset[str] = frozenset({"get", "getlist", "read"})
 _FASTAPI_PARAM_SOURCES: frozenset[str] = frozenset({"Query", "Body", "Path", "Form", "Header", "Cookie", "File"})
 
 
@@ -488,7 +489,8 @@ class _ScopeWalker:
             tainted_names: Names currently known as user-controlled; empty means none.
 
         Returns:
-            True when a request accessor, standard base64 decoder or format call preserves taint; false keeps the call out of findings.
+            True when a request accessor, an upload read, a standard base64 decoder or a format call preserves taint.
+            False keeps the call out of findings.
         """
         call_target = call_target_name(call)
         # A named sanitizer wins; None means a dynamic call cannot match the allowlist.
@@ -521,7 +523,7 @@ class _ScopeWalker:
             tainted_names: Names already marked as user-controlled. An empty set still allows recognized request sources to qualify.
 
         Returns:
-            True for get_json, get_data or body on a recognized request object, or get or getlist on a tainted receiver.
+            True for get_json, get_data or body on a recognized request object, or get, getlist or read on a tainted receiver.
             False leaves the call subject to the other call taint rules.
         """
         # Bare functions have no receiver that can be tied to the user's request data.

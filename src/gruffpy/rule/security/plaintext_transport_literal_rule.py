@@ -239,7 +239,7 @@ def _remote_http_host(url: ast.expr, values: _UrlBindings) -> str | None:
     Returns:
         The lower-case host; None for another scheme, a host the literal text does not hold, or a local-only host.
     """
-    text = _leading_text(url, values, _MAX_NAME_HOPS)
+    text = _url_text(url, values, _MAX_NAME_HOPS)
     if text is None:
         return None
     host = _http_literal_host(text)
@@ -248,35 +248,55 @@ def _remote_http_host(url: ast.expr, values: _UrlBindings) -> str | None:
     return host
 
 
-def _leading_text(expression: ast.expr, values: _UrlBindings, hops: int) -> str | None:
-    """Return the literal text an expression starts with.
+def _url_text(expression: ast.expr, values: _UrlBindings, hops: int) -> str | None:
+    """Return the text of a URL expression, with one placeholder brace for each part that is not literal.
 
     Args:
-        expression: URL expression or part of one.
+        expression: URL expression passed to the client.
         values: Local and module assignments available at the expression.
-        hops: How many more names may be followed.
+        hops: How many names may be followed.
 
     Returns:
-        The text of a string literal, of an f-string's literal first part, of the left side of ``+`` or ``%``, of a literal
-        ``.format()`` receiver, or of a name's value at the point of use; None when the start is not literal text. Text that
-        an f-string or ``+`` continues ends in a placeholder brace, so a host cut short there never reads as complete.
+        The text of a string literal, an f-string, a ``+`` chain, the left side of ``%``, a literal ``.format()`` receiver,
+        or a name's value at the point of use. Each interpolated or non-literal part becomes ``{``, so a host cut short
+        there never reads as complete. None when the expression does not start with literal text.
+    """
+    appended: list[str] = []
+    # Follow the left side in a loop, because a long concatenation nests deeper than Python's recursion limit allows.
+    while True:
+        if isinstance(expression, ast.BinOp) and isinstance(expression.op, ast.Add):
+            text = _literal_text(expression.right)
+            appended.append("{" if text is None else text)
+            expression = expression.left
+        elif isinstance(expression, ast.BinOp) and isinstance(expression.op, ast.Mod):
+            expression = expression.left
+        elif isinstance(expression, ast.Call) and isinstance(expression.func, ast.Attribute) and expression.func.attr == "format":
+            expression = expression.func.value
+        elif isinstance(expression, ast.Name) and hops > 0:
+            value = values.value_at(expression)
+            if value is None:
+                return None
+            expression, hops = value, hops - 1
+        else:
+            break
+    start = _literal_text(expression)
+    return None if start is None else start + "".join(reversed(appended))
+
+
+def _literal_text(expression: ast.expr) -> str | None:
+    """Return the text of a string literal, or of an f-string that starts with literal text.
+
+    Args:
+        expression: One part of a URL expression.
+
+    Returns:
+        The literal's text. For an f-string, its text with ``{`` in place of each interpolated value, which keeps what follows
+        a value, such as ``@localhost`` after a password. None for anything else, including an f-string that starts with a value.
     """
     if isinstance(expression, ast.Constant):
         return expression.value if isinstance(expression.value, str) else None
-    if isinstance(expression, ast.JoinedStr):
-        first = _leading_text(expression.values[0], values, hops) if expression.values else None
-        return first + "{" if first is not None and len(expression.values) > 1 else first
-    if isinstance(expression, ast.BinOp) and isinstance(expression.op, ast.Add):
-        left = _leading_text(expression.left, values, hops)
-        return left + "{" if left is not None else None
-    if isinstance(expression, ast.BinOp) and isinstance(expression.op, ast.Mod):
-        return _leading_text(expression.left, values, hops)
-    if isinstance(expression, ast.Call) and isinstance(expression.func, ast.Attribute) and expression.func.attr == "format":
-        return _leading_text(expression.func.value, values, hops)
-    if isinstance(expression, ast.Name) and hops > 0:
-        value = values.value_at(expression)
-        if value is not None:
-            return _leading_text(value, values, hops - 1)
+    if isinstance(expression, ast.JoinedStr) and expression.values and isinstance(expression.values[0], ast.Constant):
+        return "".join(part.value if isinstance(part, ast.Constant) and isinstance(part.value, str) else "{" for part in expression.values)
     return None
 
 
@@ -284,7 +304,7 @@ def _http_literal_host(text: str) -> str | None:
     """Return the host written in ``http://`` URL text, without user information or port.
 
     Args:
-        text: Literal text the URL starts with.
+        text: URL text, with ``{`` where a part is not literal.
 
     Returns:
         The lower-case host; None for another scheme, an empty host, or a host built from a placeholder.

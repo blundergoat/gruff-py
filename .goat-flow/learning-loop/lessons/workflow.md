@@ -1,6 +1,6 @@
 ---
 category: workflow
-last_reviewed: 2026-12-06
+last_reviewed: 2026-12-13
 ---
 
 ## Lesson: name test files for the contract they exercise
@@ -333,3 +333,26 @@ checkboxes, proof, and regression note. The replacement milestone can then
 enter human review without creating two active boundaries. Run strict plan
 validation after every status transition, not only when the plan is first
 written.
+
+## Lesson: Compare each shortened claim with its source before reporting a prose cut
+
+**Created:** 2026-12-13
+**Decision changed:** After merging bullets or dropping clauses to shorten prose, read every revised claim against the claim it came from before reporting the cut; word, heading and marker counts are not proof that meaning survived.
+**Trigger phase:** ACT
+**Caught at:** VERIFY
+**Incident count:** 1
+**Latest occurrence:** 2026-12-13
+
+**Prevention:** When a rewrite merges entries or drops clauses, check each revised claim against its source. Merged items must share the consequence the new sentence states. Exact identifiers stay exact. An instruction with alternatives keeps every alternative. A range keeps both bounds. Scope and severity qualifiers stay unless dropping them is a deliberate omission. "No longer reports X" must not become "reports only Y". A diff of backticked identifiers that are new to the revision is a cheap partial check, but it misses drift in plain words.
+
+**Incident:** A `/goat-clarity` request asked for `CHANGELOG.md` to be about 70% shorter. The second pass cut 70.8% of the words (measured 2026-12-13) and kept all 10 release headings and 28 of the 29 `BREAKING:` bullets (two `0.3.0` removals now share one bullet). Reading it bullet by bullet against the original still turned up meaning changes:
+
+- A NUL-byte fix, which added a missing diagnostic above the scan budget, was merged into a line saying such files get a `parse-error` diagnostic "instead of crashing". They never crashed.
+- zizmor's `ignore[unpinned-uses]` and `ignore[dangerous-triggers]` became `ignore[...]`, implying that any zizmor ignore suppresses findings.
+- "run `gruff-py init --force` for YAML or add the schema line to TOML" lost its TOML branch, so it told TOML users to run the YAML fix.
+- "over the limit but under `1.5x`" became "under 1.5 times their limit", which takes in values that never report.
+- "no longer reports file- or project-level findings in files outside the selected changes" became "reports only findings in the selected changes".
+
+The identifier diff flagged only the `ignore[...]` change; the rest surfaced only in the side-by-side read. All were corrected before delivery.
+
+**Evidence:** `CHANGELOG.md` (search: "Python source with a NUL byte gets a `parse-error` diagnostic") holds the separated NUL-byte line. The comparison method is `.goat-flow/skill-docs/playbooks/writing-fidelity-audit.md` (search: "## Compare in Both Directions").

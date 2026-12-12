@@ -23,6 +23,7 @@ from gruffpy.rule.security._security_node_helper import (
     call_keyword,
     is_false_constant,
     qualified_call_name,
+    scope_bound_names,
     scopes_with_imports,
 )
 
@@ -175,11 +176,13 @@ def _claims_reach_only_logging(call: ast.Call, nodes: list[ast.AST]) -> bool:
         nodes: Nodes of the decode's scope.
 
     Returns:
-        True when the call itself is a logging argument, or it is assigned to a name that is read only inside logging-call
-        arguments, or never read. False when its result is used any other way.
+        True when the call itself is a logging argument, its result is discarded, or it is assigned to a name that is read
+        only inside logging-call arguments, or never read. False when its result is used any other way, including by a
+        function or class nested in the scope.
     """
     logged = _logged_node_ids(nodes)
-    if id(call) in logged:
+    # A decode written as its own statement returns claims that nothing reads.
+    if id(call) in logged or any(isinstance(node, ast.Expr) and node.value is call for node in nodes):
         return True
     names: list[str] = []
     for node in nodes:
@@ -190,7 +193,30 @@ def _claims_reach_only_logging(call: ast.Call, nodes: list[ast.AST]) -> bool:
     if not names:
         return False
     reads = [node for node in nodes if isinstance(node, ast.Name) and node.id in names and isinstance(node.ctx, ast.Load)]
-    return all(id(read) in logged for read in reads)
+    if not all(id(read) in logged for read in reads):
+        return False
+    nested_scopes = (node for node in nodes if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef))
+    return not any(_nested_scope_uses(nested, names) for nested in nested_scopes)
+
+
+def _nested_scope_uses(scope: ast.AST, names: list[str]) -> bool:
+    """Return whether a nested function or class reads the enclosing scope's claims outside a logging call.
+
+    Args:
+        scope: Function or class defined in the scope that decoded the claims.
+        names: Names the claims were assigned to in that enclosing scope.
+
+    Returns:
+        True for a read such as ``return claims["sub"]`` in a closure. False when every read is a logging argument, or when
+        the nested code binds the name itself, as a parameter called ``claims`` does.
+    """
+    inner = [node for node in ast.walk(scope) if node is not scope]
+    shadowed = scope_bound_names(inner)
+    logged = _logged_node_ids(inner)
+    return any(
+        isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load) and node.id in names and node.id not in shadowed and id(node) not in logged
+        for node in inner
+    )
 
 
 def _logged_node_ids(nodes: list[ast.AST]) -> set[int]:

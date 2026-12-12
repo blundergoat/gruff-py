@@ -6,6 +6,7 @@ Ambiguous imports give rules no library to attribute the call to.
 """
 
 import ast
+from collections import Counter
 from collections.abc import Iterator, Mapping
 
 from gruffpy.parser.node_index import walk_nodes
@@ -415,6 +416,23 @@ def scope_nodes(scope: ast.AST) -> list[ast.AST]:
         if not isinstance(node, _SCOPE_ROOTS):
             pending.extend(reversed(list(ast.iter_child_nodes(node))))
     return found
+
+
+def names_bound_without_value(nodes: list[ast.AST], assignments: Mapping[str, list[ast.expr]]) -> frozenset[str]:
+    """Find the names a scope also binds in a way scope_assignments records no value for.
+
+    Tuple unpacking, a loop target, an augmented assignment and ``except ... as`` are examples. The recorded values of
+    such a name do not say everything it can hold, as in ``expected = ""`` followed by ``_, expected = header.split("=")``.
+
+    Args:
+        nodes: Nodes of one scope, as scope_nodes lists them.
+        assignments: The values scope_assignments recorded for the same nodes.
+
+    Returns:
+        Each name with more bindings in the scope than recorded values.
+    """
+    bindings = Counter(name for node in nodes if (name := _bound_name(node)) is not None)
+    return frozenset(name for name, count in bindings.items() if count > len(assignments.get(name, ())))
 
 
 def scope_assignments(nodes: list[ast.AST]) -> dict[str, list[ast.expr]]:

@@ -293,6 +293,23 @@ def test_metadata_only_changes_select_surviving_files_without_inventing_lines() 
     assert changed.whole_files == frozenset({"new.py"})
 
 
+@pytest.mark.parametrize("marker", ["Binary files a/app.py and b/app.py differ\n", "GIT binary patch\nliteral 12\nKcmZQzU|?Wi00961\n\n"])
+def test_binary_change_selects_the_whole_file(marker: str) -> None:
+    """Select a file in full when Git prints its change without text hunks, as it does for source holding a NUL byte.
+
+    Args:
+        marker: The lines Git prints in place of hunks for a binary change.
+
+    Returns:
+        None. Checks that the file is changed and covered in full.
+    """
+    patch = "diff --git a/app.py b/app.py\nindex c8f94f6..2cf75e2 100644\n" + marker
+    validate_stdin_patch(patch)
+    changed = parse_unified_diff("stdin", patch)
+    assert changed.changed_files == ("app.py",)
+    assert changed.whole_files == frozenset({"app.py"})
+
+
 def test_quoted_diff_path_is_decoded_without_the_b_prefix() -> None:
     """Decode a C-quoted, octal-escaped diff path to its UTF-8 name without the b/ prefix.
 
@@ -567,6 +584,22 @@ def test_stdin_rejects_unfinished_file_after_a_complete_change(tail: str) -> Non
         validate_stdin_patch("--- a/app.py\n+++ b/app.py\n@@ -1 +1 @@\n-old\n+new\n" + tail)
 
 
+@pytest.mark.parametrize(("old_prefix", "new_prefix"), [("i", "w"), ("c", "i"), ("c", "w")])
+def test_stdin_refuses_a_patch_with_mnemonic_prefixes(old_prefix: str, new_prefix: str) -> None:
+    """Refuse a piped patch written under diff.mnemonicPrefix, whose paths would match no project file and pass as clean.
+
+    Args:
+        old_prefix: Letter Git wrote before the old path.
+        new_prefix: Letter Git wrote before the new path.
+
+    Returns:
+        None. Expects a diagnostic that names the prefixes to pipe instead.
+    """
+    patch = f"diff --git {old_prefix}/app.py {new_prefix}/app.py\n--- {old_prefix}/app.py\n+++ {new_prefix}/app.py\n@@ -1 +1 @@\n-old\n+new\n"
+    with pytest.raises(ValueError, match="--src-prefix=a/ --dst-prefix=b/"):
+        validate_stdin_patch(patch)
+
+
 @pytest.mark.parametrize("change", ["rename", "chmod", "delete"])
 def test_staged_metadata_change_refuses_overlapping_worktree_edit(tmp_path: Path, change: str) -> None:
     """Reject unstaged content edits even when the staged change supplied no text hunks.
@@ -592,3 +625,41 @@ def test_staged_metadata_change_refuses_overlapping_worktree_edit(tmp_path: Path
     target.write_text("OTHER = 2\n")
     with pytest.raises(ValueError, match="also has unstaged edits"):
         changed_regions_from_git(tmp_path, "staged", ())
+
+
+def test_staged_directory_replacing_a_file_is_not_an_unstaged_edit(tmp_path: Path) -> None:
+    """Accept a fully staged change that replaces a tracked file with a directory of the same name.
+
+    Args:
+        tmp_path: Temporary repository where other.py becomes a package directory.
+
+    Returns:
+        None. Checks that the staged comparison selects the new file inside the directory.
+    """
+    _repository_with_staged_sample(tmp_path)
+    subprocess.run(["git", "rm", "-q", "other.py"], cwd=tmp_path, check=True)
+    (tmp_path / "other.py").mkdir()
+    (tmp_path / "other.py" / "__init__.py").write_text("OTHER = 2\n")
+    subprocess.run(["git", "add", "other.py"], cwd=tmp_path, check=True)
+    changed = changed_regions_from_git(tmp_path, "staged", ())
+    assert "other.py/__init__.py" in changed.changed_files
+
+
+@pytest.mark.parametrize("mode", ["working-tree", "staged", "unstaged", "HEAD"])
+def test_git_diff_modes_ignore_the_users_prefix_setting(tmp_path: Path, mode: str) -> None:
+    """Read the same changed file when the user's Git configuration replaces the a/ and b/ path prefixes.
+
+    Args:
+        tmp_path: Temporary repository configured with diff.mnemonicPrefix.
+        mode: Git comparison whose patch is parsed.
+
+    Returns:
+        None. Checks that the changed file is keyed by its project path, without a prefix.
+    """
+    _repository_with_staged_sample(tmp_path)
+    subprocess.run(["git", "config", "diff.mnemonicPrefix", "true"], cwd=tmp_path, check=True)
+    # The helper leaves the edit staged; the unstaged comparison needs one that is not.
+    if mode == "unstaged":
+        (tmp_path / "sample.py").write_text("VALUE = 3\n")
+    changed = changed_regions_from_git(tmp_path, mode, ("sample.py",))
+    assert changed.changed_files == ("sample.py",)

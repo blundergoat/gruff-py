@@ -1033,7 +1033,11 @@ def _load_analysis_config(
     loader = ConfigLoader(project_root, config, strict=strict_config)
     loaded_config, source = loader.load(config_path)
 
-    return loaded_config, str(source) if source is not None else None, [], loader.warnings
+    if source is None:
+        return loaded_config, None, [], loader.warnings
+    # A relative --config path is read from the launch directory, so record its full location.
+    # Reports name it relative to the project root, which may be a different directory.
+    return loaded_config, str(source if source.is_absolute() else Path.cwd() / source), [], loader.warnings
 
 
 def _parse_sources(

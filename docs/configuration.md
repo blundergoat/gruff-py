@@ -333,7 +333,7 @@ contract, not a general exemption for short names.
 
 ## Retired Rule Options (`0.6.0`)
 
-`naming.boolean-prefix` (including `acceptedBooleanNames`) and `security.unsanitized-markdown-interpolation` (including `labelSanitizers` and `urlSanitizers`) were retired in 0.6.0. Delete their settings, selections, and inline `# gruff: disable=` comments — selections and inline suppressions naming a retired ID exit `2`, while obsolete `rules:` blocks warn by default or fail under `--strict-config`.
+`naming.boolean-prefix` (including `acceptedBooleanNames`) and `security.unsanitized-markdown-interpolation` (including `labelSanitizers` and `urlSanitizers`) were retired in 0.6.0. Delete their settings, selections, and inline `# gruff: disable=` comments — selections naming a retired ID exit `2`, while inline suppressions warn (`suppression-unknown-rule`, since `0.7.0`) and obsolete `rules:` blocks warn by default or fail under `--strict-config`.
 
 ## Tooling And Evaluation Paths
 

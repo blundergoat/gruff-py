@@ -182,7 +182,7 @@ def _extract_reason(body: str, directive_end: int) -> str:
 
     Returns:
         Stripped rationale text; an empty string when nothing follows, when only another tool directive follows after a comma, or when a second
-        `#` directly follows and leads to nothing but further ignore comments.
+        `#` directly follows and leads to nothing but further ignore comments. Text after such further ignore comments is the rationale.
     """
     tail = body[directive_end:].strip()
     # Nothing after the directive means the developer left a bare suppression with no rationale.
@@ -192,10 +192,20 @@ def _extract_reason(body: str, directive_end: int) -> str:
     # A trailing `# ...` (for example `# type: ignore[arg-type]  # urllib3#3072`) carries the rationale after `#`.
     if second_comment is not None:
         rationale = tail[second_comment.end() :].strip()
-        # With no text between the directive and that `#`, a second comment made only of ignore comments leaves the directive unexplained.
-        if second_comment.start() == 0 and _is_only_ignore_comments(rationale):
-            return ""
-        return rationale
+        # With no text between the directive and that `#`, ignore comments at the start of the second comment explain nothing.
+        return _reason_after_ignore_comments(rationale) if second_comment.start() == 0 else rationale
+    return _without_separator(tail)
+
+
+def _without_separator(tail: str) -> str:
+    """Drop the separator developers place between a directive and its explanation.
+
+    Args:
+        tail: Stripped, non-empty text that follows a directive in the same comment.
+
+    Returns:
+        The text after a leading `,`, `--`, `-` or `:`; empty when a comma leads only to another tool's directive.
+    """
     # A comma may introduce another tool directive (`# noqa:F401, isort:skip`), which must not count as a reason.
     if tail.startswith(","):
         remainder = tail[1:].strip()
@@ -210,18 +220,18 @@ def _extract_reason(body: str, directive_end: int) -> str:
     return tail
 
 
-def _is_only_ignore_comments(second_comment_text: str) -> bool:
-    """Tell whether a second comment holds nothing but further ignore comments.
+def _reason_after_ignore_comments(second_comment_text: str) -> str:
+    """Return what a second comment says once the ignore comments it starts with are set aside.
 
-    Two ignore comments on one line, such as a mypy comment followed by a ty comment, explain nothing about each other. Any other text beside
-    them, such as a reason, keeps the second comment as the rationale.
+    Two ignore comments on one line, such as a mypy comment followed by a ty comment, explain nothing about each other. Only the text after
+    them can be a reason, so `# ty: ignore[invalid-assignment] -- fix` leaves `fix`.
 
     Args:
         second_comment_text: Stripped text that follows the second `#` of a comment.
 
     Returns:
-        True when the text is one ignore comment matched by `_DIRECTIVE_PATTERNS`, or several separated by `#`, with nothing else; False for
-        empty text and for text that holds anything more.
+        The text unchanged when it does not start with an ignore comment matched by `_DIRECTIVE_PATTERNS`. Otherwise the text after the
+        leading ignore comments and any separator, which is empty when nothing else follows.
     """
     remaining = second_comment_text
     # Each pass consumes one ignore comment and the `#` after it, so a long run of them costs no call depth.
@@ -229,13 +239,13 @@ def _is_only_ignore_comments(second_comment_text: str) -> bool:
         matches = (pattern.match(remaining) for pattern in _DIRECTIVE_PATTERNS)
         match = next((found for found in matches if found is not None), None)
         if match is None:
-            return False
+            break
         remaining = remaining[match.end() :].strip()
-        # Text that follows an ignore comment without a new `#` is a reason or another tool's directive, not an ignore comment.
+        # Text that follows an ignore comment without a new `#` is the reason given for the whole run.
         if remaining and not remaining.startswith("#"):
-            return False
+            return _without_separator(remaining)
         remaining = remaining.removeprefix("#").strip()
-    return bool(second_comment_text)
+    return remaining
 
 
 def _is_substantive_reason(reason: str) -> bool:

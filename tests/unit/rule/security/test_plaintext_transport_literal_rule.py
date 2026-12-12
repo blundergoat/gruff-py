@@ -40,6 +40,13 @@ _REPORTED = (
     ("percent-format", "def send(path):\n    requests.get('http://example.com/%s' % path)\n", "example.com", "requests.get"),
     ("format-method", "def send(path):\n    requests.get('http://example.com/{}'.format(path))\n", "example.com", "requests.get"),
     ("user-info-and-port", "def send():\n    requests.get('http://user:pw@example.com:8080/x')\n", "example.com", "requests.get"),
+    (
+        "interpolated-credentials-before-a-remote-host",
+        "def send(pw):\n    requests.get(f'http://user:{pw}@example.com/x')\n",
+        "example.com",
+        "requests.get",
+    ),
+    ("interpolated-port", "def send(port):\n    requests.get(f'http://example.com:{port}/x')\n", "example.com", "requests.get"),
     ("upper-case-scheme", "def send():\n    requests.get('HTTP://Example.COM/x')\n", "example.com", "requests.get"),
     (
         "later-https-reassignment",
@@ -75,6 +82,9 @@ _QUIET = (
     ("host-from-variable", "def send(host):\n    requests.get('http://' + host + '/x')\n"),
     ("host-from-f-string", "def send(host):\n    requests.post(f'http://{host}/x')\n"),
     ("host-cut-short-by-f-string", "def send(domain):\n    requests.get(f'http://api.{domain}/x')\n"),
+    ("interpolated-password-before-localhost", "def send(pw):\n    requests.get(f'http://admin:{pw}@localhost/api')\n"),
+    ("concatenated-password-before-localhost", "def send(pw):\n    requests.get('http://admin:' + pw + '@localhost/api')\n"),
+    ("host-continued-by-a-variable", "def send(suffix):\n    requests.get('http://example.com' + suffix)\n"),
     ("not-sent", "def show():\n    print('http://example.com is a page')\n"),
     ("unknown-receiver", "def send(other):\n    other.get('http://example.com')\n"),
     ("parameter-shadows-url", "def send(API):\n    requests.get(API)\n"),
@@ -117,3 +127,18 @@ def test_encrypted_local_or_unknown_request_stays_quiet(source: str) -> None:
         None. Checks that no finding is reported.
     """
     assert PlaintextTransportLiteralRule().analyse(make_unit(_HEADER + source), default_ctx()) == []
+
+
+def test_concatenation_past_the_recursion_limit_is_still_read() -> None:
+    """Report a URL built through three names of 400 concatenated terms each, which together nest deeper than the recursion limit.
+
+    Returns:
+        None. Checks that the remote host at the start of the first literal is reported.
+    """
+    terms = " + p" * 400
+    chain = "".join(f"    u{index} = u{index - 1}{terms}\n" for index in range(1, 3))
+    source = f"def send(p):\n    u0 = 'http://example.com/'{terms}\n{chain}    requests.get(u2)\n"
+
+    findings = PlaintextTransportLiteralRule().analyse(make_unit(_HEADER + source), default_ctx())
+
+    assert [(finding.metadata["host"], finding.metadata["sink"]) for finding in findings] == [("example.com", "requests.get")]

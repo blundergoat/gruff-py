@@ -18,7 +18,7 @@ from click.shell_completion import get_completion_class
 
 import gruffpy.cli_dashboard as dashboard_cli
 from gruffpy.analysis.analysis_run_request import AnalysisRunRequest
-from gruffpy.analysis.baseline import BaselineOptions
+from gruffpy.analysis.baseline import DEFAULT_BASELINE_FILENAME, BaselineOptions
 from gruffpy.analysis.report import AnalysisReport, MachineReportContext
 from gruffpy.analysis.run_diagnostic import RunDiagnostic
 from gruffpy.analysis.runner import run_analysis
@@ -43,6 +43,7 @@ from gruffpy.cli_options import (
     report_command as _report_command,
     summary_command as _summary_command,
     was_fail_on_set_on_cli,
+    was_generate_baseline_bare,
 )
 from gruffpy.cli_state import CliState, state as _state
 from gruffpy.cli_summary import summary_text
@@ -199,6 +200,7 @@ class _AnalysisCliRequest:
     exclude_rule: tuple[str, ...]
     baseline_path: Path | None
     generate_baseline_path: Path | None
+    is_generate_baseline_bare: bool
     migrate_baseline_path: Path | None
     force_baseline_overwrite: bool
     should_skip_baseline: bool
@@ -733,6 +735,7 @@ def _analysis_request(
         fail_on_new=bool(kwargs.get("fail_on_new", False)),
         baseline_path=_first_present_path(kwargs, ("baseline", "baseline_path")),
         generate_baseline_path=_resolve_generate_baseline_path(kwargs),
+        is_generate_baseline_bare=was_generate_baseline_bare(),
         migrate_baseline_path=cast(Path | None, kwargs.get("migrate_baseline_path")),
         force_baseline_overwrite=cast(bool, kwargs.get("force_baseline_overwrite", False)),
         should_skip_baseline=cast(bool, kwargs.get("no_baseline", False)),
@@ -858,6 +861,7 @@ def _summary_analysis_request(
         exclude_rule=(),
         baseline_path=None,
         generate_baseline_path=None,
+        is_generate_baseline_bare=False,
         migrate_baseline_path=None,
         force_baseline_overwrite=False,
         should_skip_baseline=True,
@@ -1074,6 +1078,22 @@ def _targets_for_root(project_root: Path, paths: tuple[str, ...]) -> tuple[str, 
     return tuple(raw_path if Path(raw_path).is_absolute() else str(working_directory / raw_path) for raw_path in paths)
 
 
+def _generate_baseline_path_for_root(project_root: Path, request: _AnalysisCliRequest) -> Path | None:
+    """Choose where a generated baseline is written, as a path read against the project root.
+
+    Args:
+        project_root: Root chosen by ``_project_root_from_targets``.
+        request: Settings holding the destination and whether the user typed one.
+
+    Returns:
+        The default filename in the project root for the bare flag, where later scans apply it automatically.
+        A typed destination names the same file it names from the launch directory. None when no baseline was requested.
+    """
+    if request.is_generate_baseline_bare and request.generate_baseline_path == Path(DEFAULT_BASELINE_FILENAME):
+        return request.generate_baseline_path
+    return _path_for_root(project_root, request.generate_baseline_path)
+
+
 def _path_for_root(project_root: Path, path: Path | None) -> Path | None:
     """Rewrite a typed file path, such as ``--baseline``, so that read against the project root it names the same file.
 
@@ -1147,7 +1167,7 @@ def _run_analysis_for_cli(request: _AnalysisCliRequest) -> AnalysisReport:
                 display_filter=display_filter,
                 baseline=BaselineOptions(
                     apply_path=_path_for_root(project_root, request.baseline_path),
-                    generate_path=_path_for_root(project_root, request.generate_baseline_path),
+                    generate_path=_generate_baseline_path_for_root(project_root, request),
                     disabled=request.should_skip_baseline,
                     migrate_path=_path_for_root(project_root, request.migrate_baseline_path),
                     force_overwrite=request.force_baseline_overwrite,

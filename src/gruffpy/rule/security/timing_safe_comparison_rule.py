@@ -24,6 +24,7 @@ from gruffpy.rule.definition import RuleDefinition
 from gruffpy.rule.rule import Rule
 from gruffpy.rule.security._security_node_helper import (
     import_aliases,
+    names_bound_without_value,
     qualified_call_name,
     scope_assignments,
     scope_nodes,
@@ -105,7 +106,7 @@ class TimingSafeComparisonRule(Rule):
         module = _ModuleFacts.from_tree(unit.tree)
         findings: list[Finding] = []
         for scope, nodes, aliases in scopes_with_imports(unit.tree):
-            digests = _ScopeDigests(module, scope_assignments(nodes), _parameter_names(scope), aliases, reads_helpers=True)
+            digests = _ScopeDigests(module, nodes, _parameter_names(scope), aliases, reads_helpers=True)
             for node in nodes:
                 if isinstance(node, ast.Compare):
                     try:
@@ -146,7 +147,10 @@ class _ModuleFacts:
         """
         nodes = scope_nodes(tree)
         assignments = scope_assignments(nodes)
-        constants = frozenset(name for name, values in assignments.items() if all(isinstance(value, ast.Constant) for value in values))
+        rebound = names_bound_without_value(nodes, assignments)
+        constants = frozenset(
+            name for name, values in assignments.items() if name not in rebound and all(isinstance(value, ast.Constant) for value in values)
+        )
         body = tree.body if isinstance(tree, ast.Module) else []
         functions = {statement.name: statement for statement in body if isinstance(statement, ast.FunctionDef | ast.AsyncFunctionDef)}
         return cls(aliases=import_aliases(nodes), constants=constants, functions=functions)
@@ -169,7 +173,7 @@ class _ModuleFacts:
         if function is None:
             return _NO_DIGEST
         nodes = scope_nodes(function)
-        digests = _ScopeDigests(self, scope_assignments(nodes), _parameter_names(function), import_aliases(nodes, self.aliases), reads_helpers=False)
+        digests = _ScopeDigests(self, nodes, _parameter_names(function), import_aliases(nodes, self.aliases), reads_helpers=False)
         returned = (node.value for node in nodes if isinstance(node, ast.Return) and node.value is not None)
         kind = max((digests.kind_of(value) for value in returned), default=_NO_DIGEST)
         self.helper_kinds[name] = kind
@@ -185,17 +189,17 @@ class _ScopeDigests:
     def __init__(
         self,
         module: _ModuleFacts,
-        assignments: Mapping[str, list[ast.expr]],
+        nodes: list[ast.AST],
         parameters: frozenset[str],
         aliases: Mapping[str, str],
         *,
         reads_helpers: bool,
     ) -> None:
-        """Hold one scope's assignments and parameters.
+        """Read one scope's assignments and hold them with its parameters.
 
         Args:
             module: Facts about the enclosing module.
-            assignments: Values the scope assigns to each plain name.
+            nodes: Nodes of the scope, as scope_nodes lists them.
             parameters: The scope's parameter names, which are never constants.
             aliases: Imported names visible at calls in this scope.
             reads_helpers: Whether a call to a top-level function is judged from that function's body; False inside a helper.
@@ -204,7 +208,9 @@ class _ScopeDigests:
             None. Name kinds are judged on first use.
         """
         self._module = module
-        self._assignments = assignments
+        self._assignments = scope_assignments(nodes)
+        # A name also bound by unpacking, a loop or an augmented assignment can hold a value no recorded assignment shows.
+        self._rebound = names_bound_without_value(nodes, self._assignments)
         self._parameters = parameters
         self._aliases = aliases
         self._reads_helpers = reads_helpers
@@ -317,17 +323,18 @@ class _ScopeDigests:
         return _NO_DIGEST
 
     def _is_constant(self, expression: ast.expr) -> bool:
-        """Return whether a compared value is a literal, or a non-parameter name bound only to literals.
+        """Return whether a compared value is a literal, or a non-parameter name every binding of which is a literal.
 
         Args:
             expression: One side of a comparison.
 
         Returns:
             True for a literal such as ``None`` or ``""``, or a name every one of whose assignments in reach is a literal.
+            False for a name the scope also binds another way, such as ``_, expected = header.split("=")``.
         """
         if isinstance(expression, ast.Constant):
             return True
-        if not isinstance(expression, ast.Name) or expression.id in self._parameters:
+        if not isinstance(expression, ast.Name) or expression.id in self._parameters or expression.id in self._rebound:
             return False
         if expression.id in self._assignments:
             return all(isinstance(value, ast.Constant) for value in self._assignments[expression.id])

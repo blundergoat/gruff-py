@@ -92,6 +92,20 @@ _REPORTED = (
         "==",
     ),
     (
+        "literal-default-rebound-by-unpacking-is-not-constant",
+        "def check(body, header):\n    expected = ''\n    if '=' in header:\n        _, expected = header.split('=', 1)\n"
+        "    return hmac.new(SECRET, body, hashlib.sha256).hexdigest() == expected\n",
+        "hmac",
+        "==",
+    ),
+    (
+        "literal-default-rebound-by-a-loop-is-not-constant",
+        "def check(body, headers):\n    expected = ''\n    for expected in headers:\n        pass\n"
+        "    return hmac.new(SECRET, body, hashlib.sha256).hexdigest() == expected\n",
+        "hmac",
+        "==",
+    ),
+    (
         "method-scope",
         "class Hook:\n    def check(self, body, header):\n        return hmac.new(SECRET, body, 'sha256').hexdigest() == header\n",
         "hmac",

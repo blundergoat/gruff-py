@@ -1,6 +1,6 @@
 ---
 category: cli
-last_reviewed: 2026-12-04
+last_reviewed: 2026-12-13
 ---
 
 ## Footgun: Click optional-value options + variadic positionals stay tempting
@@ -57,6 +57,22 @@ The runner makes the scope decision in `src/gruffpy/analysis/runner.py` (search:
 Git prefixes each patch line with one marker, so a source line `++ x` prints as `+++ x` and `-- x` as `--- x`. Before 2026-12-04, gruff-py checked every line for a file header first. An added `++ x` line registered a file named `x`, and the file's later hunks were recorded under `x`, so their findings went unreported. The modes where gruff-py runs Git ask for zero context lines and had the fault too.
 
 `parse_unified_diff` in `src/gruffpy/analysis/changed_region.py` (search: `if _did_consume_hunk_line(line, state, ranges_by_file):`) now reads an open hunk's body first. The regressions are in `tests/unit/analysis/test_changed_region.py` (search: `def test_added_line_that_looks_like_a_file_header_stays_in_its_file` and `delete-dash-three-context`).
+
+## Footgun: Git config can change diff path prefixes
+
+**Status:** active | **Created:** 2026-12-13 | **Evidence:** ACTUAL_MEASURED
+**Decision changed:** Before changing or trusting how gruff-py reads Git diff paths, check the result with `diff.mnemonicPrefix` and `diff.noprefix` set.
+**Trigger phase:** ACT
+**Caught at:** VERIFY
+**hallucination-risk:** high
+
+**Prevention:** Do not assume Git writes `a/` and `b/` before diff paths. A plain `git diff` applies the user's Git config, and `diff.mnemonicPrefix` swaps those prefixes for letters such as `c/`, `i/` and `w/` (commit, index, work tree). Every `git diff` call whose patch gruff-py parses must pass `--src-prefix=a/ --dst-prefix=b/`. Test any change to diff-path parsing in a fixture repository with each option set. Before accepting a diff-scoped run that analysed 0 files as clean, read the raw `git diff` headers.
+
+On 2026-12-13, manual QA of 0.7.0 at `4b9ff96` with Git 2.43.0 staged a shell-injection finding and set `diff.mnemonicPrefix` in the test repository. Git wrote `diff --git c/app.py i/app.py`. `hook --diff staged` analysed 0 files and exited 0 with no findings or diagnostics, and `analyse --diff=staged` and `analyse --diff=working-tree` also exited 0 with no findings. `main` at 0.6.0 gave the same `analyse` result, so the gap predates the hook's `staged` selector. With `diff.noprefix` set, Git wrote `diff --git app.py app.py` and the finding was reported.
+
+`_strip_diff_prefix` in `src/gruffpy/analysis/changed_region.py` (search: `decoded.startswith("a/") or decoded.startswith("b/")`) removes only those two prefixes, so `i/app.py` matches no discovered file and the scan narrows to nothing. `changed_regions_from_git` in the same file (search: `def changed_regions_from_git`) builds the Git commands and passes no prefix option; the hook reaches it through `_hook_changed_regions` in `src/gruffpy/cli_hook.py`. The same check means a path whose first directory is `a` or `b` would lose that directory under `diff.noprefix`; that case was read from the code, not run. On 2026-12-13 no test set either option (search `tests/` for `mnemonicPrefix`).
+
+Repaired later on 2026-12-13, uncommitted at the time of writing. The Git-backed modes now pass both prefix options (search: `_GIT_PATCH_OPTIONS`), so the user's config no longer reaches them; `test_git_diff_modes_ignore_the_users_prefix_setting` in `tests/unit/analysis/test_changed_region.py` covers all four modes. A patch piped to `--diff -` is still written by the user's own Git. `validate_stdin_patch` now refuses one whose `diff --git` header uses a mnemonic pair (search: `_MNEMONIC_PREFIX_PAIRS`) with exit `2` instead of passing it as clean. It reads only headers that name one file on both sides, so a patch whose every section is a rename still gets through unrecognised.
 
 ## Resolved Entries
 

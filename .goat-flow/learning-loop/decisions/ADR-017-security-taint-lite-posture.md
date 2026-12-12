@@ -19,6 +19,12 @@ YAML rule's explicit unsafe loads, and its two wrong or unresolved loads read
 repository config files. The review of that change added the raw body,
 `request.get_data()`, an awaited `request.body()` and renamed decoders, because
 the two rules otherwise missed the most direct unsafe loads of request data.
+**Updated:** 2026-12-13 — `read` joined `get` and `getlist` as a call that keeps
+its receiver's taint. The 0.7.0 release review ran
+`pickle.loads(request.files["model"].read())` and got no finding, although
+`pickle.load(request.files["model"])` reported. Reading an upload returns the
+bytes the user sent. `open(<tainted path>).read()` stays untainted, because
+`open` is an unknown call.
 **Ticket/Context:** M35 ships `security.ssrf` and `security.path-traversal`,
 the first gruff-py rules that require source-to-sink reasoning rather than
 single-AST-node pattern matching. Without an explicit posture the helper
@@ -48,7 +54,7 @@ analysis lives in a single module - `src/gruffpy/rule/security/_security_taint_h
    conservative posture - see the trade-off table below).
 4. **Taint propagates through:** `Name` references, `Subscript`,
    `Attribute`, `BinOp(Add | Mod)`, `JoinedStr` (f-string),
-   `<tainted>.format(...)`, `get`/`getlist` only when their receiver is
+   `<tainted>.format(...)`, `get`/`getlist`/`read` only when their receiver is
    already tainted, `await` of a tainted value, and `base64.b64decode`,
    `base64.standard_b64decode` and `base64.urlsafe_b64decode` only when their
    first argument is tainted. A decoder counts under any name a same-file

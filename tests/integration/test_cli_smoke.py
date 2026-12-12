@@ -2371,6 +2371,58 @@ def test_cli_baseline_paths_are_read_from_the_launch_directory(tmp_path: Path, m
     assert baseline["path"] == "base.json"
 
 
+def test_cli_reports_a_launch_directory_config_by_its_project_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Name a config given by a relative path from a subdirectory by where it is in the project.
+
+    Args:
+        tmp_path: Parent of a project whose config sits beside the source file, below the project root.
+        monkeypatch: pytest fixture used to chdir into the project's source directory.
+
+    Returns:
+        None. Checks that the JSON run block names the config under the source directory.
+    """
+    project = tmp_path / "proj"
+    (project / "src").mkdir(parents=True)
+    (project / "pyproject.toml").write_text("")
+    (project / "src" / "custom.yaml").write_text("schemaVersion: gruff-py.config.v0.1\n")
+    (project / "src" / "sample.py").write_text("VALUE = 1\n")
+    monkeypatch.chdir(project / "src")
+
+    result = CliRunner().invoke(main, ["analyse", "--config", "custom.yaml", "--no-baseline", "--fail-on", "none", "--format", "json", "."])
+
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.stdout)["run"]["config"] == "src/custom.yaml"
+
+
+def test_cli_bare_generate_baseline_writes_where_the_next_scan_looks(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Write the default baseline to the project root when the bare flag is used from a subdirectory.
+
+    Args:
+        tmp_path: Parent of a project whose root holds the only project marker.
+        monkeypatch: pytest fixture used to chdir into the project's source directory.
+
+    Returns:
+        None. Checks that the baseline lands in the project root and that the next scan applies it.
+    """
+    project = tmp_path / "proj"
+    (project / "src").mkdir(parents=True)
+    (project / "pyproject.toml").write_text("")
+    (project / "src" / "sample.py").write_text("def probe(rx):\n    return rx + rx\n")
+    monkeypatch.chdir(project / "src")
+    flags = ["--no-config", "--fail-on", "none"]
+
+    generated = CliRunner().invoke(main, ["analyse", *flags, "--generate-baseline", "."])
+    applied = CliRunner().invoke(main, ["analyse", *flags, "--format", "json", "."])
+
+    assert generated.exit_code == 0, generated.output
+    assert (project / "gruff-baseline.json").is_file()
+    assert not (project / "src" / "gruff-baseline.json").exists()
+    assert applied.exit_code == 0, applied.output
+    baseline = json.loads(applied.stdout)["baseline"]
+    assert baseline["applied"] is True
+    assert baseline["newFindings"] == 0
+
+
 def test_cli_summary_default_group_by_keeps_top_rules_block(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Show the top-rules block, and no grouped-by-rule block, in a default text summary.
 

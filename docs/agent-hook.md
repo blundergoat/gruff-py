@@ -67,7 +67,8 @@ and publish them with `baselineStatus: null`.
 
 `--diff -` reads a unified patch from stdin and reports findings on changed
 lines. In a nested project, pipe Git’s default repository-relative diff. Only paths inside the selected project count.
-Plain unified patches without `diff --git` headers use project-relative paths. A valid empty patch selects no lines. When piping a patch, check the
+If your Git config sets `diff.mnemonicPrefix`, pipe `git diff --src-prefix=a/ --dst-prefix=b/`; a patch with Git's `i/` and `w/` style prefixes exits `2`.
+Plain unified patches without `diff --git` headers use project-relative paths. A valid empty patch selects no lines. Only added lines count as changed. A change that only deletes lines marks the line above it, and a file Git shows as binary counts in full. When piping a patch, check the
 producer's exit status (for example, with Bash `set -o pipefail`) and analyze
 the checkout used to generate it. With a piped patch, use
 `--fail-on <severity>` to gate the reported findings. `--fail-on-new` with

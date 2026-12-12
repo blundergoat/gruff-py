@@ -64,6 +64,32 @@ _RETIRED_0_5_RULE_IDS = frozenset(
         "waste.unused-parameter",
     }
 )
+# The 0.6 IDs removed in 0.7.0, also listed in UPGRADING.md.
+_RETIRED_0_6_RULE_IDS = frozenset(
+    {
+        "security.dangerous-function-call",
+        "security.django-raw-sql",
+        "security.github-actions-secrets-in-pr",
+        "security.header-injection",
+        "security.variable-import",
+    }
+)
+
+
+def retired_rule_release(rule_id: str) -> str | None:
+    """Return the release that retired a rule, so feedback can say to remove the ID instead of treating it as a typo.
+
+    Args:
+        rule_id: Rule ID that is not in the current catalogue.
+
+    Returns:
+        The version that removed the rule, such as ``0.7.0``; None for an ID no release retired.
+    """
+    if rule_id in _RETIRED_0_5_RULE_IDS:
+        return "0.6.0"
+    if rule_id in _RETIRED_0_6_RULE_IDS:
+        return "0.7.0"
+    return None
 
 
 @dataclass(frozen=True, slots=True)
@@ -363,8 +389,9 @@ def _rule_id_diagnostic(
     if known_rule_ids is not None and rule_id not in known_rule_ids:
         message = f'Unknown gruff rule id "{rule_id}".'
         # A retired ID keeps the suppression-unknown-rule type, so it gates like a typo; only the advice in the message changes.
-        if rule_id in _RETIRED_0_5_RULE_IDS:
-            message = f'Gruff rule "{rule_id}" was retired in 0.6.0. Remove it from this suppression.'
+        retired_in = retired_rule_release(rule_id)
+        if retired_in is not None:
+            message = f'Gruff rule "{rule_id}" was retired in {retired_in}. Remove it from this suppression.'
         return SuppressionDiagnostic(
             type="suppression-unknown-rule",
             message=message,

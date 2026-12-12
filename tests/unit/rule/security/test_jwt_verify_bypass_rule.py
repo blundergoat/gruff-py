@@ -39,6 +39,12 @@ _REPORTED = (
         "\n\ndef read_json(text):\n    import json as codec\n    return codec.loads(text)\n",
         'options={"verify_signature": False}',
     ),
+    (
+        "claims-read-in-a-nested-function",
+        "def read(token):\n    claims = jwt.decode(token, options={'verify_signature': False})\n\n"
+        "    def subject():\n        return claims['sub']\n\n    return subject()\n",
+        'options={"verify_signature": False}',
+    ),
     ("legacy-verify-flag", "def read(token):\n    data = jwt.decode(token, verify=False)\n    return data['admin']\n", "verify=False"),
     ("jose-unverified-claims", "def read(token):\n    return jose_jwt.get_unverified_claims(token)['role']\n", "get_unverified_claims()"),
     (
@@ -66,6 +72,12 @@ _QUIET = (
         "    logger.warning('rejected %s', claims.get('sub'))\n",
     ),
     ("claims-never-read", "def read(token):\n    claims = jwt.decode(token, options={'verify_signature': False})\n    return None\n"),
+    ("decode-result-discarded", "def read(token):\n    jwt.decode(token, options={'verify_signature': False})\n"),
+    (
+        "nested-function-shadows-the-claims-name",
+        "def read(token):\n    claims = jwt.decode(token, options={'verify_signature': False})\n\n"
+        "    def subject(claims):\n        return claims['sub']\n\n    return subject\n",
+    ),
     ("decode-inside-log-call", "def read(token):\n    print(jwt.decode(token, options={'verify_signature': False}))\n"),
     ("header-only", "def read(token):\n    return jwt.get_unverified_header(token)['kid']\n"),
     ("verified-decode", "def read(token, key):\n    return jwt.decode(token, key, algorithms=['HS256'])\n"),

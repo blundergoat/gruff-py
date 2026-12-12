@@ -607,7 +607,7 @@ _OPTION_DESCRIPTIONS: dict[str, dict[str, str]] = {
     "docs.missing-return-doc": {
         "everyCallable": (
             "When true, underscore-private functions and methods are checked too, and so is an unannotated function that returns or yields "
-            "a value. Off by default."
+            "a value. On by default."
         ),
     },
     "naming.generic-function": {

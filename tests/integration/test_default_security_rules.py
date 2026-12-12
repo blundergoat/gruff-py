@@ -200,13 +200,16 @@ def test_reports_keep_fixture_secrets_out(tmp_path: Path, monkeypatch: pytest.Mo
         output_format: Report format to render.
 
     Returns:
-        None. Checks that neither secret value appears in the rendered report.
+        None. Checks that the report names both secret rules and that neither secret value appears in it.
     """
     monkeypatch.chdir(tmp_path)
     _write_project(tmp_path)
 
     result = CliRunner().invoke(main, ["analyse", "--no-config", "--format", output_format, "app"])
 
-    assert result.exit_code in {0, 1}, result.output
+    assert result.exit_code == 1, result.output
+    # The report must hold both findings, or the two absence checks below would pass on an empty report.
+    assert "sensitive-data.private-key" in result.output
+    assert "security.hardcoded-framework-secret-key" in result.output
     assert _KEY_BODY not in result.output
     assert _FRAMEWORK_SECRET not in result.output

@@ -193,6 +193,7 @@ def parse_unified_diff(source: str, patch: str | bytes) -> ChangedRegionSet:
         Changed regions keyed by the new-side path when available, with an old-side fallback for hunks.
         Only added lines count as changed; a change that only deletes lines is anchored on the new-side line before it.
         Added files get whole-file coverage when a new-side file header supplies or retains a known path.
+        A file Git shows as binary gets whole-file coverage too, because its change has no line numbers.
     """
     text = patch.decode("utf-8", errors="replace") if isinstance(patch, bytes) else patch
     ranges_by_file: dict[str, list[LineRange]] = {}
@@ -221,6 +222,10 @@ def parse_unified_diff(source: str, patch: str | bytes) -> ChangedRegionSet:
 
 # Git header lines that change a file without a text hunk: an added or deleted file, a mode change, a rename, a copy or a binary file.
 _GIT_METADATA_PREFIXES = ("new file mode ", "deleted file mode ", "new mode ", "rename to ", "copy to ", "Binary files ")
+# A Git header whose two sides name one file under different one-letter prefixes, and the pairs diff.mnemonicPrefix writes:
+# commit, index, work tree and object, plus 1 and 2 for --no-index.
+_ONE_FILE_GIT_HEADER = re.compile(r'diff --git ("?)(\w)/(.+)\1 \1(\w)/\3\1')
+_MNEMONIC_PREFIX_PAIRS = frozenset({("c", "i"), ("i", "w"), ("c", "w"), ("o", "w"), ("1", "2")})
 
 
 def changed_regions_from_stdin(project_root: Path, patch: str | bytes) -> ChangedRegionSet:
@@ -270,7 +275,8 @@ def validate_stdin_patch(patch: str | bytes) -> None:
         None when the text is empty or records at least one change.
 
     Raises:
-        ValueError: When non-empty input records no change or a hunk body disagrees with its declared line counts.
+        ValueError: When non-empty input records no change, a hunk body disagrees with its declared line counts,
+            or a Git header uses the path prefixes that diff.mnemonicPrefix writes.
     """
     text = patch.decode("utf-8", errors="replace") if isinstance(patch, bytes) else patch
     # Piping a clean git diff to the hook selects no changes.
@@ -297,6 +303,13 @@ def validate_stdin_patch(patch: str | bytes) -> None:
             # Starting the next file cannot complete the previous file’s unfinished header.
             if expected_patch_part:
                 raise ValueError("incomplete unified diff file section on stdin")
+            # Paths under i/ or w/ match no project file, so the patch would select nothing and pass as clean.
+            header = _ONE_FILE_GIT_HEADER.fullmatch(line)
+            if header is not None and (header.group(2), header.group(4)) in _MNEMONIC_PREFIX_PAIRS:
+                raise ValueError(
+                    "stdin patch uses Git's mnemonic path prefixes (diff.mnemonicPrefix); "
+                    "pipe the output of git diff --src-prefix=a/ --dst-prefix=b/ instead"
+                )
             has_git_header, has_file_pair = True, False
             expected_patch_part = "Git section"
         elif line.startswith("--- "):
@@ -411,7 +424,7 @@ def _did_consume_file_header(
         line: Current line of the unified diff, without its newline.
         state: Current file paths and new-file flag, updated in place.
         changed_files: Paths encountered in the patch, extended by new-side headers.
-        whole_files: New files that should be checked in full, extended in place.
+        whole_files: New files and files Git shows as binary, which are checked in full; extended in place.
 
     Returns:
         True for a recognized file-header line, so the caller skips hunk parsing.
@@ -427,6 +440,13 @@ def _did_consume_file_header(
             # An empty new file has no hunk to mark it as wholly new.
             if state.new_file:
                 whole_files.add(state.current_path)
+        return True
+    # Git prints no hunks for a file it treats as binary, such as source holding a NUL byte or a path marked -diff.
+    # The whole file counts as changed, because no line numbers say which part did.
+    if line.startswith("Binary files ") or line == "GIT binary patch":
+        if state.current_path is not None:
+            changed_files.add(state.current_path)
+            whole_files.add(state.current_path)
         return True
     # A pure rename or copy can bring a file into Python analysis without changing any lines, for example notes.txt to app.py.
     if line.startswith(("rename to ", "copy to ")):
@@ -616,6 +636,11 @@ def _close_hunk(state: _PatchState, ranges_by_file: dict[str, list[LineRange]]) 
     state.new_remaining = 0
 
 
+# Options for every Git diff this module parses. The explicit prefixes keep the a/ and b/ path form the parser strips,
+# whatever diff.mnemonicPrefix or diff.noprefix says in the user's Git configuration.
+_GIT_PATCH_OPTIONS = ("--relative", "--unified=0", "--no-ext-diff", "--find-renames", "--src-prefix=a/", "--dst-prefix=b/")
+
+
 def changed_regions_from_git(
     project_root: Path,
     mode: str,
@@ -640,7 +665,7 @@ def changed_regions_from_git(
             "working-tree",
             _git(
                 project_root,
-                ["diff", "--relative", "--unified=0", "--no-ext-diff", "--find-renames", "HEAD", "--", *paths],
+                ["diff", *_GIT_PATCH_OPTIONS, "HEAD", "--", *paths],
             ),
         )
         untracked = _git_lines(
@@ -653,16 +678,7 @@ def changed_regions_from_git(
             "staged",
             _git(
                 project_root,
-                [
-                    "diff",
-                    "--cached",
-                    "--relative",
-                    "--unified=0",
-                    "--no-ext-diff",
-                    "--find-renames",
-                    "--",
-                    *paths,
-                ],
+                ["diff", "--cached", *_GIT_PATCH_OPTIONS, "--", *paths],
             ),
         )
         _refuse_unstaged_edits(project_root, paths)
@@ -672,24 +688,14 @@ def changed_regions_from_git(
             "unstaged",
             _git(
                 project_root,
-                ["diff", "--relative", "--unified=0", "--no-ext-diff", "--find-renames", "--", *paths],
+                ["diff", *_GIT_PATCH_OPTIONS, "--", *paths],
             ),
         )
     return parse_unified_diff(
         mode,
         _git(
             project_root,
-            [
-                "diff",
-                "--relative",
-                "--merge-base",
-                "--unified=0",
-                "--no-ext-diff",
-                "--find-renames",
-                mode,
-                "--",
-                *paths,
-            ],
+            ["diff", "--merge-base", *_GIT_PATCH_OPTIONS, mode, "--", *paths],
         ),
     )
 
@@ -715,7 +721,8 @@ def _refuse_unstaged_edits(project_root: Path, paths: tuple[str, ...]) -> None:
     unstaged = set(_git(project_root, ["diff", *name_args]).split("\0"))
     deleted = _git(project_root, ["diff", "--cached", "--diff-filter=D", *name_args]).split("\0")
     # After git rm, a replacement at the same path is untracked and missing from the unstaged diff. A dangling symlink is also a replacement.
-    unstaged.update(path for path in deleted if path and ((project_root / path).exists() or (project_root / path).is_symlink()))
+    # A directory at that path is not one: its files are staged or unstaged under their own paths.
+    unstaged.update(path for path in deleted if path and ((project_root / path).is_file() or (project_root / path).is_symlink()))
     diverged = sorted((staged & unstaged) - {""})
     # The staged patch describes the index, but the analyser reads the working tree. Name the files whose contents disagree.
     if diverged:

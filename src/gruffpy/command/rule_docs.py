@@ -99,27 +99,7 @@ _DEFAULT_OFF_REASONS = {
         "Opt-in: 28 of 49 judged findings were worth acting on, below the 0.60 naming precision floor. "
         "Explicit enablement keeps the required-framework-method exemption; default scans omit this rule's findings."
     ),
-    "sensitive-data.private-key": (
-        "Opt-in: fewer than 10 findings remained in the explicitly enabled evaluation corpus, "
-        "below the sample minimum needed to assess the 0.80 sensitive-data precision floor. Explicit enablement keeps the detector active."
-    ),
-    "security.hardcoded-framework-secret-key": (
-        "Opt-in: only 1 finding remained in the evaluation corpus after the shared test-path exclusion, "
-        "below the sample minimum of 10 needed to assess the 0.80 security precision floor. Explicit enablement keeps the detector active."
-    ),
-    "security.insecure-temp-file": (
-        "Opt-in: no findings remained in the evaluation corpus after the shared test-path exclusion, "
-        "below the sample minimum of 10 needed to assess the 0.80 security precision floor. Explicit enablement keeps the detector active."
-    ),
-    "docs.missing-return-doc": (
-        "Opt-in: 4 of 20 judged findings were worth acting on, below the 0.60 documentation precision floor. "
-        "The rule accepts recognised result prose, while fresh blind validation is still pending."
-    ),
     "complexity.cyclomatic": ("Opt-in: 26 of 50 judged upper-band findings were worth acting on, below the 0.60 complexity precision floor."),
-    "security.xxe": (
-        "Opt-in: only 3 findings appeared in evaluation (2 worth acting on and 1 unresolved), "
-        "leaving too little evidence to establish the precision floor."
-    ),
     "sensitive-data.database-url-password": (
         "Opt-in: 0 of 7 judged findings were worth acting on across 8 evaluation findings, "
         "leaving too little evidence to establish the precision floor."
