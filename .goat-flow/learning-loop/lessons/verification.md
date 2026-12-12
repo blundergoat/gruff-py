@@ -570,9 +570,9 @@ identical guard, so the finding's direction was wrong — py was converging with
 go, and gruff-php was the actual divergent port. All five ports are checked
 out side-by-side in the workspace; the correction was one grep away the whole
 time.
-**Evidence:** `../gruff-go/internal/dashboard/server.go` (search: "allow-public") -
+**Evidence:** In the sibling repository gruff-go, internal/dashboard/server.go (search: "allow-public") -
 refuses non-loopback hosts unless `--allow-public` and warns on override;
-`../gruff-php/src/Cli/Dashboard/DashboardCommand.php` (search: "DEFAULT_HOST") -
+in gruff-php, src/Cli/Dashboard/DashboardCommand.php (search: "DEFAULT_HOST") -
 binds any `--host` with no guard.
 
 Before asserting any cross-port parity or divergence claim (in reviews,

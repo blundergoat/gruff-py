@@ -2,7 +2,7 @@
 
 gruff-py - Python 3.11+ Click CLI quality analyser built with uv, ruff, mypy, pytest, and Hatchling. Primary invariant: finding fingerprints reproduce gruff-php bytes, and the shared schema strings `gruff.analysis.v3`, `gruff.summary.v3`, `gruff.baseline.v3` and `gruff.hook.v2` match the sibling implementations. `gruff-py.hotspot.v1` and `gruff-py.config.v0.1` are language-prefixed outliers that do NOT match sibling output; read `.goat-flow/learning-loop/footguns/compatibility.md` before changing either.
 
-goat-flow version: 1.19.0
+goat-flow version: 1.20.0
 
 ## Workspace Boundary
 
@@ -73,8 +73,10 @@ Declare intent, complexity tier, mode, files allowed to change, non-goals, and b
 ### ACT
 Declare `State: [MODE] | Goal: [one line] | Exit: [condition]`. Mode must be Plan, Implement, Explain, Debug, or Review. If a milestone changes source, run `/goat-clarity` once before exit on the explicit folder/file paths written by that milestone; never widen the selector to all uncommitted files when unrelated changes exist.
 
+For milestone work, run `node_modules/.bin/goat-flow plans time start <milestone-file> --category <product|proof|other>` before editing. Tick each completed task `- [x]` immediately. Run `node_modules/.bin/goat-flow plans time stop <milestone-file>` while waiting for approval and start again when work resumes. Add `--finalize` to the final stop.
+
 ### VERIFY
-Run required checks for changed files. Run `shellcheck` on changed shell scripts. Check cross-references after renames. Tick milestone checkboxes immediately. Do not claim checks passed without the literal pass/fail line from this session. Stop the line when tests break, builds fail, or behaviour regresses. Reconcile the write allowlist, starting dirty paths, session write paths, and final changed state before delivery; do not attribute a starting dirty path to this session unless this session also wrote it. If VERIFY caught a failure or corrected course, update the learning loop before DoD.
+Run required checks for changed files. Run `shellcheck` on changed shell scripts. Check cross-references after renames. Do not claim checks passed without the literal pass/fail line from this session. Stop the line when tests break, builds fail, or behaviour regresses. Reconcile the write allowlist, starting dirty paths, session write paths, and final changed state before delivery; do not attribute a starting dirty path to this session unless this session also wrote it. If VERIFY caught a failure or corrected course, update the learning loop before DoD.
 
 **Hallucination red-flags:**
 1. **Checks passed.** Do not claim tests pass or any check passed (shellcheck, typecheck, preflight, audit) without showing the literal pass/fail line copied verbatim from this session's run. Paraphrase, cached output, or prior-session results do not count.
