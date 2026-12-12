@@ -2,6 +2,12 @@
 
 How to move a project between `gruff-py` release lines, what each minor bump breaks, and how to go back. Every breaking change below matches `CHANGELOG.md`.
 
+## Refresh your config after upgrading
+
+After upgrading `gruff-py`, save a copy of `.gruff-py.yaml` and run `gruff-py init --force` from the project root. This refreshes the generated rule list and keeps supported rule overrides and ignored paths. Review the config diff before committing it.
+
+If you configure Gruff in `pyproject.toml`, edit your Gruff table there by hand. For legacy YAML or a config the new version rejects, follow the migration steps below first.
+
 ## What is stable inside a release line
 
 - Rule identifiers keep their meaning and are never renamed or repurposed within a `0.x` patch series.

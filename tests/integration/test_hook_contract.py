@@ -1,4 +1,12 @@
 # gruff: disable-file=test-quality.loop-assertion-without-message -- finding ruleId names the row.
+"""Pin the ``hook`` command's JSON payload that coding-agent hooks read and gate on.
+
+Tests run ``hook`` through Click's ``CliRunner`` against a small fixture project, often a temporary Git repository.
+They check the exit code and the payload's findings, baseline status, diagnostics and advertised capability map.
+
+Covered paths include ``--diff`` with a Git base or a piped patch, baselines, suppression warnings and the ``--fail-on*`` gates.
+"""
+
 import ast
 import json
 import shutil
@@ -94,18 +102,20 @@ def test_hook_changed_ranges_omit_file_scope_and_keep_line_scope(
     Without changed ranges, the same module reports file length with file scope.
 
     Args:
-        tmp_path: Project root holding a config that enables dangerous-call findings and a 1,011-line module with an ``eval`` call on line 500.
+        tmp_path: Project root holding a rule config and a 1,011-line module with an unverified request on line 500.
         monkeypatch: Changes into the project so the relative module and config paths resolve.
 
     Returns:
         None. Compares scoped and full hook findings and checks the suppression count for both changed ranges.
     """
     monkeypatch.chdir(tmp_path)
-    (tmp_path / ".gruff-py.yaml").write_text("schemaVersion: gruff-py.config.v0.1\nrules:\n  security.dangerous-function-call:\n    enabled: true\n")
+    (tmp_path / ".gruff-py.yaml").write_text(
+        "schemaVersion: gruff-py.config.v0.1\nrules:\n  security.disabled-ssl-verification:\n    enabled: true\n"
+    )
     src = tmp_path / "src"
     src.mkdir()
     sample = src / "sample.py"
-    _write_long_file_with_eval(sample, eval_line=500, total_lines=1010)
+    _write_long_file_with_unverified_request(sample, request_line=500, total_lines=1010)
 
     scoped = _hook("--config", ".gruff-py.yaml", "--changed-ranges", "500-500", "src/sample.py")
     anchor = _hook("--config", ".gruff-py.yaml", "--changed-ranges", "1-1", "src/sample.py")
@@ -119,7 +129,7 @@ def test_hook_changed_ranges_omit_file_scope_and_keep_line_scope(
     assert "size.file-length" not in anchor_rules
     assert scoped["suppressed"]["count"] >= 1
     assert anchor["suppressed"]["count"] >= 1
-    assert scoped_rules["security.dangerous-function-call"]["scope"] == "line"
+    assert scoped_rules["security.disabled-ssl-verification"]["scope"] == "line"
     assert full_rules["size.file-length"]["scope"] == "file"
     assert "suppressed" in full
 
@@ -131,7 +141,7 @@ def test_hook_findings_have_contract_fields_and_threshold_metadata(
     """Give every hook finding a remediation, a known severity and scope, a stable identity, metadata and complete threshold fields where present.
 
     Args:
-        tmp_path: Project root holding a 1,011-line module with an ``eval`` call on line 10.
+        tmp_path: Project root holding a 1,011-line module with an unverified request on line 10.
         monkeypatch: Changes into the project so the relative module path resolves.
 
     Returns:
@@ -140,7 +150,7 @@ def test_hook_findings_have_contract_fields_and_threshold_metadata(
     monkeypatch.chdir(tmp_path)
     src = tmp_path / "src"
     src.mkdir()
-    _write_long_file_with_eval(src / "sample.py", eval_line=10, total_lines=1010)
+    _write_long_file_with_unverified_request(src / "sample.py", request_line=10, total_lines=1010)
 
     payload = _hook("--no-config", "src/sample.py")
 
@@ -166,23 +176,24 @@ def test_hook_stable_identity_survives_line_shift_and_measured_value_change(
     """Keep a finding's stable identity while its fingerprint changes, both when an inserted line moves it and when its measured length grows.
 
     Args:
-        tmp_path: Project root holding a config that enables dangerous-call findings, a one-line ``eval`` module and a long module rewritten ten lines
-            longer.
+        tmp_path: Project root holding a rule config, a one-line unverified request module and a long module rewritten ten lines longer.
         monkeypatch: Changes into the project so the relative module and config paths resolve.
 
     Returns:
         None. Checks identities and fingerprints before and after a line shift and a file-length increase.
     """
     monkeypatch.chdir(tmp_path)
-    (tmp_path / ".gruff-py.yaml").write_text("schemaVersion: gruff-py.config.v0.1\nrules:\n  security.dangerous-function-call:\n    enabled: true\n")
+    (tmp_path / ".gruff-py.yaml").write_text(
+        "schemaVersion: gruff-py.config.v0.1\nrules:\n  security.disabled-ssl-verification:\n    enabled: true\n"
+    )
     src = tmp_path / "src"
     src.mkdir()
 
     line_file = src / "line.py"
-    line_file.write_text('value = eval("1")\n')
-    before_shift = _finding_by_rule(_hook("--config", ".gruff-py.yaml", "src/line.py"), "security.dangerous-function-call")
+    line_file.write_text('value = requests.get("https://example.com", verify=False)\n')
+    before_shift = _finding_by_rule(_hook("--config", ".gruff-py.yaml", "src/line.py"), "security.disabled-ssl-verification")
     line_file.write_text("# inserted\n" + line_file.read_text())
-    after_shift = _finding_by_rule(_hook("--config", ".gruff-py.yaml", "src/line.py"), "security.dangerous-function-call")
+    after_shift = _finding_by_rule(_hook("--config", ".gruff-py.yaml", "src/line.py"), "security.disabled-ssl-verification")
 
     assert before_shift["stableIdentity"] == after_shift["stableIdentity"]
     assert before_shift["fingerprint"] != after_shift["fingerprint"]
@@ -254,20 +265,22 @@ def test_hook_baseline_with_no_findings_is_accepted(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Accept a valid v3 baseline with no occurrences, exit 0 and report the module's dangerous call as new.
+    """Accept a valid v3 baseline with no occurrences, exit 0 and report the module's unverified request as new.
 
     Args:
-        tmp_path: Project root holding a config that enables dangerous-call findings, a one-line ``eval`` module and an empty v3 baseline.
+        tmp_path: Project root holding a rule config, a one-line unverified request module and an empty v3 baseline.
         monkeypatch: Changes into the project so the relative module and config paths resolve.
 
     Returns:
         None. Checks the hook's exit status and findings when the baseline contains no occurrences.
     """
     monkeypatch.chdir(tmp_path)
-    (tmp_path / ".gruff-py.yaml").write_text("schemaVersion: gruff-py.config.v0.1\nrules:\n  security.dangerous-function-call:\n    enabled: true\n")
+    (tmp_path / ".gruff-py.yaml").write_text(
+        "schemaVersion: gruff-py.config.v0.1\nrules:\n  security.disabled-ssl-verification:\n    enabled: true\n"
+    )
     src = tmp_path / "src"
     src.mkdir()
-    (src / "sample.py").write_text('value = eval("1")\n')
+    (src / "sample.py").write_text('value = requests.get("https://example.com", verify=False)\n')
     clean_baseline = tmp_path / "clean-baseline.json"
     clean_baseline.write_text(
         json.dumps(
@@ -287,7 +300,7 @@ def test_hook_baseline_with_no_findings_is_accepted(
     payload = json.loads(result.output)
     assert payload["run"]["baseline"] == {"applied": True, "schemaVersion": "gruff.baseline.v3", "path": "clean-baseline.json"}
     # Nothing existed in the clean base, so a newly added finding is surfaced.
-    assert "security.dangerous-function-call" in _rule_ids(payload)
+    assert "security.disabled-ssl-verification" in _rule_ids(payload)
 
 
 def test_hook_baseline_refuses_a_document_that_is_not_a_v3_baseline(
@@ -512,29 +525,31 @@ def test_hook_exclude_rule_removes_finding_from_payload(
     """Remove an excluded rule's finding from a hook payload that reports it without the flag.
 
     Args:
-        tmp_path: Project root holding a config that enables dangerous-call findings and a one-line ``eval`` module.
+        tmp_path: Project root holding a config that enables TLS-verification findings and a one-line module that disables TLS verification.
         monkeypatch: Changes into the project so the relative module and config paths resolve.
 
     Returns:
-        None. Checks whether the dangerous-call rule appears in the hook reports with and without the exclusion flag.
+        None. Checks whether the TLS-verification rule appears in the hook reports with and without the exclusion flag.
     """
     monkeypatch.chdir(tmp_path)
-    (tmp_path / ".gruff-py.yaml").write_text("schemaVersion: gruff-py.config.v0.1\nrules:\n  security.dangerous-function-call:\n    enabled: true\n")
+    (tmp_path / ".gruff-py.yaml").write_text(
+        "schemaVersion: gruff-py.config.v0.1\nrules:\n  security.disabled-ssl-verification:\n    enabled: true\n"
+    )
     src = tmp_path / "src"
     src.mkdir()
-    (src / "sample.py").write_text('value = eval("1")\n')
+    (src / "sample.py").write_text('value = requests.get("https://example.com", verify=False)\n')
 
     full = _hook("--config", ".gruff-py.yaml", "src/sample.py")
     excluded = _hook(
         "--config",
         ".gruff-py.yaml",
         "--exclude-rule",
-        "security.dangerous-function-call",
+        "security.disabled-ssl-verification",
         "src/sample.py",
     )
 
-    assert "security.dangerous-function-call" in _rule_ids(full)
-    assert "security.dangerous-function-call" not in _rule_ids(excluded)
+    assert "security.disabled-ssl-verification" in _rule_ids(full)
+    assert "security.disabled-ssl-verification" not in _rule_ids(excluded)
 
 
 def test_hook_exclude_rule_accepts_repeated_and_csv_values(
@@ -544,7 +559,7 @@ def test_hook_exclude_rule_accepts_repeated_and_csv_values(
     """Report none of the three rules named through repeated and comma-separated ``--exclude-rule`` values.
 
     Args:
-        tmp_path: Project root holding a one-line module that calls ``eval``.
+        tmp_path: Project root holding a one-line module that disables TLS verification.
         monkeypatch: Changes into the project so the relative module path resolves.
 
     Returns:
@@ -553,12 +568,12 @@ def test_hook_exclude_rule_accepts_repeated_and_csv_values(
     monkeypatch.chdir(tmp_path)
     src = tmp_path / "src"
     src.mkdir()
-    (src / "sample.py").write_text('value = eval("1")\n')
+    (src / "sample.py").write_text('value = requests.get("https://example.com", verify=False)\n')
 
     payload = _hook(
         "--no-config",
         "--exclude-rule",
-        "security.dangerous-function-call,docs.missing-module-docstring",
+        "security.disabled-ssl-verification,docs.missing-module-docstring",
         "--exclude-rule",
         "docs.missing-readme",
         "src/sample.py",
@@ -566,7 +581,7 @@ def test_hook_exclude_rule_accepts_repeated_and_csv_values(
 
     assert _rule_ids(payload).isdisjoint(
         {
-            "security.dangerous-function-call",
+            "security.disabled-ssl-verification",
             "docs.missing-module-docstring",
             "docs.missing-readme",
         }
@@ -579,10 +594,10 @@ def test_hook_publishes_nonfatal_bounded_deep_scan_diagnostic(
 ) -> None:
     """Check that the CLI-budget payload reports a non-fatal bounded-deep-scan diagnostic and the AWS key rule, with the synthetic key absent.
 
-    The payload has no dangerous-call finding for the module's ``eval`` call.
+    The payload has no TLS-verification finding for the module's unverified request.
 
     Args:
-        tmp_path: Project root holding ``large.py``, which assigns a synthetic AWS key and calls ``eval``.
+        tmp_path: Project root holding ``large.py``, which assigns a synthetic AWS key and sends a request without TLS verification.
         monkeypatch: Changes into the project so the relative module path resolves.
 
     Returns:
@@ -590,7 +605,7 @@ def test_hook_publishes_nonfatal_bounded_deep_scan_diagnostic(
     """
     monkeypatch.chdir(tmp_path)
     aws_key = "AKIA" + "1234567890ABCDEF"
-    (tmp_path / "large.py").write_text(f"AWS_KEY = {aws_key!r}\nresult = eval('payload')\n")
+    (tmp_path / "large.py").write_text(f"AWS_KEY = {aws_key!r}\nresult = requests.get('https://example.com', verify=False)\n")
 
     payload = _hook(
         "--no-config",
@@ -603,7 +618,7 @@ def test_hook_publishes_nonfatal_bounded_deep_scan_diagnostic(
     assert payload["diagnostics"][0]["invalidatesRun"] is False
     assert "override=cli" in payload["diagnostics"][0]["message"]
     assert "sensitive-data.aws-access-key" in _rule_ids(payload)
-    assert "security.dangerous-function-call" not in _rule_ids(payload)
+    assert "security.disabled-ssl-verification" not in _rule_ids(payload)
     assert aws_key not in json.dumps(payload)
 
 
@@ -672,15 +687,18 @@ def test_hook_fail_on_new_blocks_ineligible_sensitive_finding(tmp_path: Path, mo
 
 
 @pytest.mark.skipif(_GIT is None, reason="git binary not installed")
-def test_hook_diff_accepts_absolute_paths_and_gates_fail_on_new(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Normalize in-project absolute paths for ``hook --diff`` and gate surviving findings under ``--fail-on-new``.
+@pytest.mark.parametrize("mode", ["HEAD", "staged", "unstaged"])
+def test_hook_diff_accepts_absolute_paths_and_gates_fail_on_new(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str) -> None:
+    """Use the selected Git base for absolute paths and let only the new occurrence reach ``--fail-on-new``.
 
     Args:
         tmp_path: Temporary git repository holding a module with one baseline shell-injection finding.
         monkeypatch: Changes into the temporary repository.
+        mode: Selects HEAD explicitly, HEAD for the staged change, or the index for the unstaged change.
 
     Returns:
         None. Checks that pre-existing findings are subtracted for absolute paths and newly added findings exit 1 under ``--fail-on-new``.
+        Staged mode also checks the exit-2 refusal when an unstaged edit sits on top of the staged file.
     """
     monkeypatch.chdir(tmp_path)
     _git("init")
@@ -688,22 +706,128 @@ def test_hook_diff_accepts_absolute_paths_and_gates_fail_on_new(tmp_path: Path, 
     _git("config", "user.name", "Tests")
     src = tmp_path / "src"
     src.mkdir()
-    target = src / "app.py"
+    # The unstaged run also checks a non-ASCII file name, which Git escapes in diff headers by default.
+    target = src / ("café.py" if mode == "unstaged" else "app.py")
     target.write_text('"""Server."""\napp.run(host="0.0.0.0")\n')
-    _git("add", "src/app.py")
+    _git("add", str(target))
     _git("commit", "-m", "initial")
+    # The unstaged run diffs against the index, so staging this occurrence makes it pre-existing rather than new.
+    if mode == "unstaged":
+        target.write_text(target.read_text() + 'backup.run(host="0.0.0.0")\n')
+        _git("add", str(target))
 
-    clean_result = _invoke_hook("--no-config", "--diff", "HEAD", "--fail-on", "none", "--fail-on-new", "--format", "json", str(target))
+    args = ("--no-config", "--diff", mode, "--fail-on", "none", "--fail-on-new", "--format", "json", str(target))
+    clean_result = _invoke_hook(*args)
     clean_payload = json.loads(clean_result.stdout)
     assert clean_result.exit_code == 0, clean_result.output
     assert clean_payload["findings"] == []
 
-    target.write_text('"""Server."""\napp.run(host="0.0.0.0")\nbackup.run(host="0.0.0.0")\n')
-    new_result = _invoke_hook("--no-config", "--diff", "HEAD", "--fail-on", "none", "--fail-on-new", "--format", "json", str(target))
+    # Unstaged mode only: respace the staged occurrence, which must still count as pre-existing; every mode then adds one new occurrence.
+    content = target.read_text().replace('backup.run(host="0.0.0.0")', 'backup.run(host = "0.0.0.0")')
+    target.write_text(content + 'worker.run(host="0.0.0.0")\n')
+    # Staged mode diffs the index against HEAD, so the edit counts only once it is staged.
+    if mode == "staged":
+        _git("add", str(target))
+    new_result = _invoke_hook(*args)
     new_payload = json.loads(new_result.stdout)
     assert new_result.exit_code == 1, new_result.output
     assert len(new_payload["findings"]) == 1
     assert new_payload["findings"][0]["baselineStatus"] is None
+    assert new_payload["findings"][0]["line"] == len(target.read_text().splitlines())
+
+    # The file on disk no longer matches the index, so the hook refuses with exit 2 and publishes no findings.
+    if mode == "staged":
+        target.write_text("# An unstaged edit.\n" + target.read_text())
+        refused = _invoke_hook(*args)
+        refused_payload = json.loads(refused.stdout)
+        assert refused.exit_code == 2, refused.output
+        assert [diagnostic["type"] for diagnostic in refused_payload["diagnostics"]] == ["changed-region"]
+        assert refused_payload["findings"] == []
+
+
+@pytest.mark.parametrize(
+    ("rule_id", "message"),
+    [("waste.unused-parameter", "was retired in 0.6.0"), ("waste.unusd-parameter", "Unknown gruff rule id")],
+    ids=["retired", "typo"],
+)
+def test_hook_warns_about_unknown_suppression_rules(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, rule_id: str, message: str) -> None:
+    """Let a stale directive remain visible while the hook still analyses the file.
+
+    Args:
+        tmp_path: Project that receives the harmless source fixture.
+        monkeypatch: Makes the project the hook's working directory.
+        rule_id: Retired or misspelt rule that must suppress nothing.
+        message: Diagnostic wording that explains why this ID was rejected.
+
+    Returns:
+        None. Checks the warning, a retained finding, and the explicit diagnostics gate.
+    """
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "app.py").write_text(f"# gruff: disable-file={rule_id} -- compatibility test\nvalue = 1\n")
+    args = ("--no-config", "app.py")
+    result = _invoke_hook(*args)
+    payload = json.loads(result.stdout)
+
+    assert result.exit_code == 0, result.output
+    (diagnostic,) = payload["diagnostics"]
+    assert diagnostic["type"] == "suppression-unknown-rule"
+    assert diagnostic["severity"] == "warning"
+    assert message in diagnostic["message"]
+    assert any(finding["ruleId"] == "docs.missing-module-docstring" for finding in payload["findings"])
+    assert _invoke_hook("--fail-on-diagnostics", *args).exit_code == 1
+
+
+def test_hook_piped_patch_limits_findings_without_git(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Use only added lines from a patch even when the project has no Git history.
+
+    Args:
+        tmp_path: Standalone project with a finding on a context line and another on the added line.
+        monkeypatch: Makes the project the hook's working directory.
+
+    Returns:
+        None. Checks the selected finding and that an empty patch cannot gate on existing findings.
+    """
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "app.py").write_text('"""Server."""\napp.run(host="0.0.0.0")\nbackup.run(host="0.0.0.0")\n')
+    patch = '--- a/app.py\n+++ b/app.py\n@@ -2 +2,2 @@\n app.run(host="0.0.0.0")\n+backup.run(host="0.0.0.0")\n'
+    args = ("--no-config", "--diff", "-", "--fail-on", "advisory", "app.py")
+
+    result = _invoke_hook(*args, stdin=patch)
+    payload = json.loads(result.stdout)
+    assert result.exit_code == 1, result.output
+    assert payload["run"]["mode"] == "diff"
+    assert [(finding["line"], finding["baselineStatus"]) for finding in payload["findings"]] == [(3, None)]
+
+    clean = _invoke_hook(*args, stdin="")
+    assert clean.exit_code == 0, clean.output
+    assert json.loads(clean.stdout)["findings"] == []
+
+
+@pytest.mark.parametrize(
+    ("stdin", "diagnostic_type"),
+    [("git: not a repository\n", "changed-region"), ("", "baseline")],
+    ids=["invalid-patch", "no-comparison-base"],
+)
+def test_hook_piped_patch_refuses_unverifiable_gates(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stdin: str, diagnostic_type: str) -> None:
+    """Refuse an unreadable patch or a new-only gate with no comparison base.
+
+    Args:
+        tmp_path: Standalone project with a valid Python file.
+        monkeypatch: Makes the project the hook's working directory.
+        stdin: Invalid diff text or an empty, valid patch.
+        diagnostic_type: Existing diagnostic type for the failing input or gate.
+
+    Returns:
+        None. Checks that the refusal publishes one fatal diagnostic and no findings.
+    """
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "app.py").write_text('"""Server."""\n')
+    result = _invoke_hook("--no-config", "--diff", "-", "--fail-on-new", "app.py", stdin=stdin)
+    payload = json.loads(result.stdout)
+
+    assert result.exit_code == 2, result.output
+    assert [(entry["type"], entry["severity"]) for entry in payload["diagnostics"]] == [(diagnostic_type, "fatal")]
+    assert payload["findings"] == []
 
 
 @pytest.mark.skipif(_GIT is None, reason="git binary not installed")
@@ -821,16 +945,17 @@ def _hook(*args: str) -> dict[str, Any]:
     return json.loads(result.output)
 
 
-def _invoke_hook(*args: str):
+def _invoke_hook(*args: str, stdin: str | None = None):
     """Invoke the hook command through Click's test runner.
 
     Args:
         args: Hook flags and paths, in order.
+        stdin: Text supplied to a hook that reads a patch.
 
     Returns:
         The runner's result, whatever the exit code.
     """
-    return CliRunner().invoke(main, ["hook", *args])
+    return CliRunner().invoke(main, ["hook", *args], input=stdin)
 
 
 def _finding_by_rule(payload: dict[str, Any], rule_id: str) -> dict[str, Any]:
@@ -873,7 +998,7 @@ def test_long_file_helpers_honor_substantive_line_contract(tmp_path: Path) -> No
     eval_file = tmp_path / "eval.py"
 
     _write_long_file(plain_file, total_lines=3)
-    _write_long_file_with_eval(eval_file, eval_line=3, total_lines=3)
+    _write_long_file_with_unverified_request(eval_file, request_line=3, total_lines=3)
 
     plain_tree = ast.parse(plain_file.read_text())
     eval_tree = ast.parse(eval_file.read_text())
@@ -898,12 +1023,12 @@ def _write_long_file(path: Path, *, total_lines: int) -> None:
     path.write_text("".join(lines))
 
 
-def _write_long_file_with_eval(path: Path, *, eval_line: int, total_lines: int) -> None:
-    """Write a module of substantive assignments for the hook tests, with an optional eval assignment.
+def _write_long_file_with_unverified_request(path: Path, *, request_line: int, total_lines: int) -> None:
+    """Write a module of substantive assignments for the hook tests, with an optional request that disables TLS verification.
 
     Args:
         path: Module to create or overwrite.
-        eval_line: Physical line for the eval call, counting the docstring as line 1. A line outside the assignments produces no eval call.
+        request_line: Physical line for the request, counting the docstring as line 1. A line outside the assignments produces no request.
         total_lines: Number of assignment lines after the docstring line. A nonpositive count leaves only the docstring.
 
     Returns:
@@ -911,8 +1036,8 @@ def _write_long_file_with_eval(path: Path, *, eval_line: int, total_lines: int) 
     """
     lines = ['"""Utilities for hook contract conformance."""\n']
     for line in range(2, total_lines + 2):
-        if line == eval_line:
-            lines.append('value = eval("1")\n')
+        if line == request_line:
+            lines.append('value = requests.get("https://example.com", verify=False)\n')
         else:
             lines.append(f"value_{line} = {line}\n")
     path.write_text("".join(lines))
@@ -931,3 +1056,165 @@ def _git(*args: str) -> None:
         subprocess.CalledProcessError: Git exits non-zero.
     """
     subprocess.run([_GIT or "git", *args], check=True, capture_output=True, text=True)
+
+
+@pytest.mark.parametrize("mode", ["staged", "unstaged"])
+def test_nested_hook_diff_limits_live_and_base_scans(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str) -> None:
+    """Report a changed finding under a nested project while ignoring unrelated broken files in both trees.
+
+    Args:
+        tmp_path: Git repository containing the nested project.
+        monkeypatch: Runs Git and the hook from the nested working directory.
+        mode: Checks either staged or unstaged edits.
+
+    Returns:
+        None. Checks that only the changed file is analysed and its new finding fails the hook.
+    """
+    monkeypatch.chdir(tmp_path)
+    _git("init")
+    project = tmp_path / "nested"
+    project.mkdir()
+    monkeypatch.chdir(project)
+    (project / "pyproject.toml").write_text("")
+    (project / "unrelated.py").write_text("def broken(:\n")
+    target = project / "app.py"
+    target.write_text('"""Server."""\n')
+    _git("add", ".")
+    _git("-c", "user.name=Tests", "-c", "user.email=tests@example.invalid", "commit", "-m", "nested")
+    target.write_text(target.read_text() + 'app.run(host="0.0.0.0")\n')
+    # Only the staged variant copies the edited file into the index before running the hook.
+    if mode == "staged":
+        _git("add", "app.py")
+    result = _invoke_hook("--no-config", "--diff", mode, "--fail-on", "none", "--fail-on-new")
+    assert result.exit_code == 1, result.output
+    payload = json.loads(result.stdout)
+    assert payload["run"]["analysedFiles"] == 1
+    assert any(f["file"] == "app.py" for f in payload["findings"])
+
+
+@pytest.mark.skipif(_GIT is None, reason="git is required for hook --diff conformance")
+def test_staged_hook_base_scan_keeps_default_ignores(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Skip a staged vendored file in the base scan as the live scan does, so its Python 2 syntax cannot fail the hook.
+
+    Args:
+        tmp_path: Git repository holding an application module and a vendored module that does not parse.
+        monkeypatch: Runs Git and the hook inside that repository.
+
+    Returns:
+        None. Checks that the hook succeeds and analyses only the application module.
+    """
+    monkeypatch.chdir(tmp_path)
+    _git("init")
+    app = tmp_path / "app.py"
+    legacy = tmp_path / "vendor" / "legacy.py"
+    legacy.parent.mkdir()
+    app.write_text('"""App."""\nVALUE = 1\n')
+    legacy.write_text('print "old"\n')
+    _git("add", ".")
+    _git("-c", "user.name=Tests", "-c", "user.email=tests@example.invalid", "commit", "-m", "base")
+    app.write_text('"""App."""\n# Reviewed.\nVALUE = 1\n')
+    legacy.write_text('# Reviewed.\nprint "old"\n')
+    _git("add", ".")
+    result = _invoke_hook("--no-config", "--diff", "staged", "--fail-on", "none", "--fail-on-new")
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.stdout)["run"]["analysedFiles"] == 1
+
+
+@pytest.mark.skipif(_GIT is None, reason="git is required for hook --diff conformance")
+@pytest.mark.parametrize("mode", ["staged", "unstaged"])
+def test_hook_replays_only_files_accepted_by_live_discovery(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str) -> None:
+    """Keep a reviewed finding in a tracked build directory while skipping a Git-ignored file in both scans.
+
+    Args:
+        tmp_path: Repository with a Git ignore file that allows build and excludes legacy source.
+        monkeypatch: Runs the hook inside the repository.
+        mode: Selects a staged or unstaged comparison.
+
+    Returns:
+        None. The hook analyses one file and counts no new findings.
+    """
+    monkeypatch.chdir(tmp_path)
+    _git("init")
+    (tmp_path / ".gitignore").write_text("legacy/\n")
+    (tmp_path / "build").mkdir()
+    (tmp_path / "legacy").mkdir()
+    app = tmp_path / "build" / "app.py"
+    legacy = tmp_path / "legacy" / "old.py"
+    app.write_text('"""Server."""\napp.run(host="0.0.0.0", port=8000)\n')
+    legacy.write_text('print "old"\n')
+    _git("add", ".")
+    _git("add", "-f", "legacy/old.py")
+    _git("-c", "user.name=Tests", "-c", "user.email=tests@example.invalid", "commit", "-m", "base")
+    app.write_text(app.read_text().replace("8000", "8001"))
+    legacy.write_text('# A legacy edit.\nprint "old"\n')
+    if mode == "staged":
+        _git("add", "-u")
+
+    result = _invoke_hook("--no-config", "--diff", mode, "--fail-on", "none", "--fail-on-new")
+
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.stdout)["run"]["analysedFiles"] == 1
+
+
+def test_first_staged_hook_uses_empty_base(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Treat a finding in the first staged file as new before the repository has a commit.
+
+    Args:
+        tmp_path: Directory for the new Git repository.
+        monkeypatch: Runs Git and the hook inside that repository.
+
+    Returns:
+        None. Checks that the first staged finding fails the new-finding gate.
+    """
+    monkeypatch.chdir(tmp_path)
+    _git("init")
+    (tmp_path / "app.py").write_text('"""Server."""\napp.run(host="0.0.0.0")\n')
+    _git("add", "app.py")
+    result = _invoke_hook("--no-config", "--diff", "staged", "--fail-on", "none", "--fail-on-new")
+    assert result.exit_code == 1, result.output
+    assert json.loads(result.stdout)["findings"]
+
+
+def test_empty_stdin_patch_skips_unrelated_broken_source(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """An empty patch analyses zero files even if a source in the requested directory cannot parse.
+
+    Args:
+        tmp_path: Directory containing the unparseable source file.
+        monkeypatch: Runs the hook from that directory.
+
+    Returns:
+        None. Checks that the hook succeeds and reports zero analysed files.
+    """
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "unrelated.py").write_text("def broken(:\n")
+    result = _invoke_hook("--no-config", "--diff", "-", stdin="")
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.stdout)["run"]["analysedFiles"] == 0
+
+
+@pytest.mark.parametrize("command", ["analyse", "hook"])
+def test_piped_git_patch_selects_only_the_nested_package(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, command: str) -> None:
+    """A repository-level change with the same name must not select an unchanged file in the nested package.
+
+    Args:
+        tmp_path: Repository containing the package and a same-named file at its root.
+        monkeypatch: Switches from the repository root to the package before running Git and Gruff.
+        command: CLI entry point that reads the patch, either analyse or hook.
+
+    Returns:
+        None. Checks that only the changed package file produces a finding.
+    """
+    package = tmp_path / "package"
+    package.mkdir()
+    (package / "pyproject.toml").touch()
+    monkeypatch.chdir(tmp_path)
+    _git("init")
+    for file in [tmp_path / "root.py", package / "inside.py", package / "root.py"]:
+        file.write_text('app.run(host="0.0.0.0")\n')
+    _git("add", "root.py", "package/inside.py")
+    monkeypatch.chdir(package)
+    patch = subprocess.run(["git", "diff", "--cached"], check=True, capture_output=True, text=True).stdout
+    result = CliRunner().invoke(main, [command, "--diff", "-", "--format", "json", "--no-config", "--fail-on", "none"], input=patch)
+    assert result.exit_code == 0, result.output
+    findings = json.loads(result.stdout)["findings"]
+    assert {row["file"] for row in findings} == {"inside.py"}

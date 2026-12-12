@@ -3,21 +3,22 @@
 Blank lines, comments, PEP 257 docstrings and decorators stay out of the counts used by ADR-002 and the family contract.
 A reviewer can compare code size without documentation or formatting padding raising the count.
 
-- File and class size use physical lines that carry code or data.
-- Function length uses logical lines so a call or literal can span several lines and still count once.
+- File, class and function size count physical lines that carry code or data.
 - Budget-limited file scans use token-based counts because the AST is unavailable.
 """
 
 import ast
+import bisect
 import io
 import tokenize
 from collections.abc import Iterator
 
+from gruffpy.parser.node_index import walk_nodes
+
 LineCountableNode = ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef | ast.Lambda
 
-# The per-file code-line and logical-line sets are stored on the parsed tree, so the rules that measure one file compute each set once.
+# Cache code lines on the parsed tree so rules that measure the same file can share them.
 _CODE_LINES_ATTRIBUTE = "_gruff_code_lines"
-_LOGICAL_LINES_ATTRIBUTE = "_gruff_logical_lines"
 _IGNORED_TOKEN_TYPES = frozenset(
     {
         tokenize.COMMENT,
@@ -71,62 +72,6 @@ def lines_for_size(node: LineCountableNode, code_lines: frozenset[int]) -> int:
         # A node with no end line still contributes one line to the size metric.
         return 1
     return sum(1 for line in range(node.lineno, end + 1) if line in code_lines)
-
-
-def logical_line_numbers(source: str, tree: ast.AST | None) -> frozenset[int]:
-    """Return the first code line of each tokenizer logical line.
-
-    Multiline expressions count once. With successful tokenization, a supplied AST excludes docstring-only and decorator-only lines.
-    Tokenization failures return physical code lines without populating the logical-line cache.
-
-    Args:
-        source: Full source text of the analysed file.
-        tree: AST for the same source, or None to keep docstring and decorator lines. A supplied tree can reuse or populate both line caches.
-
-    Returns:
-        One-based line numbers where a logical line of code starts.
-    """
-    if tree is not None:
-        cached = getattr(tree, _LOGICAL_LINES_ATTRIBUTE, None)
-        if isinstance(cached, frozenset):
-            return cached
-    code_lines = code_line_numbers(source, tree)
-    try:
-        tokens = tuple(tokenize.generate_tokens(io.StringIO(source).readline))
-    except (IndentationError, SyntaxError, tokenize.TokenError):
-        return code_lines
-    starts: set[int] = set()
-    first_code_line: int | None = None
-    for token in tokens:
-        if token.type == tokenize.NEWLINE:
-            if first_code_line is not None:
-                starts.add(first_code_line)
-            first_code_line = None
-            continue
-        if first_code_line is None and token.type not in _IGNORED_TOKEN_TYPES and token.start[0] in code_lines:
-            first_code_line = token.start[0]
-    lines = frozenset(starts)
-    if tree is not None:
-        setattr(tree, _LOGICAL_LINES_ATTRIBUTE, lines)
-    return lines
-
-
-def logical_lines_for_size(node: LineCountableNode, logical_lines: frozenset[int]) -> int:
-    """Count logical-line starts from a node's opening line through its end line.
-
-    Args:
-        node: Definition or lambda whose span is measured.
-        logical_lines: The file's logical-line starts, from logical_line_numbers.
-
-    Returns:
-        Number of logical-line starts in the span, with a minimum of one for nodes such as inline lambdas that have no start of their own.
-        A node with no end line also counts as one.
-    """
-    end = node.end_lineno
-    if end is None:
-        # A node with no end line still contributes one logical line to the size metric.
-        return 1
-    return max(1, sum(1 for line in range(node.lineno, end + 1) if line in logical_lines))
 
 
 def fallback_code_line_count(source: str) -> int:
@@ -252,6 +197,9 @@ def _add_token_lines(lines: set[int], tokens: list[tokenize.TokenInfo]) -> None:
     Args:
         lines: Accumulated physical code lines, updated in place.
         tokens: Code tokens whose line spans contribute to the count. An empty list leaves the measurement unchanged.
+
+    Returns:
+        None.
     """
     # Count each physical line once even when multiple tokens share it.
     for token in tokens:
@@ -273,6 +221,7 @@ def _token_code_lines(source: str, tree: ast.AST | None) -> frozenset[int]:
         One-based line numbers that hold code or data, still including decorator lines.
     """
     docstring_spans = _docstring_source_spans(tree, source.split("\n"))
+    docstring_starts = [start for start, _ in docstring_spans]
     try:
         tokens = tuple(tokenize.generate_tokens(io.StringIO(source).readline))
     except (IndentationError, SyntaxError, tokenize.TokenError):
@@ -288,7 +237,7 @@ def _token_code_lines(source: str, tree: ast.AST | None) -> frozenset[int]:
         if token.type == tokenize.ERRORTOKEN and token.string.isspace():
             continue
         # Documentation is free even when the first line shares a physical line with executable code.
-        if _is_inside_docstring_span(token, docstring_spans):
+        if _is_inside_docstring_span(token, docstring_spans, docstring_starts):
             continue
         lines.update(range(token.start[0], token.end[0] + 1))
     return frozenset(lines)
@@ -320,7 +269,7 @@ def _decorator_lines(tree: ast.AST | None) -> frozenset[int]:
     if tree is None:
         return frozenset()
     lines: set[int] = set()
-    for node in ast.walk(tree):
+    for node in walk_nodes(tree):
         if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
             for decorator in node.decorator_list:
                 lines.update(range(decorator.lineno, (decorator.end_lineno or decorator.lineno) + 1))
@@ -338,12 +287,13 @@ def _docstring_source_spans(
         source_lines: Source without newline terminators, used to normalize byte columns.
 
     Returns:
-        Start/end line and character-column pairs enclosing docstring expressions; empty when tree is None or no docstrings are found.
+        Start/end line and character-column pairs enclosing docstring expressions, sorted by start; empty when tree is None or no docstrings are
+        found. The spans never overlap, because each one is a single string statement.
     """
     if tree is None:
         return ()
     spans: list[tuple[tuple[int, int], tuple[int, int]]] = []
-    for node in ast.walk(tree):
+    for node in walk_nodes(tree):
         if not isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
             continue
         body = getattr(node, "body", [])
@@ -361,7 +311,7 @@ def _docstring_source_spans(
                 (end_line, _character_column(source_lines, end_line, end_column)),
             )
         )
-    return tuple(spans)
+    return tuple(sorted(spans))
 
 
 def _character_column(source_lines: list[str], line_number: int, byte_column: int) -> int:
@@ -382,17 +332,21 @@ def _character_column(source_lines: list[str], line_number: int, byte_column: in
 def _is_inside_docstring_span(
     token: tokenize.TokenInfo,
     spans: tuple[tuple[tuple[int, int], tuple[int, int]], ...],
+    starts: list[tuple[int, int]],
 ) -> bool:
     """Return whether a token belongs to a conventional docstring expression.
 
     Args:
         token: Token whose physical lines would otherwise count as source.
-        spans: Parsed docstring boundaries in tokenize-compatible coordinates.
+        spans: Parsed docstring boundaries in tokenize-compatible coordinates, sorted by start and never overlapping.
+        starts: The start of each span, in the same order, for the binary search.
 
     Returns:
         True only when the complete token lies inside one docstring expression.
     """
-    return any(start <= token.start and token.end <= end for start, end in spans)
+    # Spans never overlap, so only the last span starting at or before the token can contain it.
+    index = bisect.bisect_right(starts, token.start) - 1
+    return index >= 0 and token.end <= spans[index][1]
 
 
 def qualified_symbol(node: ast.AST, parents: list[ast.AST]) -> str:

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import subprocess
 import tempfile
@@ -223,6 +224,7 @@ def hook_payload(
     *,
     paths: tuple[str, ...],
     changed_ranges: str | None = None,
+    changed_regions: ChangedRegionSet | None = None,
     base_stable_identities: Counter[str] | None = None,
     mode: str = "full",
     baseline_path: str | None = None,
@@ -236,7 +238,8 @@ def hook_payload(
         report: Native analysis report produced by the normal analyser runner
             before the v3 machine adapter projects it.
         paths: Requested hook path arguments, used to map explicit --changed-ranges onto files.
-        changed_ranges: Range text; None disables region filtering, while empty or invalid text raises ValueError.
+        changed_ranges: Explicit range text, which takes priority over changed_regions. Empty or invalid text raises ValueError.
+        changed_regions: File and line scope from the shared diff reader when no explicit ranges were requested.
         base_stable_identities: Git base occurrence counts. None disables identity filtering.
             An empty counter still establishes a prior base for attributing file and project findings to the edit.
         mode: Which region selector chose the work, for the run audit block.
@@ -255,6 +258,7 @@ def hook_payload(
         report.findings,
         paths=paths,
         changed_ranges=changed_ranges,
+        changed_regions=changed_regions,
         base_stable_identities=base_stable_identities,
         # An applied baseline is a prior base too: it is what lets a whole-file finding be attributed to this edit.
         has_prior_base=base_stable_identities is not None or baseline_path is not None,
@@ -336,6 +340,7 @@ def _filter_findings_for_hook(
     *,
     paths: tuple[str, ...],
     changed_ranges: str | None = None,
+    changed_regions: ChangedRegionSet | None = None,
     base_stable_identities: Counter[str] | None = None,
     has_prior_base: bool = False,
 ) -> _HookFilterResult:
@@ -344,7 +349,8 @@ def _filter_findings_for_hook(
     Args:
         findings: Full-scan findings in the order retained by this filter.
         paths: Requested paths added to the finding paths when resolving explicit ranges. An empty tuple uses the finding paths alone.
-        changed_ranges: Explicit range text; None disables region filtering, while an empty string is invalid.
+        changed_ranges: Explicit range text, which takes priority over changed_regions. An empty string is invalid.
+        changed_regions: File and line scope from the shared diff reader. None leaves scoping to explicit ranges.
         base_stable_identities: Prior occurrence counts; None disables identity-based new-only filtering.
         has_prior_base: Whether a Git comparison or applied baseline can attribute file and project findings to the edit.
 
@@ -354,7 +360,8 @@ def _filter_findings_for_hook(
     Raises:
         ValueError: If explicit changed-range syntax is invalid.
     """
-    changed = changed_region_for_hook(findings, paths, changed_ranges)
+    # Explicit `--changed-ranges` win; otherwise a staged, unstaged or piped `--diff` supplies the changed lines.
+    changed = changed_region_for_hook(findings, paths, changed_ranges) if changed_ranges is not None or changed_regions is None else changed_regions
     kept: list[Finding] = []
     suppressed_count = 0
     scopes = [_scope_for_finding(finding) for finding in findings]
@@ -366,8 +373,8 @@ def _filter_findings_for_hook(
         if changed.active:
             if scope in {"file", "project"}:
                 # Line ranges alone cannot attribute file or project findings to this edit, so both need a prior base.
-                # A Git base occurrence assigned to this finding also rules it out as new.
-                if not has_prior_base or index in covered:
+                # They are also dropped when a Git base occurrence covers them or their file is not among the changed files.
+                if not has_prior_base or index in covered or not changed.is_file_changed(finding.file_path):
                     suppressed_count += 1
                     continue
             elif not _is_finding_intersecting_changed_region(finding, changed):
@@ -489,14 +496,16 @@ def stable_identities_from_git_base(
     include_ignored: bool,
     deep_scan_budget: str = "",
     execution_exclude_rules: tuple[str, ...] = (),
+    source_file_scope: frozenset[str] | None = None,
 ) -> Counter[str]:
-    """Scan the selected Git tree to establish which findings were already present before the edit.
-    Use the same rules and budget as the working-tree scan so old findings can be distinguished from new ones.
+    """Count comparable findings before the edit so the hook can identify new ones.
+
+    Replay the earlier source with the live scan's rules and budget.
 
     Args:
         project_root: Git working tree where the hook command was invoked.
-        paths: Git pathspecs to materialize and analyze; empty selects the whole base tree.
-        diff_ref: Git ref supplied to `--diff`; `working-tree` maps to `HEAD`.
+        paths: Scan operands when source_file_scope is None. An empty tuple selects the whole base tree.
+        diff_ref: Selector supplied to `--diff`. Working-tree and staged compare with HEAD, unstaged with the index.
         config_path: Explicit config file. None looks for working-tree config first and leaves discovery to the base scan if none is found.
             The no_config flag disables config loading.
         no_config: Whether config discovery is disabled.
@@ -504,24 +513,38 @@ def stable_identities_from_git_base(
             included in the base analysis.
         deep_scan_budget: Override text shared with working-tree analysis; empty applies no override to the base scan.
         execution_exclude_rules: The same invocation rule exclusions used for the working tree.
+        source_file_scope: Project-relative files accepted by live discovery. None discovers files from paths in the base.
+            An empty set skips the base scan because no files were accepted.
 
     Returns:
-        Counts by hook stable identity. An empty counter means the base was analyzed and produced no findings.
+        Counts by hook stable identity. An empty counter also covers a missing prior commit or a scope with no comparable files.
 
     Raises:
         ValueError: When a requested path sits outside the project root, base-tree materialisation fails,
             or the base analysis exits with a fatal diagnostic.
     """
-    base_ref = "HEAD" if diff_ref == "working-tree" else diff_ref
-    relative_paths = _project_relative_git_paths(project_root, paths)
+    base_ref = "HEAD" if diff_ref in {"working-tree", "staged"} else diff_ref
+    # Unstaged edits compare with the index: an empty ref makes the base listing and blob reads use staged content.
+    if diff_ref == "unstaged":
+        base_ref = ""
+    # Before the first commit there is no HEAD. Every finding in the staged files is new.
+    if diff_ref == "staged" and not _git_bytes(project_root, ["rev-parse", "--revs-only", "HEAD"]).strip():
+        return Counter()
+    if source_file_scope is not None and not source_file_scope:
+        return Counter()
+    replay_targets = _project_relative_git_paths(project_root, paths) if source_file_scope is None else tuple(sorted(source_file_scope))
     with tempfile.TemporaryDirectory(prefix="gruff-hook-base-") as tmp:
         base_root = Path(tmp)
-        materialized_paths = _materialize_git_base(project_root, base_root, base_ref, relative_paths)
-        # Newly added files do not exist in the base tree, so there are no prior findings to subtract.
+        materialized_paths = _materialize_git_base(project_root, base_root, base_ref, replay_targets)
+        # A scope containing only newly added files has no prior findings.
         if not materialized_paths:
             return Counter()
-        base_paths = tuple(path for path in relative_paths if (base_root / path).exists())
-        # None of the edited paths exist in the base revision, such as files added since, so there are no earlier findings.
+        if source_file_scope is None:
+            base_paths = tuple(path for path in replay_targets if (base_root / path).exists())
+        else:
+            # Use explicit files because the temporary tree lacks the live .gitignore context that already selected them.
+            base_paths = tuple(path for path in materialized_paths if path in source_file_scope)
+        # Empty scan operands would select the whole temporary tree.
         if not base_paths:
             return Counter()
         base_config_path = config_path
@@ -541,13 +564,15 @@ def stable_identities_from_git_base(
                 baseline=BaselineOptions(disabled=True),
                 deep_scan_budget=deep_scan_budget,
                 execution_exclude_rules=execution_exclude_rules,
+                source_file_scope=source_file_scope,
             )
         )
         fatal = next((diagnostic for diagnostic in report.diagnostics if diagnostic.invalidates_run is not False), None)
         # A failed base scan must not masquerade as clean history and flag every unchanged finding as new.
         if fatal is not None or report.exit_code == 2:
             detail = fatal.message if fatal is not None else "base analysis failed"
-            raise ValueError(f"Base revision {base_ref!r} analysis failed: {detail}")
+            base_label = repr(base_ref) if base_ref else "the index"
+            raise ValueError(f"Base revision {base_label} analysis failed: {detail}")
         # Use findings before the display floor so visibility settings do not make an unchanged issue look new.
         findings = report.machine_context.summary_findings
         return Counter(_hook_stable_identity(finding, _scope_for_finding(finding)) for finding in (report.findings if findings is None else findings))
@@ -829,7 +854,7 @@ def _materialize_git_base(
     Args:
         project_root: Repository from which Git resolves the base ref and reads file blobs.
         target_root: Directory receiving the selected relative paths and their blob bytes.
-        base_ref: Git tree or commit ref whose files are materialised.
+        base_ref: Git tree or commit ref whose files are materialised; an empty ref reads the index.
         paths: Git pathspecs selecting files; empty selects the whole tree.
 
     Returns:
@@ -840,16 +865,15 @@ def _materialize_git_base(
         OSError: If a destination directory or file cannot be written.
     """
     pathspecs = list(paths or (".",))
-    tree_paths = _git_lines(
-        project_root,
-        ["ls-tree", "-r", "--name-only", base_ref, "--", *pathspecs],
-    )
+    list_paths = ["ls-tree", "-r", "--name-only", "-z", base_ref] if base_ref else ["ls-files", "--cached", "-z"]
+    tree_paths = _git_paths(project_root, [*list_paths, "--", *pathspecs])
     materialized_paths: list[str] = []
     # Materialise each tracked base file into the temporary directory, rejecting any path that could escape target_root.
     for relative_path in tree_paths:
         if relative_path.startswith("/") or ".." in Path(relative_path).parts:
             continue
-        blob = _git_bytes(project_root, ["show", f"{base_ref}:{relative_path}"])
+        # The ./ prefix resolves the path from project_root like the listing; with an empty base_ref, :./path reads the index copy.
+        blob = _git_bytes(project_root, ["show", f"{base_ref}:./{relative_path}"])
         target = target_root / relative_path
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(blob)
@@ -857,21 +881,20 @@ def _materialize_git_base(
     return materialized_paths
 
 
-def _git_lines(project_root: Path, args: list[str]) -> list[str]:
-    """Read nonempty UTF-8 text lines from a Git command's standard output.
+def _git_paths(project_root: Path, args: list[str]) -> list[str]:
+    """Run a Git file listing and return its NUL-separated paths verbatim, so names with quotes or non-ASCII characters are not escaped.
 
     Args:
         project_root: Repository selected through Git's -C option.
-        args: Git subcommand and arguments to run in that repository.
+        args: Git file listing with ``-z`` to return literal paths.
 
     Returns:
-        Output lines with empty lines omitted and undecodable bytes replaced.
+        Filesystem paths from the listing, without the empty terminator.
 
     Raises:
         ValueError: If Git cannot start or the command exits unsuccessfully.
     """
-    output = _git_bytes(project_root, args).decode("utf-8", errors="replace")
-    return [line for line in output.splitlines() if line]
+    return [os.fsdecode(path) for path in _git_bytes(project_root, args).split(b"\0") if path]
 
 
 def _git_bytes(project_root: Path, args: list[str]) -> bytes:

@@ -1,19 +1,12 @@
-"""Python dynamism allowlist.
+"""Recognise Python declarations that can be in use without a direct call in the source.
 
-Helper used by dead-code and waste rules to suppress false positives caused
-by Python's dynamic patterns: pytest fixtures, Click commands, Flask/FastAPI
-routes, abstract base classes, Protocols, dataclasses, and ``__all__``
-re-exports.
-
-Each predicate is intentionally conservative - false negatives (missed
-exemptions) are user-tunable via per-rule config; false positives are not
-(they erode trust in the analyser, per `gruff-py/.goat-flow/learning-loop/footguns/`).
-
-Each predicate takes the AST node plus optional context and returns True
-when the node should be treated as "active" by the calling rule.
+Dead-code and waste rules consult these helpers for pytest fixtures, framework callbacks, abstract methods, protocols, dataclasses and re-exports.
+Each predicate uses the parsed declaration and its available context to decide whether the calling rule can treat it as active.
 """
 
 import ast
+
+from gruffpy.parser.node_index import walk_nodes
 
 # Decorators whose presence on a function/method means that name IS referenced
 # by an external framework - never flag the function as unused.
@@ -74,6 +67,72 @@ _FRAMEWORK_DECORATOR_HINTS: frozenset[str] = frozenset(
         "lru_cache",
     }
 )
+
+
+def _import_binding(node: ast.Import | ast.ImportFrom, alias: ast.alias) -> tuple[str, str]:
+    """Map one import alias to its local name and absolute path.
+
+    Args:
+        node: Import statement whose relative level is checked by the caller.
+        alias: Imported name with an optional local alias.
+
+    Returns:
+        Local binding and imported path; a dotted unaliased import binds its
+        first component, matching Python's import semantics.
+    """
+    if isinstance(node, ast.ImportFrom):
+        return alias.asname or alias.name, f"{node.module}.{alias.name}"
+    local = alias.asname or alias.name.split(".")[0]
+    return local, alias.name if alias.asname else local
+
+
+def unambiguous_module_imports(tree: ast.AST, *, module: str | None = None) -> dict[str, str]:
+    """Resolve unambiguous module-level imports for rules that recognize standard or framework APIs.
+
+    Args:
+        tree: Parsed source whose direct module imports supply the local names.
+        module: Limit the result to this module and its members. None includes all imports.
+
+    Returns:
+        Local names mapped to imported paths, excluding any name rebound or
+        shadowed elsewhere in the source. Conditional imports are not resolved.
+    """
+    if not isinstance(tree, ast.Module):
+        return {}
+    imports = [node for node in tree.body if isinstance(node, ast.Import | ast.ImportFrom)]
+    bindings: dict[str, str] = {}
+    blocked: set[str] = set()
+    for node in imports:
+        for alias in node.names:
+            if alias.name == "*":
+                return {}
+            local, target = _import_binding(node, alias)
+            if local in bindings or isinstance(node, ast.ImportFrom) and node.level:
+                blocked.add(local)
+            bindings[local] = target
+    if module is not None:
+        bindings = {name: target for name, target in bindings.items() if target == module or target.startswith(module + ".")}
+    if not bindings:
+        return {}
+    for descendant in walk_nodes(tree):
+        if isinstance(descendant, ast.Name) and isinstance(descendant.ctx, ast.Store | ast.Del):
+            blocked.add(descendant.id)
+        elif isinstance(descendant, ast.arg):
+            blocked.add(descendant.arg)
+        elif (
+            isinstance(descendant, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef | ast.ExceptHandler | ast.MatchAs | ast.MatchStar)
+            and descendant.name is not None
+        ):
+            # A named capture or declaration can replace an imported decorator. Anonymous patterns leave the binding alone.
+            blocked.add(descendant.name)
+        elif isinstance(descendant, ast.MatchMapping) and descendant.rest is not None:
+            blocked.add(descendant.rest)
+        elif isinstance(descendant, ast.Import | ast.ImportFrom) and descendant not in imports:
+            # A wildcard import can replace any alias, so the scan can no longer credit a decorator by its imported name.
+            if any(alias.name == "*" for alias in descendant.names):
+                return {}
+            blocked.update(alias.asname or alias.name.split(".")[0] for alias in descendant.names)
+    return {local: target for local, target in bindings.items() if local not in blocked}
 
 
 def has_framework_decorator(node: ast.AST) -> bool:

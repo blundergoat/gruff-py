@@ -1,6 +1,6 @@
 ---
 category: cli
-last_reviewed: 2026-11-26
+last_reviewed: 2026-12-04
 ---
 
 ## Footgun: Click optional-value options + variadic positionals stay tempting
@@ -48,6 +48,15 @@ spelling, scanned the JSON name as a path and exited 2. A next word ending in
 Running `analyse --format json loop.py` on a self-referencing `loop.py` symlink exited 1 with no output. Discovery rejected the operand, then the scan scope calculation tried to resolve it again. Treat such a scan as partial and let the JSON report carry the diagnostic even when the missing input has no project-relative location.
 
 The runner makes the scope decision in `src/gruffpy/analysis/runner.py` (search: `def run_analysis`). The JSON writer uses the same permissive path projection for missing inputs as for requested inputs in `src/gruffpy/analysis/machine_contract.py` (search: `def analysis_payload`). The reproduction is in `tests/integration/test_cli_smoke.py` (search: `def test_cli_reports_a_symlink_loop_as_a_fatal_json_diagnostic`).
+
+## Footgun: A patch line can look like a file header
+
+**Status:** active | **Created:** 2026-12-04 | **Evidence:** ACTUAL_MEASURED
+**Decision changed:** When changing how `--diff`, `--since` or a piped patch is parsed, read each hunk's body by its line counts before checking for `---` or `+++` file headers.
+
+Git prefixes each patch line with one marker, so a source line `++ x` prints as `+++ x` and `-- x` as `--- x`. Before 2026-12-04, gruff-py checked every line for a file header first. An added `++ x` line registered a file named `x`, and the file's later hunks were recorded under `x`, so their findings went unreported. The modes where gruff-py runs Git ask for zero context lines and had the fault too.
+
+`parse_unified_diff` in `src/gruffpy/analysis/changed_region.py` (search: `if _did_consume_hunk_line(line, state, ranges_by_file):`) now reads an open hunk's body first. The regressions are in `tests/unit/analysis/test_changed_region.py` (search: `def test_added_line_that_looks_like_a_file_header_stays_in_its_file` and `delete-dash-three-context`).
 
 ## Resolved Entries
 

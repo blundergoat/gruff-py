@@ -12,6 +12,7 @@ from gruffpy.finding.pillar import Pillar
 from gruffpy.finding.rule_tier import RuleTier
 from gruffpy.finding.severity import Severity
 from gruffpy.parser.analysis_unit import AnalysisUnit
+from gruffpy.parser.node_index import walk_nodes
 from gruffpy.rule.context import RuleContext
 from gruffpy.rule.definition import RuleDefinition
 from gruffpy.rule.rule import Rule
@@ -166,7 +167,7 @@ def _has_unambiguous_snapshot_import(tree: ast.AST, snapshot_name: str) -> bool:
         return False
     imports = [
         (node, alias)
-        for node in ast.walk(tree)
+        for node in walk_nodes(tree)
         if isinstance(node, ast.Import | ast.ImportFrom)
         for alias in node.names
         if alias.name == "*" or (alias.asname or alias.name.split(".")[0]) == snapshot_name
@@ -187,5 +188,5 @@ def _has_unambiguous_snapshot_import(tree: ast.AST, snapshot_name: str) -> bool:
         or (isinstance(node, ast.arg) and node.arg == snapshot_name)
         or (not isinstance(node, ast.alias) and getattr(node, "name", None) == snapshot_name)
         or (isinstance(node, ast.MatchMapping) and node.rest == snapshot_name)
-        for node in ast.walk(tree)
+        for node in walk_nodes(tree)
     )

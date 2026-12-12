@@ -1,9 +1,8 @@
-"""Backing logic for the ``gruff-py check-ignore`` command.
+"""Explain source discovery's ignore decisions for ``gruff-py check-ignore``.
 
-Answers "would gruff ignore this path, and why?" for one or more paths without
-running any analysis. It resolves config exactly as ``analyse`` does and reuses
-``SourceDiscovery.classify`` so the ignore verdict can never drift from what a
-real scan would skip. The JSON shape is the contract coding-agent hooks consume.
+The command uses the scan's config and ignore policy without running rules. For example, an existing file named directly
+gets the same ignore treatment as an explicit file operand to ``analyse``.
+Verdicts retain the caller's path spelling for terminal output and coding-agent hooks.
 """
 
 import json
@@ -54,12 +53,15 @@ def classify_paths(
     paths: Sequence[str],
     config_path: Path | None,
     no_config: bool,
+    targets: Sequence[str] | None = None,
 ) -> list[CheckIgnoreVerdict]:
     """Classify each path against the same ignore engine ``analyse`` uses.
 
     Args:
         project_root: Directory the ignore decision is resolved against.
         paths: Paths to classify, echoed verbatim into the verdicts.
+        targets: Discovery operands relative to project_root or absolute, paired with paths in input order.
+            None or an empty sequence classifies paths as typed.
         config_path: Explicit config path, or ``None`` for auto-discovery.
         no_config: When true, skip config loading (no ``paths.ignore``).
 
@@ -68,12 +70,13 @@ def classify_paths(
 
     Raises:
         ConfigError: When config loading fails (propagated to the CLI for exit 2).
+        ValueError: When a nonempty targets sequence has a different length from paths.
     """
     patterns = _load_ignore_patterns(project_root=project_root, config_path=config_path, no_config=no_config)
     discovery = SourceDiscovery(project_root)
     verdicts: list[CheckIgnoreVerdict] = []
-    for raw_path in paths:
-        ignored = discovery.classify(raw_path, configured_ignore_patterns=patterns)
+    for raw_path, target in zip(paths, targets or paths, strict=True):
+        ignored = discovery.classify(target, configured_ignore_patterns=patterns)
         if ignored is None:
             verdicts.append(CheckIgnoreVerdict(path=raw_path, ignored=False))
         else:

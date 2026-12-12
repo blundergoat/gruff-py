@@ -39,8 +39,8 @@ class _FindingSpec:
     keeping every other finding field stable across format comparisons.
     """
 
-    rule_id: str = "security.dangerous-function-call"
-    message: str = "Dangerous call to eval()."
+    rule_id: str = "security.disabled-ssl-verification"
+    message: str = "TLS certificate verification is disabled."
     file_path: str = "src/app.py"
     line: int | None = 12
     severity: Severity = Severity.ERROR
@@ -180,7 +180,7 @@ def test_json_reporter_records_display_filters():
     report = _report(
         filters=FindingDisplayFilter(
             min_severity=Severity.WARNING,
-            include_rules=("security.dangerous-function-call",),
+            include_rules=("security.disabled-ssl-verification",),
         )
     )
 
@@ -188,7 +188,7 @@ def test_json_reporter_records_display_filters():
 
     assert payload["run"]["filters"]["active"] is True
     assert payload["run"]["filters"]["minSeverity"] == "warning"
-    assert payload["run"]["filters"]["includeRules"] == ["security.dangerous-function-call"]
+    assert payload["run"]["filters"]["includeRules"] == ["security.disabled-ssl-verification"]
 
 
 _PARTIAL_PROJECT_CONTEXT_CAVEAT = "partial project scan: project-wide rules may need full-project context"
@@ -268,7 +268,7 @@ def test_text_reporter_keeps_family_contract_block_byte_for_value() -> None:
     # other 11 scored pillars stay at 100: (1153.85 / 12).
     assert ("Composite: A (96.15 / 100)\nFindings: 1 total · 1 error · 0 warning · 0 advisory\n") in rendered_text
     # FAMILY-CONTRACT section 1 requires one dash-prefixed line per finding.
-    assert ("- [error] src/app.py:12 security.dangerous-function-call - Dangerous call to eval().\n") in rendered_text
+    assert ("- [error] src/app.py:12 security.disabled-ssl-verification - TLS certificate verification is disabled.\n") in rendered_text
 
 
 @pytest.mark.parametrize("scoring_mode", ("full-project", "diff"), ids=("full", "diff"))
@@ -284,7 +284,7 @@ def test_text_reporter_distinguishes_scan_context_from_scoring_mode(
         None. Checks that the scoring-mode label follows the finding and precedes the scan-context caveat.
     """
     rendered_text = TextReporter().render(_report_with_partial_context(scoring_mode))
-    detailed_finding_position = rendered_text.index("security.dangerous-function-call - Dangerous call to eval().")
+    detailed_finding_position = rendered_text.index("security.disabled-ssl-verification - TLS certificate verification is disabled.")
     scoring_mode_position = rendered_text.index(f"  Scoring mode: {scoring_mode}")
     scan_context_position = rendered_text.index("Scan context")
 
@@ -547,22 +547,22 @@ def _baseline_identity(finding: Finding) -> str:
 
 
 def _assert_sarif_result_contract(result: dict[str, Any], rule_ids: list[str]) -> None:
-    """Assert the dangerous-call result's rule, rule index, level, message, location, baseline-identity fingerprint and metadata.
+    """Assert the disabled-verification result's rule, rule index, level, message, location, baseline-identity fingerprint and metadata.
 
     Args:
         result: First SARIF result.
         rule_ids: Driver rule ids, used to check the result's rule index.
 
     Returns:
-        None. Checks the dangerous-call result against the ordered driver rule IDs and the expected finding data and baseline identity.
+        None. Checks the disabled-verification result against the ordered driver rule IDs and the expected finding data and baseline identity.
 
     Raises:
         AssertionError: A checked field differs from the contract.
     """
-    assert result["ruleId"] == "security.dangerous-function-call"
-    assert result["ruleIndex"] == rule_ids.index("security.dangerous-function-call")
+    assert result["ruleId"] == "security.disabled-ssl-verification"
+    assert result["ruleIndex"] == rule_ids.index("security.disabled-ssl-verification")
     assert result["level"] == "error"
-    assert result["message"]["text"] == "Dangerous call to eval()."
+    assert result["message"]["text"] == "TLS certificate verification is disabled."
     assert result["locations"][0]["physicalLocation"]["artifactLocation"]["uri"] == "src/app.py"
     assert result["locations"][0]["physicalLocation"]["region"]["startLine"] == 12
     # Code scanning groups alerts by the ratified durable identity, the same name baseline matching reads.
@@ -571,18 +571,18 @@ def _assert_sarif_result_contract(result: dict[str, Any], rule_ids: list[str]) -
 
 
 def _assert_sarif_rule_metadata(rules: dict[str, dict[str, Any]]) -> None:
-    """Assert the dangerous-call rule's six keys, pillar, default severity, default-off state and documentation, and that file length is listed.
+    """Assert the disabled-verification rule's six keys, pillar, default severity, default-on state and documentation, and that file length is listed.
 
     Args:
         rules: Driver rules keyed by id.
 
     Returns:
-        None. Checks the dangerous-call descriptor's keys, defaults, and documentation, plus the presence of the file-length rule.
+        None. Checks the disabled-verification descriptor's keys, defaults, and documentation, plus the presence of the file-length rule.
 
     Raises:
         AssertionError: A checked field differs from the contract.
     """
-    assert set(rules["security.dangerous-function-call"]) == {
+    assert set(rules["security.disabled-ssl-verification"]) == {
         "id",
         "name",
         "shortDescription",
@@ -590,10 +590,10 @@ def _assert_sarif_rule_metadata(rules: dict[str, dict[str, Any]]) -> None:
         "help",
         "properties",
     }
-    assert rules["security.dangerous-function-call"]["properties"]["pillar"] == "security"
-    assert rules["security.dangerous-function-call"]["properties"]["defaultSeverity"] == "error"
-    assert rules["security.dangerous-function-call"]["properties"]["defaultEnabled"] is False
-    assert "documentation" in rules["security.dangerous-function-call"]["properties"]
+    assert rules["security.disabled-ssl-verification"]["properties"]["pillar"] == "security"
+    assert rules["security.disabled-ssl-verification"]["properties"]["defaultSeverity"] == "error"
+    assert rules["security.disabled-ssl-verification"]["properties"]["defaultEnabled"] is True
+    assert "documentation" in rules["security.disabled-ssl-verification"]["properties"]
     assert "size.file-length" in rules
 
 
@@ -638,11 +638,11 @@ def test_unknown_rule_fallback_has_same_shape_as_registry_backed_rule() -> None:
     """Give an unknown rule's SARIF entry the same keys as a registry-backed rule's entry.
 
     Returns:
-        None. Compares the fallback descriptor's top-level keys with those of the registered dangerous-call rule.
+        None. Compares the fallback descriptor's top-level keys with those of the registered disabled-verification rule.
     """
     run = _unknown_rule_payload()["runs"][0]
     rules = {rule["id"]: rule for rule in run["tool"]["driver"]["rules"]}
-    assert set(rules["external.custom-rule"]) == set(rules["security.dangerous-function-call"])
+    assert set(rules["external.custom-rule"]) == set(rules["security.disabled-ssl-verification"])
 
 
 def test_unknown_rule_fallback_uses_rule_id_for_name_and_descriptions() -> None:
@@ -790,15 +790,14 @@ def test_sarif_reporter_projects_security_taxonomy_without_fingerprint_churn():
         None. Checks rule taxonomy, security severity and source label in result metadata, and the baseline-identity fingerprint.
     """
     finding = _finding(
-        rule_id="security.django-raw-sql",
-        message="SQL placeholder is quoted.",
+        rule_id="security.xxe",
+        message="XML parser receives untrusted input.",
         metadata={
-            "target": "QuerySet.raw",
-            "cwe": ["CWE-89"],
-            "owasp": ["A03:2021-Injection"],
+            "cwe": ["CWE-611", "CWE-776"],
+            "owasp": ["A02:2025-Security Misconfiguration"],
             "securitySeverity": "high",
-            "sourceLabel": "quoted-placeholder",
-            "sinkLabel": "sql-execution",
+            "sourceLabel": "xml-input",
+            "sinkLabel": "xml-parser",
         },
     )
     payload = json.loads(SarifReporter().render(_report((finding,))))
@@ -806,13 +805,13 @@ def test_sarif_reporter_projects_security_taxonomy_without_fingerprint_churn():
     rules = {rule["id"]: rule for rule in run["tool"]["driver"]["rules"]}
     result = run["results"][0]
 
-    assert rules["security.django-raw-sql"]["properties"]["documentation"]["security"] == {
-        "cwe": ["CWE-89"],
-        "owasp": ["A03:2021-Injection"],
+    assert rules["security.xxe"]["properties"]["documentation"]["security"] == {
+        "cwe": ["CWE-611", "CWE-776"],
+        "owasp": ["A02:2025-Security Misconfiguration"],
         "securitySeverity": "high",
     }
     assert result["properties"]["metadata"]["securitySeverity"] == "high"
-    assert result["properties"]["metadata"]["sourceLabel"] == "quoted-placeholder"
+    assert result["properties"]["metadata"]["sourceLabel"] == "xml-input"
     assert result["partialFingerprints"]["gruffFingerprint"] == _baseline_identity(finding)
 
 
@@ -1089,7 +1088,7 @@ def test_display_filter_applies_minimum_severity_and_rule_filters():
     )
     display_filter = FindingDisplayFilter(
         min_severity=Severity.WARNING,
-        exclude_rules=("security.dangerous-function-call",),
+        exclude_rules=("security.disabled-ssl-verification",),
     )
 
     assert display_filter.filter_findings(findings) == []
@@ -1099,5 +1098,5 @@ def test_display_filter_applies_minimum_severity_and_rule_filters():
         "includePillars": [],
         "excludePillars": [],
         "includeRules": [],
-        "excludeRules": ["security.dangerous-function-call"],
+        "excludeRules": ["security.disabled-ssl-verification"],
     }

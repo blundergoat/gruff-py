@@ -1,13 +1,25 @@
+"""Protect how changed regions are read from patches, explicit line ranges and git, and how findings are filtered to them.
+
+A user reaches this code when a run covers only changed code, for example ``hook --diff -`` with a piped patch, or a staged git diff.
+These tests pin which patch lines count as changed, when a file is covered whole, and when a staged diff is refused.
+"""
+
 import ast
+import shutil
+import subprocess
+from pathlib import Path
 
 import pytest
 
 from gruffpy.analysis.changed_region import (
     _SYMBOL_SCOPE_ANCHOR_ONLY_RULE_IDS,
     ChangedRegionSet,
+    LineRange,
+    changed_regions_from_git,
     filter_findings_for_changed_regions,
     parse_explicit_ranges,
     parse_unified_diff,
+    validate_stdin_patch,
 )
 from gruffpy.finding.confidence import Confidence
 from gruffpy.finding.finding import Finding
@@ -262,6 +274,25 @@ def test_symbol_scope_keeps_findings_for_deletion_only_hunk() -> None:
     assert result.suppressed_count == 0
 
 
+def test_metadata_only_changes_select_surviving_files_without_inventing_lines() -> None:
+    """Review a changed mode, rename, copy or empty addition even when Git supplies no line numbers.
+
+    Returns:
+        None. Checks the selected filenames and whole-file scope of an empty addition.
+    """
+    patch = (
+        "diff --git a/run b/tool.py b/run b/tool.py\nold mode 100644\nnew mode 100755\n"
+        'diff --git a/old.txt "b/a/caf\\303\\251.py"\nsimilarity index 100%\nrename from old.txt\nrename to "a/caf\\303\\251.py"\n'
+        "diff --git a/old.txt b/b/copied.py\nsimilarity index 100%\ncopy from old.txt\ncopy to b/copied.py\n"
+        "diff --git a/new.py b/new.py\nnew file mode 100644\nindex 0000000..e69de29\n"
+        "diff --git a/gone.py b/gone.py\ndeleted file mode 100644\nindex e69de29..0000000\n"
+    )
+    validate_stdin_patch(patch)
+    changed = parse_unified_diff("stdin", patch)
+    assert changed.ranges_by_file == {"run b/tool.py": (), "a/café.py": (), "b/copied.py": (), "new.py": ()}
+    assert changed.whole_files == frozenset({"new.py"})
+
+
 def test_quoted_diff_path_is_decoded_without_the_b_prefix() -> None:
     """Decode a C-quoted, octal-escaped diff path to its UTF-8 name without the b/ prefix.
 
@@ -275,6 +306,152 @@ def test_quoted_diff_path_is_decoded_without_the_b_prefix() -> None:
     )
 
     assert changed.changed_files == ("café.py",)
+
+
+# Each pair holds the hunk git diff printed for one change to a ten-line sample.py, with three and with zero context lines.
+_GIT_HEADER = "diff --git a/sample.py b/sample.py\nindex f9a208d..faee68b 100644\n--- a/sample.py\n+++ b/sample.py\n"
+_CONTEXT_PATCHES = {
+    "modify-three-context": _GIT_HEADER + "@@ -2,7 +2,7 @@ x1 = 1\n x2 = 2\n x3 = 3\n x4 = 4\n-x5 = 5\n+x5 = 50\n x6 = 6\n x7 = 7\n x8 = 8\n",
+    "modify-zero-context": _GIT_HEADER + "@@ -5 +5 @@ x4 = 4\n-x5 = 5\n+x5 = 50\n",
+    "delete-three-context": _GIT_HEADER + "@@ -2,7 +2,6 @@ x1 = 1\n x2 = 2\n x3 = 3\n x4 = 4\n-x5 = 5\n x6 = 6\n x7 = 7\n x8 = 8\n",
+    "delete-zero-context": _GIT_HEADER + "@@ -5 +4,0 @@ x4 = 4\n-x5 = 5\n",
+    "delete-dash-three-context": _GIT_HEADER + "@@ -2,7 +2,6 @@ x1 = 1\n x2 = 2\n x3 = 3\n x4 = 4\n--- x\n x6 = 6\n x7 = 7\n x8 = 8\n",
+    "delete-dash-zero-context": _GIT_HEADER + "@@ -5 +4,0 @@ x4 = 4\n--- x\n",
+}
+
+
+@pytest.mark.parametrize(
+    ("patch_name", "expected"),
+    [
+        ("modify-three-context", (LineRange(5, 5),)),
+        ("modify-zero-context", (LineRange(5, 5),)),
+        ("delete-three-context", (LineRange(4, 4),)),
+        ("delete-zero-context", (LineRange(4, 4),)),
+        ("delete-dash-three-context", (LineRange(4, 4),)),
+        ("delete-dash-zero-context", (LineRange(4, 4),)),
+    ],
+)
+def test_patch_context_lines_never_count_as_changed(patch_name: str, expected: tuple[LineRange, ...]) -> None:
+    """Record only the added line, or a deletion's anchor line, whatever number of context lines the patch carries.
+
+    A deleted line reading "-- x" appears in the patch as "--- x" and must stay hunk body, not become a file header.
+
+    Args:
+        patch_name: Key into the git-generated patches for the same change at three and zero context lines.
+        expected: Changed ranges for sample.py, identical for both widths of the same change.
+
+    Returns:
+        None. Checks the parsed ranges for sample.py.
+    """
+    changed = parse_unified_diff("stdin", _CONTEXT_PATCHES[patch_name])
+
+    assert changed.ranges_by_file == {"sample.py": expected}
+
+
+@pytest.mark.parametrize(
+    ("hunk", "expected"),
+    [
+        ("@@ -1,3 +1,4 @@\n a = 1\n \x0c\n b = 2\n+d = 4\n", (LineRange(4, 4),)),
+        ("@@ -1,1 +1,3 @@\n a = 1\n+s = 'p q'\n+t = 2\n", (LineRange(2, 3),)),
+    ],
+)
+def test_patch_lines_split_only_at_line_feeds(hunk: str, expected: tuple[LineRange, ...]) -> None:
+    """Keep a form feed or Unicode line separator inside its source line, so the hunk's added lines keep their numbers.
+
+    Args:
+        hunk: Hunk text whose body holds a form-feed context line or a U+2028 inside an added line.
+        expected: Changed ranges for sample.py.
+
+    Returns:
+        None. Checks the parsed ranges for sample.py.
+    """
+    changed = parse_unified_diff("stdin", "diff --git a/sample.py b/sample.py\n--- a/sample.py\n+++ b/sample.py\n" + hunk)
+
+    assert changed.ranges_by_file == {"sample.py": expected}
+
+
+def test_added_file_is_covered_whole_without_line_ranges() -> None:
+    """Cover a file the patch adds in full, recording no line ranges for its added lines.
+
+    Returns:
+        None. Checks that sample.py is a whole file with an empty range list.
+    """
+    changed = parse_unified_diff(
+        "stdin",
+        "diff --git a/sample.py b/sample.py\nnew file mode 100644\n--- /dev/null\n+++ b/sample.py\n@@ -0,0 +1,2 @@\n+def old_bad():\n+    return 1\n",
+    )
+
+    assert changed.whole_files == frozenset({"sample.py"})
+    assert changed.ranges_by_file == {"sample.py": ()}
+
+
+def test_added_line_that_looks_like_a_file_header_stays_in_its_file() -> None:
+    """Keep a later hunk in its file when an added line reading "++ x" appears in the patch as "+++ x".
+
+    Returns:
+        None. Checks that sample.py is the only changed file and keeps both added lines.
+    """
+    # git diff --unified=0 for adding "++ x" after line 2 and changing line 8.
+    changed = parse_unified_diff(
+        "stdin",
+        _GIT_HEADER + "@@ -2,0 +3 @@ x2 = 2\n+++ x\n@@ -8 +9 @@ x7 = 7\n-x8 = 8\n+x8 = 80\n",
+    )
+
+    assert changed.changed_files == ("sample.py",)
+    assert changed.ranges_by_file == {"sample.py": (LineRange(3, 3), LineRange(9, 9))}
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="git is not on the path")
+def test_staged_mode_refuses_a_staged_file_with_unstaged_edits(tmp_path: Path) -> None:
+    """Refuse a staged diff by name when the staged file was edited again without staging.
+
+    Args:
+        tmp_path: Git repository with sample.py staged and then edited on disk.
+
+    Returns:
+        None. Checks that the refusal names sample.py.
+    """
+    _repository_with_staged_sample(tmp_path)
+    (tmp_path / "sample.py").write_text("# unstaged\nVALUE = 2\n")
+
+    with pytest.raises(ValueError, match="because sample.py also has unstaged edits"):
+        changed_regions_from_git(tmp_path, "staged", ())
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="git is not on the path")
+def test_staged_mode_allows_an_unstaged_edit_in_another_file(tmp_path: Path) -> None:
+    """Keep the staged ranges when only a file outside the staged set has unstaged edits.
+
+    Args:
+        tmp_path: Git repository with sample.py staged and other.py edited on disk.
+
+    Returns:
+        None. Checks that the staged diff covers only sample.py's changed line.
+    """
+    _repository_with_staged_sample(tmp_path)
+    (tmp_path / "other.py").write_text("# unstaged\nOTHER = 1\n")
+
+    changed = changed_regions_from_git(tmp_path, "staged", ())
+
+    assert changed.ranges_by_file == {"sample.py": (LineRange(1, 1),)}
+
+
+def _repository_with_staged_sample(root: Path) -> None:
+    """Commit sample.py and other.py in a new repository at root, then stage a one-line change to sample.py.
+
+    Args:
+        root: Empty directory that becomes the repository.
+
+    Returns:
+        None. Leaves sample.py staged with VALUE = 2 and other.py unchanged.
+    """
+    (root / "sample.py").write_text("VALUE = 1\n")
+    (root / "other.py").write_text("OTHER = 1\n")
+    identity = ["-c", "user.email=test@example.com", "-c", "user.name=Gruff Test"]
+    for args in (["init", "-q"], ["add", "."], [*identity, "commit", "-qm", "initial", "--no-gpg-sign"]):
+        subprocess.run(["git", *args], cwd=root, check=True, capture_output=True)
+    (root / "sample.py").write_text("VALUE = 2\n")
+    subprocess.run(["git", "add", "sample.py"], cwd=root, check=True, capture_output=True)
 
 
 def _unit(source: str) -> AnalysisUnit:
@@ -329,3 +506,89 @@ def _finding(
         end_line=end_line,
         symbol=symbol,
     )
+
+
+@pytest.mark.parametrize("body", ["", "-one\n", "@@ -4 +4 @@\n-a\n+b\n", "-one\n+two\n+three\n", "-one\n+two\n@@ -4 +4 @@\n"])
+def test_stdin_rejects_hunks_with_incorrect_line_counts(body: str) -> None:
+    """Reject a short, interrupted or overfull hunk, including one after a valid first hunk.
+
+    Args:
+        body: Patch text following a header that promises one old line and one new line.
+
+    Returns:
+        None. Expects a hunk diagnostic.
+    """
+    with pytest.raises(ValueError, match="unified diff hunk"):
+        validate_stdin_patch("--- a/app.py\n+++ b/app.py\n@@ -1 +1 @@\n" + body)
+
+
+def test_stdin_accepts_complete_hunks_and_no_newline_markers() -> None:
+    """Check both hunk counters when a Git no-newline marker separates the old and new lines.
+
+    Returns:
+        None. The marker must consume zero source lines.
+    """
+    validate_stdin_patch("--- a/app.py\n+++ b/app.py\n@@ -1 +1 @@\n-a\n\\ No newline at end of file\n+b\n\\ No newline at end of file\n")
+
+
+def test_stdin_accepts_suppressed_blank_context_and_format_patch_footer() -> None:
+    """Check a Git patch with an empty context line and an email footer.
+
+    Returns:
+        None. Removing the context line must make the hunk incomplete.
+    """
+    header = "--- a/app.py\n+++ b/app.py\n@@ -1,2 +1,2 @@\n"
+    patch = header + "-old\n+new\n\n"
+    validate_stdin_patch(patch + "-- \n2.39.5\n")
+    assert parse_unified_diff("stdin", patch).ranges_by_file == {"app.py": (LineRange(1, 1),)}
+    with pytest.raises(ValueError, match="incomplete unified diff hunk"):
+        validate_stdin_patch(patch[:-1])
+
+
+@pytest.mark.parametrize(
+    "tail",
+    [
+        "--- a/other.py\n",
+        "--- a/other.py\n+++ b/other.py\n",
+        "diff --git a/other.py b/other.py\nindex 123..456 100644\n",
+        "--- a/other.py\n+++ b/other.py\ndiff --git a/third.py b/third.py\nold mode 100644\nnew mode 100755\n",
+    ],
+)
+def test_stdin_rejects_unfinished_file_after_a_complete_change(tail: str) -> None:
+    """A prior valid hunk cannot satisfy the following file's unfinished headers.
+
+    Args:
+        tail: Incomplete file section appended to a valid patch.
+
+    Returns:
+        None. Expects a diagnostic for the unfinished file.
+    """
+    with pytest.raises(ValueError, match="incomplete unified diff file"):
+        validate_stdin_patch("--- a/app.py\n+++ b/app.py\n@@ -1 +1 @@\n-old\n+new\n" + tail)
+
+
+@pytest.mark.parametrize("change", ["rename", "chmod", "delete"])
+def test_staged_metadata_change_refuses_overlapping_worktree_edit(tmp_path: Path, change: str) -> None:
+    """Reject unstaged content edits even when the staged change supplied no text hunks.
+
+    Args:
+        tmp_path: Temporary repository containing the staged and working copies.
+        change: Git operation used to stage the metadata change.
+
+    Returns:
+        None. Expects the staged comparison to identify the conflicting file.
+    """
+    _repository_with_staged_sample(tmp_path)
+    target = tmp_path / "other.py"
+    # A staged rename or mode change has no edited hunk but can still overlap an unstaged content edit.
+    if change == "rename":
+        subprocess.run(["git", "mv", "other.py", "renamed.py"], cwd=tmp_path, check=True)
+        target = tmp_path / "renamed.py"
+    elif change == "delete":
+        subprocess.run(["git", "rm", "other.py"], cwd=tmp_path, check=True)
+    else:
+        target.chmod(0o755)
+        subprocess.run(["git", "add", "other.py"], cwd=tmp_path, check=True)
+    target.write_text("OTHER = 2\n")
+    with pytest.raises(ValueError, match="also has unstaged edits"):
+        changed_regions_from_git(tmp_path, "staged", ())

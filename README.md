@@ -47,8 +47,7 @@ Install as a project dev dependency:
 
 ```bash
 uv add --dev gruff-py
-uv run gruff-py init
-uv run gruff-py summary
+uv run gruff-py summary .
 ```
 
 From a source checkout:
@@ -61,12 +60,10 @@ uv run gruff-py --help
 
 ## Quick Start
 
-```bash
-# Create the project config.
-uv run gruff-py init
+Run the first scan from your project root. Gruff uses its built-in defaults when the project has no configuration.
 
-# Review the current finding mix.
-uv run gruff-py summary
+```bash
+uv run gruff-py summary .
 
 # Explore without failing because of findings.
 uv run gruff-py analyse src/ --fail-on none
@@ -96,7 +93,7 @@ Open `http://127.0.0.1:8765/` for the dashboard.
 | `report [paths...]` | Render an HTML or JSON report to stdout or `--output`. |
 | `list-rules [rule-id]` | Print rule metadata as text or JSON; pass a rule id for explain mode. |
 | `check-ignore [paths...]` | Report whether each path is ignored, and why (exit codes mirror `git check-ignore`). |
-| `hook [paths...]` | Run analysis for a coding-agent hook; emits `gruff.hook.v2` JSON. |
+| `hook [paths...]` | Emit `gruff.hook.v2` JSON for a coding-agent hook. Use `--diff staged` for changes against `HEAD`, `--diff unstaged` for changes against the index, or `--diff -` to check changed lines from stdin. |
 | `migrate-config` | Rewrite legacy config keys to the current schema; `--dry-run` prints the diff. |
 | `dashboard [paths...]` | Serve the local browser dashboard. |
 | `completion [shell]` | Print a shell completion script. |
@@ -154,7 +151,14 @@ Use `--no-baseline` on security gates, so a finding already recorded in the adop
 
 ## Configuration
 
-Config is optional. Precedence is:
+To share rule settings, optionally create `.gruff-py.yaml` in the project root.
+
+```bash
+uv run gruff-py init
+uv run gruff-py summary .
+```
+
+Settings are loaded in this order:
 
 1. `--config <path>`
 2. `.gruff-py.yaml` in the project root

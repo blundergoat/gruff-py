@@ -1,8 +1,22 @@
+"""Protect three runner steps: the scan-scope label, the changed regions read from stdin and the declarations collected per file.
+
+_scan_scope labels a run full-project or partial-scope from the paths the user passes; "." and the project root count as full-project.
+_resolve_changed_regions reads ``--diff -`` stdin: text with no patch gets a changed-region diagnostic; an empty or rename-only patch is accepted.
+run_analysis collects each parsed file's declaration spans once, for both baseline identities and baseline matching.
+"""
+
+import ast
 from pathlib import Path
 
 import pytest
+from click.testing import CliRunner
 
-from gruffpy.analysis.runner import _scan_scope
+from gruffpy.analysis import runner
+from gruffpy.analysis.changed_region import CHANGED_REGION_DIAGNOSTIC_TYPE, ChangedRegionSet
+from gruffpy.analysis.run_diagnostic import RunDiagnostic
+from gruffpy.analysis.runner import _resolve_changed_regions, _scan_scope
+from gruffpy.cli import main
+from gruffpy.finding.baseline_identity import DeclarationSpan
 
 
 @pytest.mark.parametrize(
@@ -53,3 +67,98 @@ def test_scan_scope_treats_absolute_project_root_as_full_project(tmp_path: Path)
     """
     assert _scan_scope((str(tmp_path),), tmp_path) == "full-project"
     assert _scan_scope((str(tmp_path / "src"),), tmp_path) == "partial-scope"
+
+
+_RENAME_ONLY_PATCH = "diff --git a/old.py b/sample.py\nsimilarity index 100%\nrename from old.py\nrename to sample.py\n"
+
+
+def _resolve_stdin_patch(project_root: Path, patch: str, diagnostics: list[RunDiagnostic]) -> ChangedRegionSet:
+    """Resolve changed regions for ``--diff -`` with the given text on stdin.
+
+    Args:
+        project_root: Project root the run resolves against.
+        patch: Text read from stdin.
+        diagnostics: Receives any changed-region diagnostic.
+
+    Returns:
+        The changed-region set the run would filter with.
+    """
+    return _resolve_changed_regions(
+        project_root=project_root,
+        paths=("sample.py",),
+        source_paths=("sample.py",),
+        changed_ranges=None,
+        since="",
+        diff_mode="-",
+        diff_patch=patch,
+        diagnostics=diagnostics,
+    )
+
+
+def test_stdin_text_that_is_not_a_patch_is_refused(tmp_path: Path) -> None:
+    """Refuse stdin text that holds no patch, such as an upstream command's error message, with one changed-region diagnostic.
+
+    Args:
+        tmp_path: Project root for the run.
+
+    Returns:
+        None after the assertions pass.
+    """
+    diagnostics: list[RunDiagnostic] = []
+    changed = _resolve_stdin_patch(tmp_path, "upstream patch unavailable\n", diagnostics)
+    assert [diagnostic.type for diagnostic in diagnostics] == [CHANGED_REGION_DIAGNOSTIC_TYPE]
+    assert changed.source == ""
+
+
+@pytest.mark.parametrize("patch", ["", _RENAME_ONLY_PATCH], ids=["empty", "rename-only"])
+def test_empty_and_rename_only_stdin_patches_stay_valid(tmp_path: Path, patch: str) -> None:
+    """Accept an empty patch, which a clean git diff prints, and a rename-only patch, which carries no hunk.
+
+    Args:
+        tmp_path: Project root for the run.
+        patch: Valid stdin patch text.
+
+    Returns:
+        None after the assertions pass.
+    """
+    diagnostics: list[RunDiagnostic] = []
+    changed = _resolve_stdin_patch(tmp_path, patch, diagnostics)
+    assert diagnostics == []
+    assert changed.source == "stdin"
+
+
+def test_each_parsed_file_has_its_declarations_collected_once_per_scan(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Collect each file's declaration spans once in a scan, although baseline identities and baseline matching both rank findings by them.
+
+    Args:
+        tmp_path: Project root holding two small modules.
+        monkeypatch: Counts the runner's declaration-span calls and runs the scan from the project root.
+
+    Returns:
+        None after the assertions pass.
+    """
+    (tmp_path / "first.py").write_text("def first():\n    return 1\n", encoding="utf-8")
+    (tmp_path / "second.py").write_text("class Second:\n    def method(self):\n        return 2\n", encoding="utf-8")
+    collected: list[ast.AST | None] = []
+    original = runner.declaration_spans
+
+    def counting_spans(tree: ast.AST | None) -> tuple[DeclarationSpan, ...]:
+        """Record the tree, then collect its spans as the runner would.
+
+        Args:
+            tree: Parsed module, or None for a file without one.
+
+        Returns:
+            The spans the real function collects.
+        """
+        collected.append(tree)
+        return original(tree)
+
+    monkeypatch.setattr(runner, "declaration_spans", counting_spans)
+    monkeypatch.chdir(tmp_path)
+
+    result = CliRunner().invoke(main, ["analyse", ".", "--format", "json", "--fail-on", "none", "--no-config", "--no-baseline"])
+
+    assert result.exit_code == 0, result.output
+    assert len(collected) == 2
+    assert len({id(tree) for tree in collected}) == 2

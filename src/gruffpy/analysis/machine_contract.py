@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import os
 import re
+from contextvars import ContextVar
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -60,10 +61,50 @@ _DEFAULT_SKIP_REASONS = {
 }
 
 
+class _ProjectPathMemo:
+    """Cache path projections for one JSON envelope.
+
+    A path can recur in the findings, score and suppressions, so those sections share the first projection.
+    Cache missing projections too, so every section sees the same result for an unpublishable path.
+    """
+
+    __slots__ = ("paths", "roots")
+
+    def __init__(self) -> None:
+        """Start with no resolved paths or roots.
+
+        Returns:
+            None; both tables start empty.
+        """
+        self.paths: dict[tuple[str, str], str | None] = {}
+        self.roots: dict[str, Path] = {}
+
+
+# Set only while analysis_payload builds one envelope, so a later scan in the same process resolves its links afresh.
+_PROJECT_PATH_MEMO: ContextVar[_ProjectPathMemo | None] = ContextVar("gruffpy_project_path_memo", default=None)
+
+
 def analysis_payload(report: AnalysisReport) -> dict[str, Any]:
     """Return one canonical gruff.analysis.v3 document.
 
     Summary finding counts use machine_context.summary_findings when set, including an empty tuple. None uses report.findings.
+    While the envelope is built, repeated inputs reuse the first path projection, including an absent result.
+
+    Args:
+        report: Supplies run settings, diagnostics and emitted findings, plus a separate findings sequence for summary counts when available.
+
+    Returns:
+        JSON-compatible analysis envelope with shared fields and Python extensions.
+    """
+    memo_token = _PROJECT_PATH_MEMO.set(_ProjectPathMemo())
+    try:
+        return _analysis_envelope(report)
+    finally:
+        _PROJECT_PATH_MEMO.reset(memo_token)
+
+
+def _analysis_envelope(report: AnalysisReport) -> dict[str, Any]:
+    """Project a completed scan into the shared JSON fields and Python extensions.
 
     Args:
         report: Supplies run settings, diagnostics and emitted findings, plus a separate findings sequence for summary counts when available.
@@ -803,12 +844,37 @@ def project_relative_path(value: str, root: str) -> str | None:
     Returns:
         A root-relative POSIX path, or . for the root itself.
         None when the path is empty, uses a foreign path style, or resolves outside the project root.
-        None also covers resolution errors such as an unlistable directory or a symlink loop in the input.
+        None also covers resolution errors on the candidate, such as an unlistable directory or a symlink loop.
+        While analysis_payload builds an envelope, a repeated value and root reuse the first result.
+    """
+    memo = _PROJECT_PATH_MEMO.get()
+    if memo is None:
+        return _resolve_project_relative_path(value, root, {})
+    key = (value, root)
+    if key not in memo.paths:
+        memo.paths[key] = _resolve_project_relative_path(value, root, memo.roots)
+    return memo.paths[key]
+
+
+def _resolve_project_relative_path(value: str, root: str, resolved_roots: dict[str, Path]) -> str | None:
+    """Resolve one candidate against the project root, following symlinks before checking whether it is inside.
+
+    Args:
+        value: Absolute path, or path relative to root, to project.
+        root: Project root the result is relative to.
+        resolved_roots: Roots already resolved in this envelope, keyed by the root string; a new root is added to it.
+
+    Returns:
+        A root-relative POSIX path, or . for the root itself.
+        None for an empty, foreign, drive-relative or unresolvable candidate, or one that resolves outside the root.
     """
     # A Linux reader cannot anchor a Windows drive path, and an empty input offers no location.
     if not value or (os.name != "nt" and ("\\" in value or re.match(r"^[A-Za-z]:", value))):
         return None
-    root_path = Path(root).resolve()
+    root_path = resolved_roots.get(root)
+    if root_path is None:
+        root_path = Path(root).resolve()
+        resolved_roots[root] = root_path
     candidate = Path(value)
     # A Windows spelling such as `C:source.py` depends on the caller's drive-specific working directory.
     if candidate.drive and not candidate.is_absolute():

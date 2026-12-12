@@ -1,7 +1,18 @@
 ---
 category: workflow
-last_reviewed: 2026-10-03
+last_reviewed: 2026-12-06
 ---
+
+## Lesson: name test files for the contract they exercise
+
+**Created:** 2026-12-06
+**Decision changed:** Choose a test filename from its assertions and a fixture name from the input its consumer needs.
+**Trigger phase:** SCOPE
+**Caught at:** VERIFY
+
+A collected scoring module used a plan number in its filename. Its tests cover the family scoring contract, including monotonicity. See `tests/unit/scoring/test_scoring_contract.py` (search: `test_adding_a_finding_worsens_its_own_pillar`).
+
+**Prevention:** Inspect tracked and untracked filenames for plan numbers, including names followed by a capital letter. Trace each rename through test discovery and workspace citations. Check fixture inputs with `git ls-files --error-unmatch` and `git check-ignore -v` before claiming a clean-checkout pass.
 
 ## Lesson: Separate static contract defects from behavioral pressure failures
 
@@ -18,10 +29,6 @@ Track the evidence separately. A contradictory instruction is a
 results describe observed behavior only: use `RED no-repro` when the baseline
 complies and `stay-GREEN smoke` for a later passing rerun. Do not claim
 bulletproofing without three consecutive max-pressure passes after a real RED.
-
-TDD evidence:
-`.goat-flow/logs/sessions/2026-08-06-goat-plan-tdd.md` and
-`.goat-flow/logs/sessions/2026-08-06-goat-critique-tdd.md`.
 
 ## Lesson: Always run `git status` before suggesting a commit message
 
@@ -306,7 +313,7 @@ refutation. This is the imported-module case of the executable-path lesson in
 **Incident count:** 1
 **Latest occurrence:** 2026-08-14
 
-During a `goat-plan` update, `rg --files .goat-flow/plans/claude-harness-repair` returned no paths because `.goat-flow/plans/.gitignore` ignores milestone contents. The directory still contained M01 and M02. Treating the empty output as an empty directory created a second M01, and `goat-flow plans check .goat-flow/plans/claude-harness-repair --strict` failed with `duplicate milestone ID M01 conflicts with M01`.
+During a `goat-plan` update, `rg --files` on the claude-harness-repair plan directory returned no paths because `.goat-flow/plans/.gitignore` ignores milestone contents. The directory still contained M01 and M02. Treating the empty output as an empty directory created a second M01, and `goat-flow plans check --strict` on that plan failed with `duplicate milestone ID M01 conflicts with M01`.
 
 Plan state is intentionally ignored, so default repository-aware discovery is the wrong probe. List the selected directory without ignore filtering before writing, read every existing status, and run the strict plan check before presenting the checkpoint.
 

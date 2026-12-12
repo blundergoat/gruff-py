@@ -96,13 +96,12 @@ class SingleImplementorProtocolRule:
         abstractions = [info for info in classes if _is_internal_abstraction(info, external_bases)]
         abstraction_names = {info.fqn for info in abstractions} | {info.simple_name for info in abstractions}
         extended_abstractions = _extended_abstractions(abstractions, abstraction_names)
-        references = _collect_type_references(eligible_units)
         return _findings_for_abstractions(
             abstractions=abstractions,
             extended_abstractions=extended_abstractions,
             classes=classes,
             external_bases=external_bases,
-            references=references,
+            units=eligible_units,
         )
 
 
@@ -112,30 +111,36 @@ def _findings_for_abstractions(
     extended_abstractions: set[str],
     classes: list[_ClassInfo],
     external_bases: set[str],
-    references: list[_TypeReference],
+    units: list[AnalysisUnit],
 ) -> list[Finding]:
-    """Build a finding for each non-extended abstraction with exactly one implementor and no external references.
+    """Report abstractions with one implementor and no use outside those two classes.
 
-    Abstractions are visited in fqn order, so the findings come out sorted by the flagged abstraction's fqn.
+    Skip abstractions that other abstractions extend before looking for references.
 
     Args:
         abstractions: Internal abstractions collected from the eligible units.
         extended_abstractions: Base names through which one abstraction subclasses another; an abstraction matching one of them is skipped.
         classes: Every collected class, searched for the implementors of each abstraction.
         external_bases: Lowercased externalProtocolBases option values, used to keep internal abstractions out of the implementor search.
-        references: Recorded annotation and value references, scanned to count external usage.
+        units: Eligible units whose annotation and value references are counted as external usage.
 
     Returns:
         Findings ordered by abstraction fqn; empty when no abstraction qualifies.
     """
-    findings: list[Finding] = []
+    implementors_by_base = _implementors_by_base_leaf(classes, external_bases)
+    single_implementor_pairs: list[tuple[_ClassInfo, _ClassInfo]] = []
     for abstraction in sorted(abstractions, key=lambda item: item.fqn):
         if _is_extended_abstraction(abstraction, extended_abstractions):
             continue
-        implementors = _implementors_for(abstraction, classes, external_bases)
-        if len(implementors) != 1:
-            continue
-        implementor = implementors[0]
+        implementors = _implementors_for(abstraction, implementors_by_base)
+        if len(implementors) == 1:
+            single_implementor_pairs.append((abstraction, implementors[0]))
+    # With no qualifying pair, skip the reference pass over all eligible modules.
+    if not single_implementor_pairs:
+        return []
+    references = _references_with_leaf(_collect_type_references(units), {abstraction.simple_name for abstraction, _ in single_implementor_pairs})
+    findings: list[Finding] = []
+    for abstraction, implementor in single_implementor_pairs:
         external_usage_count = _external_usage_count(abstraction, implementor, references)
         if external_usage_count == 0:
             findings.append(_finding_for(abstraction, implementor, external_usage_count))
@@ -155,11 +160,28 @@ def _is_extended_abstraction(abstraction: _ClassInfo, extended_abstractions: set
     return abstraction.fqn in extended_abstractions or abstraction.simple_name in extended_abstractions
 
 
-def _implementors_for(
-    abstraction: _ClassInfo,
-    classes: list[_ClassInfo],
-    external_bases: set[str],
-) -> list[_ClassInfo]:
+def _implementors_by_base_leaf(classes: list[_ClassInfo], external_bases: set[str]) -> dict[str, list[_ClassInfo]]:
+    """Group the classes that are not internal abstractions by the last dotted segment of each base they name.
+
+    Every base that _is_matching_name accepts ends in the abstraction's simple name, so one group holds all its possible implementors.
+
+    Args:
+        classes: Every collected class, in collection order.
+        external_bases: Lowercased externalProtocolBases option values, passed to _is_internal_abstraction to leave other internal abstractions out.
+
+    Returns:
+        Classes per base leaf, each in collection order and listed once per group.
+    """
+    grouped: dict[str, list[_ClassInfo]] = {}
+    for info in classes:
+        if _is_internal_abstraction(info, external_bases):
+            continue
+        for leaf in dict.fromkeys(_leaf(base) for base in info.bases):
+            grouped.setdefault(leaf, []).append(info)
+    return grouped
+
+
+def _implementors_for(abstraction: _ClassInfo, implementors_by_base: dict[str, list[_ClassInfo]]) -> list[_ClassInfo]:
     """Collect the classes that name the abstraction among their bases and are not internal abstractions themselves.
 
     Bases are matched by name with _is_matching_name, so structural Protocol implementations are not found, while a subclass of a same-named class
@@ -167,19 +189,29 @@ def _implementors_for(
 
     Args:
         abstraction: Abstraction whose implementors are wanted; the class itself is excluded by fqn.
-        classes: Every collected class to search.
-        external_bases: Lowercased externalProtocolBases option values, passed to _is_internal_abstraction to exclude other internal abstractions.
+        implementors_by_base: Classes that are not internal abstractions, grouped by base leaf by _implementors_by_base_leaf.
 
     Returns:
         Matching classes in collection order; the caller flags the abstraction only when exactly one is returned.
     """
     return [
         info
-        for info in classes
-        if info.fqn != abstraction.fqn
-        and not _is_internal_abstraction(info, external_bases)
-        and any(_is_matching_name(base, abstraction) for base in info.bases)
+        for info in implementors_by_base.get(abstraction.simple_name, [])
+        if info.fqn != abstraction.fqn and any(_is_matching_name(base, abstraction) for base in info.bases)
     ]
+
+
+def _references_with_leaf(references: list[_TypeReference], leaves: set[str]) -> list[_TypeReference]:
+    """Keep the references whose last dotted segment is one of ``leaves``, so each count reads only the names that can match.
+
+    Args:
+        references: Recorded annotation and value references.
+        leaves: Simple names of the candidate abstractions; every name _is_matching_name accepts ends in one of them.
+
+    Returns:
+        The kept references in recording order.
+    """
+    return [reference for reference in references if _leaf(reference.name) in leaves]
 
 
 def _external_usage_count(
@@ -388,7 +420,12 @@ def _collect_type_references(units: list[AnalysisUnit]) -> list[_TypeReference]:
 
 
 class _ReferenceVisitor(ast.NodeVisitor):
-    """Collect annotation and value references while tracking the owning class."""
+    """Collect annotation and value references while tracking the owning class.
+
+    Args:
+        module: Module name used to qualify the owning class.
+        references: Shared list to which the visitor appends discovered references.
+    """
 
     def __init__(self, module: str, references: list[_TypeReference]) -> None:
         self.module = module

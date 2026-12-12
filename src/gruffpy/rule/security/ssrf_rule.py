@@ -22,6 +22,7 @@ from gruffpy.finding.pillar import Pillar
 from gruffpy.finding.rule_tier import RuleTier
 from gruffpy.finding.severity import Severity
 from gruffpy.parser.analysis_unit import AnalysisUnit
+from gruffpy.parser.node_index import walk_nodes
 from gruffpy.rule._ast_scope import walk_statement_scope
 from gruffpy.rule.context import RuleContext
 from gruffpy.rule.definition import RuleDefinition
@@ -106,7 +107,7 @@ class SsrfRule(Rule):
         definition = self.definition()
         findings: list[Finding] = []
         # Each parsed call is checked against the small matrix shown in rule documentation.
-        for node in ast.walk(unit.tree):
+        for node in walk_nodes(unit.tree):
             if not isinstance(node, ast.Call):
                 continue
             user_url = _supported_http_client_url_argument(

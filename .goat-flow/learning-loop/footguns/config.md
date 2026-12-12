@@ -1,6 +1,6 @@
 ---
 category: config
-last_reviewed: 2026-11-23
+last_reviewed: 2026-12-08
 ---
 
 ## Footgun: ConfigLoader `.get(key, [])` collapses absent into empty, clobbering seeded AnalysisConfig defaults
@@ -24,6 +24,14 @@ Both were resolved by injection rather than import. The pillar fact is captured 
 Before adding any config validator that needs rule metadata, or any suppression channel that publishes a report field, plan for that direction from the start. Rule facts reach the config layer through a field on `AnalysisConfig` filled by `from_registry`; report value objects belong under `src/gruffpy/analysis/`, and the channel that fills them imports them, not the other way round.
 
 **Portability question for the family.** gruff-rs validates its exclusions with the registry in hand inside its own config loader - its sensitive-exclusion loader (search: `fn apply_sensitive_exclusions_section`) calls `rules::builtin_registry()` directly - so its validator can name the offending rule and pillar from one place, while gruff-py must pre-compute the pillar set one layer earlier. That difference is invisible while conformance asserts only the rejection set, and becomes visible the moment it asserts diagnostic text: the same rejection is phrased by rs as an exclusion-selector error and by py as a `Config key "sensitiveExclusions[0].rule"` error. The family has to decide whether section 13a's "distinct fatal configuration diagnostic naming the entry index and the offending key" fixes the wording or only the fields, before a cross-port fixture can compare messages rather than outcomes.
+
+## Footgun: the repository YAML can override a newly enabled rule
+
+**Status:** active | **Created:** 2026-12-08 | **Evidence:** ACTUAL_MEASURED
+
+0.7.0 enabled `security.silent-except` in the rule definition. The CLI control with `--no-config` reported the advisory. The example `.gruff-py.yaml` (search: `security.silent-except:`) still set `enabled: false`. The full suite caught the mismatch in `tests/unit/config/test_gruff_py_yaml_registry_coverage.py` (search: `def test_repo_yaml_rule_enabled_matches_definition`).
+
+When changing a native default, update the matching `rules` entry in the example YAML and check one production finding with that configuration loaded.
 
 ## Resolved Entries
 

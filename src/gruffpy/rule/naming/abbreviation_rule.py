@@ -13,6 +13,7 @@ from gruffpy.finding.pillar import Pillar
 from gruffpy.finding.rule_tier import RuleTier
 from gruffpy.finding.severity import Severity
 from gruffpy.parser.analysis_unit import AnalysisUnit
+from gruffpy.parser.node_index import walk_nodes
 from gruffpy.rule.context import RuleContext
 from gruffpy.rule.definition import RuleDefinition
 from gruffpy.rule.naming._identifier_tokenizer import lower_tokens
@@ -86,7 +87,7 @@ class AbbreviationRule(Rule):
         findings: list[Finding] = []
         seen: set[str] = set()
 
-        for node in ast.walk(unit.tree):
+        for node in walk_nodes(unit.tree):
             for name, lineno, kind in _identifiers_in(node):
                 if name in seen:
                     continue

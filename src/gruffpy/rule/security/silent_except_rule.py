@@ -19,6 +19,7 @@ from gruffpy.finding.pillar import Pillar
 from gruffpy.finding.rule_tier import RuleTier
 from gruffpy.finding.severity import Severity
 from gruffpy.parser.analysis_unit import AnalysisUnit
+from gruffpy.parser.node_index import walk_nodes
 from gruffpy.rule.context import RuleContext
 from gruffpy.rule.definition import RuleDefinition
 from gruffpy.rule.rule import Rule
@@ -95,8 +96,6 @@ class SilentExceptRule(Rule):
             tier=RuleTier.V01,
             default_severity=Severity.ADVISORY,
             confidence=Confidence.HIGH,
-            # M02's complete repaired census judged 21 of 29 findings right, below the 0.80 security floor.
-            default_enabled=False,
         )
 
     def analyse(self, unit: AnalysisUnit, context: RuleContext) -> list[Finding]:
@@ -123,7 +122,7 @@ class SilentExceptRule(Rule):
         }
         definition = self.definition()
         findings: list[Finding] = []
-        for node in ast.walk(unit.tree):
+        for node in walk_nodes(unit.tree):
             if not isinstance(node, ast.ExceptHandler):
                 continue
             if not _is_wide_exception(node):
@@ -167,11 +166,12 @@ def _has_explanatory_comment(handler: ast.ExceptHandler, comments: dict[int, str
     prose = " ".join(comments[line] for line in range(handler.lineno, (handler.end_lineno or handler.lineno) + 1) if line in comments)
     if not prose or _UNFINISHED_PATTERN.search(prose):
         return False
-    # Complete trailing-colon headers to reject parseable disabled code. A SyntaxError only selects the wording checks, so it needs no separate log.
+    # Complete trailing-colon headers to reject parseable disabled code.
+    # Text that does not parse, including text nested too deeply for Python's parser, goes to the wording checks, so it needs no log.
     candidate = prose + "\n    pass" if prose.endswith(":") else prose
     try:
         ast.parse(candidate)
-    except SyntaxError:
+    except (SyntaxError, RecursionError, MemoryError):
         words = frozenset(re.findall(r"[a-z]+", prose.lower().replace("'", "").replace("’", "")))
         gives_reason = bool(words & _REASON_WORDS) or "fall back" in prose.lower() or "in case" in prose.lower()
         return gives_reason and bool(words - _STOCK_WORDS - _REASON_WORDS)

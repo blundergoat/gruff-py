@@ -8,7 +8,14 @@ import ast
 
 from gruffpy.config.analysis_config import DeepScanBudget
 from gruffpy.parser.analysis_unit import AnalysisUnit, ParseDiagnostic
+from gruffpy.parser.node_index import walk_nodes
 from gruffpy.source.source_file import SourceFile
+
+# Deepest syntax tree handed to the rules.
+#
+# Rule visitors spend up to three Python frames per level against the default 1,000-frame recursion limit.
+# Attribute chains overflow at 329 levels on Python 3.11, so 320 leaves room for the caller.
+MAX_SYNTAX_TREE_DEPTH = 320
 
 
 class PythonFileParser:
@@ -49,11 +56,22 @@ class PythonFileParser:
                 diagnostics=(ParseDiagnostic(message=f"read error: {reason}"),),
             )
 
-        source = source_bytes.decode("utf-8", errors="replace").replace("\r\n", "\n").replace("\r", "\n")
+        # utf-8-sig drops a leading byte-order mark, as CPython does, so a file saved by a Windows editor still parses.
+        source = source_bytes.decode("utf-8-sig", errors="replace").replace("\r\n", "\n").replace("\r", "\n")
 
         # A YAML or `.env` file still reaches text checks, with no Python syntax diagnostic.
         if not source_file.is_python():
             return AnalysisUnit(file=source_file, source=source, tree=None)
+
+        # Python's parser rejects a NUL byte, so the file keeps its text checks and reports the line of the first NUL.
+        nul_offset = source.find("\x00")
+        if nul_offset >= 0:
+            return AnalysisUnit(
+                file=source_file,
+                source=source,
+                tree=None,
+                diagnostics=(ParseDiagnostic(message="Python source contains a NUL byte.", line=source.count("\n", 0, nul_offset) + 1),),
+            )
 
         # A caller without a budget override gets the default depth limits.
         effective_budget = budget or DeepScanBudget()
@@ -100,13 +118,53 @@ class PythonFileParser:
                 tree=None,
                 diagnostics=(ParseDiagnostic(message=str(exc) or "parse error"),),
             )
+        except (RecursionError, MemoryError):
+            # Python's parser raises these instead of SyntaxError on very deep nesting, so the file keeps its text checks.
+            return AnalysisUnit(
+                file=source_file,
+                source=source,
+                tree=None,
+                diagnostics=(ParseDiagnostic(message="source nests too deeply for Python's parser"),),
+            )
+
+        # A deeper tree would raise RecursionError inside a rule visitor and end the whole scan.
+        if _nests_deeper_than(tree, MAX_SYNTAX_TREE_DEPTH):
+            return AnalysisUnit(
+                file=source_file,
+                source=source,
+                tree=None,
+                diagnostics=(
+                    ParseDiagnostic(message=f"syntax tree nests more than {MAX_SYNTAX_TREE_DEPTH} levels deep, so gruff-py does not walk it"),
+                ),
+            )
 
         _attach_parents(tree)
         return AnalysisUnit(file=source_file, source=source, tree=tree)
 
 
+def _nests_deeper_than(tree: ast.AST, limit: int) -> bool:
+    """Report whether any node sits more than ``limit`` levels below the root, walking without recursion.
+
+    Args:
+        tree: Parsed module to measure; the root counts as level 1.
+        limit: Deepest level the rules can walk.
+
+    Returns:
+        True at the first node deeper than ``limit``; False when the whole tree is within it.
+    """
+    pending = [(tree, 1)]
+    while pending:
+        node, level = pending.pop()
+        if level > limit:
+            return True
+        pending.extend((child, level + 1) for child in ast.iter_child_nodes(node))
+    return False
+
+
 def _attach_parents(tree: ast.AST) -> None:
     """Attach parent links so AST checks can walk from a child to its enclosing node.
+
+    A module's walk becomes its node index, so the rules read that list instead of walking the module again.
 
     Args:
         tree: Parsed tree or subtree whose descendants receive parent references; this pass does not assign the root a parent.
@@ -114,6 +172,6 @@ def _attach_parents(tree: ast.AST) -> None:
     Returns:
         None; descendants of tree receive parent attributes in place.
     """
-    for node in ast.walk(tree):
+    for node in walk_nodes(tree):
         for child in ast.iter_child_nodes(node):
             child.parent = node  # type: ignore[attr-defined]  # ast.AST has no declared parent attribute; checks use these links.

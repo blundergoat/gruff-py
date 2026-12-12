@@ -1,4 +1,11 @@
-"""``size.function-length`` - long functions are harder to test and safely modify."""
+"""``size.function-length`` - long functions are harder to test and safely modify.
+
+Runs on each Python file the scan parses; a file left without a syntax tree gets no finding from this rule.
+
+- Counts the code lines of every ``def``, ``async def`` and ``lambda``, nested ones included; a multiline call counts each line it spans.
+- Blank lines, comments, docstrings and decorators stay out of the count.
+- Lower-band findings are advisory; upper-band findings keep the matched severity and advise splitting.
+"""
 
 import ast
 
@@ -9,12 +16,13 @@ from gruffpy.finding.pillar import Pillar
 from gruffpy.finding.rule_tier import RuleTier
 from gruffpy.finding.severity import Severity
 from gruffpy.parser.analysis_unit import AnalysisUnit
+from gruffpy.parser.node_index import walk_nodes
 from gruffpy.rule.context import RuleContext
 from gruffpy.rule.definition import RuleDefinition
 from gruffpy.rule.rule import Rule
 from gruffpy.rule.size import _band
 from gruffpy.rule.size._band import LIMIT_BAND_KEY, band_advice, banded_severity, limit_band, limit_in_force
-from gruffpy.rule.size._lines import logical_line_numbers, logical_lines_for_size, parent_chain, qualified_symbol
+from gruffpy.rule.size._lines import code_line_numbers, lines_for_size, parent_chain, qualified_symbol
 
 FunctionNode = ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda
 
@@ -41,18 +49,17 @@ class FunctionLengthRule(Rule):
         )
 
     def analyse(self, unit: AnalysisUnit, context: RuleContext) -> list[Finding]:
-        """Emit one finding per function whose logical-line count exceeds the configured threshold.
+        """Emit one finding per function whose code-line count exceeds the configured threshold.
 
-        Successful tokenization counts definition headers and multiline statements once, excluding blanks, comments, docstrings and decorators.
-        Tokenization failures fall back to physical code lines. Findings start at the first decorator when present.
+        Count each code line in the definition, including continuations. Blank lines, comments, docstrings and decorators are excluded.
+        Findings start at the first decorator when present.
 
         Args:
-            unit: Source file to measure. Its AST can cache physical code lines and successfully tokenized logical starts.
+            unit: Source file to measure. Its AST can cache code lines.
             context: Rule execution context that supplies the threshold.
 
         Returns:
             One finding per function, async function or lambda over threshold; an empty list if the tree is missing or none qualify.
-            The measured count is at least one, even when no logical line starts inside the node's span.
         """
         if unit.tree is None:
             return []
@@ -61,32 +68,34 @@ class FunctionLengthRule(Rule):
         settings = context.settings_for(definition)
         threshold = _active_high_threshold(settings)
 
-        logical_lines = logical_line_numbers(unit.source, unit.tree)
-        return [_function_length_finding(unit, definition, node, settings) for node in _long_functions(unit.tree, logical_lines, threshold)]
+        code_lines = code_line_numbers(unit.source, unit.tree)
+        return [
+            _function_length_finding(unit, definition, node, settings, line_count)
+            for node, line_count in _long_functions(unit.tree, code_lines, threshold)
+        ]
 
 
-def _long_functions(tree: ast.AST, logical_lines: frozenset[int], warning_threshold: int | float) -> list[FunctionNode]:
-    """Collect every function, async function and lambda in the tree whose logical-line count exceeds the threshold.
+def _long_functions(tree: ast.AST, code_lines: frozenset[int], warning_threshold: int | float) -> list[tuple[FunctionNode, int]]:
+    """Collect every function, async function and lambda in the tree whose code-line count exceeds the threshold.
 
     The whole tree is walked, so nested functions and lambdas are checked as well as top-level ones.
 
     Args:
         tree: Parsed module tree to walk, including nested definitions.
-        logical_lines: File line numbers where logical lines start, used to count the starts within each function's span.
-        warning_threshold: The active threshold; a function is kept only when its logical-line count is strictly greater.
+        code_lines: File line numbers carrying code, counted within each function's span.
+        warning_threshold: The active threshold; a function is kept only when its code-line count is strictly greater.
 
     Returns:
-        The over-threshold nodes in ast.walk order; an empty list when no function exceeds the threshold.
+        Over-threshold nodes paired with their counts, in ast.walk order; empty when none qualify.
+        Each count is at least one, so a lambda on an excluded decorator line still measures one line.
     """
-    return [
-        node
-        for node in ast.walk(tree)
-        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda) and logical_lines_for_size(node, logical_lines) > warning_threshold
-    ]
+    callables = (node for node in walk_nodes(tree) if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda))
+    counts = ((node, max(1, lines_for_size(node, code_lines))) for node in callables)
+    return [(node, count) for node, count in counts if count > warning_threshold]
 
 
 def _active_high_threshold(settings: RuleSettings) -> int | float:
-    """Pick the active threshold that a function's logical-line count must exceed before the rule reports it.
+    """Pick the active threshold that a function's code-line count must exceed before the rule reports it.
 
     Args:
         settings: Resolved settings for this rule.
@@ -107,6 +116,7 @@ def _function_length_finding(
     definition: RuleDefinition,
     node: FunctionNode,
     settings: RuleSettings,
+    line_count: int,
 ) -> Finding:
     """Build the finding for one over-threshold function, reporting its measured line count and the matched threshold.
 
@@ -114,19 +124,19 @@ def _function_length_finding(
     The finding spans the earliest definition or decorator line through the node's end line; lambdas start on their own line.
 
     Args:
-        unit: Source file supplying the text, tree and display path. Its AST can cache physical code lines and successfully tokenized logical starts.
+        unit: Source file supplying the display path.
         definition: This rule's definition, which supplies the rule id, pillar, tier, confidence and secondary pillars.
         node: The function, async function or lambda node that exceeded the active threshold.
         settings: Resolved settings for this rule, used to match the threshold and to find the limit in force.
+        line_count: Measured length that exceeded the active threshold.
 
     Returns:
         The finding, naming the function's qualified symbol, with metadata recording the line count, the matched threshold and its severity, the
         threshold direction above, and the limit band.
 
     Raises:
-        ValueError: When the settings match no threshold for the function's logical-line count.
+        ValueError: When the settings match no threshold for the function's code-line count.
     """
-    line_count = logical_lines_for_size(node, logical_line_numbers(unit.source, unit.tree))
     threshold_match = settings.high_value_threshold_match(line_count)
     band = limit_band(line_count, limit_in_force(settings))
     if threshold_match is None:

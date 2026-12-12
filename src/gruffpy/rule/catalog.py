@@ -1,4 +1,8 @@
-"""First-party catalog for built-in rules and their documentation metadata."""
+"""First-party catalog for built-in rules and their documentation metadata.
+
+It imports the built-in rule classes and pairs each runtime definition with the documentation published for that rule.
+That documentation draws on custom docs, related-rule links and reviewed false-positive guidance.
+"""
 
 from collections.abc import Callable
 from dataclasses import dataclass, replace
@@ -43,12 +47,10 @@ from gruffpy.rule.security._security_metadata import rule_security_metadata
 from gruffpy.rule.security.cors_wildcard_with_credentials_rule import (
     CorsWildcardWithCredentialsRule,
 )
-from gruffpy.rule.security.dangerous_function_call_rule import DangerousFunctionCallRule
 from gruffpy.rule.security.dependency_git_reference_rule import DependencyGitReferenceRule
 from gruffpy.rule.security.dependency_local_path_rule import DependencyLocalPathRule
 from gruffpy.rule.security.dependency_url_reference_rule import DependencyUrlReferenceRule
 from gruffpy.rule.security.disabled_ssl_verification_rule import DisabledSslVerificationRule
-from gruffpy.rule.security.django_raw_sql_rule import DjangoRawSqlRule
 from gruffpy.rule.security.error_suppression_rule import ErrorSuppressionRule
 from gruffpy.rule.security.extract_compact_user_input_rule import ExtractCompactUserInputRule
 from gruffpy.rule.security.flask_debug_enabled_rule import FlaskDebugEnabledRule
@@ -61,9 +63,6 @@ from gruffpy.rule.security.github_actions_pull_request_target_rule import (
 from gruffpy.rule.security.github_actions_remote_shell_rule import (
     GithubActionsRemoteShellRule,
 )
-from gruffpy.rule.security.github_actions_secrets_in_pr_rule import (
-    GithubActionsSecretsInPrRule,
-)
 from gruffpy.rule.security.github_actions_unpinned_action_rule import (
     GithubActionsUnpinnedActionRule,
 )
@@ -73,21 +72,22 @@ from gruffpy.rule.security.hardcoded_bind_all_interfaces_rule import (
 from gruffpy.rule.security.hardcoded_framework_secret_key_rule import (
     HardcodedFrameworkSecretKeyRule,
 )
-from gruffpy.rule.security.header_injection_rule import HeaderInjectionRule
 from gruffpy.rule.security.insecure_random_rule import InsecureRandomRule
 from gruffpy.rule.security.insecure_temp_file_rule import InsecureTempFileRule
 from gruffpy.rule.security.insecure_tls_protocol_rule import InsecureTlsProtocolRule
 from gruffpy.rule.security.jinja2_autoescape_off_rule import Jinja2AutoescapeOffRule
+from gruffpy.rule.security.jwt_verify_bypass_rule import JwtVerifyBypassRule
 from gruffpy.rule.security.paramiko_no_host_key_check_rule import (
     ParamikoNoHostKeyCheckRule,
 )
 from gruffpy.rule.security.path_traversal_rule import PathTraversalRule
+from gruffpy.rule.security.plaintext_transport_literal_rule import PlaintextTransportLiteralRule
 from gruffpy.rule.security.shell_injection_rule import ShellInjectionRule
 from gruffpy.rule.security.silent_except_rule import SilentExceptRule
 from gruffpy.rule.security.ssrf_rule import SsrfRule
+from gruffpy.rule.security.timing_safe_comparison_rule import TimingSafeComparisonRule
 from gruffpy.rule.security.unsafe_pickle_rule import UnsafePickleRule
 from gruffpy.rule.security.unsafe_yaml_load_rule import UnsafeYamlLoadRule
-from gruffpy.rule.security.variable_import_rule import VariableImportRule
 from gruffpy.rule.security.weak_crypto_rule import WeakCryptoRule
 from gruffpy.rule.security.xxe_rule import XxeRule
 from gruffpy.rule.sensitive_data.api_key_pattern_rule import ApiKeyPatternRule
@@ -271,7 +271,7 @@ def _rationale_for(definition: RuleDefinition) -> str:
 
 
 def _fix_guidance_for(definition: RuleDefinition) -> str:
-    """Write generated fix guidance: address the finding, or override the rule in config for a documented exception.
+    """Write generated fix guidance for rules without a custom remediation.
 
     Args:
         definition: Rule definition whose lowercased name is inserted into the guidance.
@@ -279,10 +279,7 @@ def _fix_guidance_for(definition: RuleDefinition) -> str:
     Returns:
         Fix guidance text for the generated docs.
     """
-    return (
-        f"Address the reported {definition.name.lower()} directly, or tune this rule with "
-        "an explicit project configuration override when the project has a documented exception."
-    )
+    return f"Address the reported {definition.name.lower()} directly."
 
 
 def _confidence_rationale(confidence: Confidence) -> str:
@@ -363,13 +360,13 @@ def _threshold_metadata_keys(definition: RuleDefinition) -> tuple[str, ...]:
     return ()
 
 
-# M04 review guidance for heuristic rules whose richer custom docs do not already
-# publish a false-positive shape. Each entry reflects a detector boundary covered
-# by the rule's source or tests; the runtime definition remains the single owner of
-# confidence, thresholds, and options.
+# Reviewed false-positive guidance for heuristic rules whose richer custom docs do not already publish a false-positive shape.
+#
+# Each entry pairs a detector boundary covered by the rule's source or tests with the advice a reviewer can act on.
+# The runtime definition remains the single owner of confidence, thresholds and options.
 _REVIEWED_FALSE_POSITIVE_GUIDANCE: dict[str, tuple[str, str]] = {
     "dead-code.unused-private-attribute": (
-        "A private attribute read through `getattr`, serialization, or framework reflection has no parser-visible load.",
+        "Reads in another file and accesses through `getattr`, serialization, or reflection may be invisible to the same-file scan.",
         "Keep an explicit read when practical, or suppress `dead-code.unused-private-attribute` with a reason at the reviewed declaration.",
     ),
     "design.single-implementor-protocol": (
@@ -432,20 +429,9 @@ _REVIEWED_FALSE_POSITIVE_GUIDANCE: dict[str, tuple[str, str]] = {
         "A request mapping splat can contain only allowlisted keys after validation performed outside the expression this rule sees.",
         "Copy validated keys into an explicit dictionary before `**` expansion, or suppress the reviewed call with the validation contract.",
     ),
-    "security.github-actions-secrets-in-pr": (
-        "A secret reference can sit behind a trusted-actor gate, an unsupported event condition, "
-        "or ambiguous YAML ownership that the source scan cannot prove.",
-        "An own job or step guard with bounded event-name comparisons can prove PR unreachability; "
-        "otherwise move the secret-bearing job to a trusted workflow or review the unsupported boundary.",
-    ),
     "security.hardcoded-bind-all-interfaces": (
         "A containerized service can deliberately bind to all interfaces while an external network policy prevents public exposure.",
         "Read the bind address from deployment configuration, or suppress the reviewed literal with the network-boundary reason.",
-    ),
-    "security.header-injection": (
-        "A dynamic Flask header name can be selected from an internal allowlist or enum before "
-        "the assignment, which this local AST check cannot prove.",
-        "Map the validated choice to literal header assignments, or suppress the reviewed sink with the allowlist evidence.",
     ),
     "security.insecure-random": (
         "A non-secret simulation value or opaque identifier can use `random` inside a function "
@@ -456,9 +442,18 @@ _REVIEWED_FALSE_POSITIVE_GUIDANCE: dict[str, tuple[str, str]] = {
         "A fixed temporary path can be process-private inside an isolated sandbox even though that exclusivity is not visible at the call site.",
         "Use `mkstemp` or `NamedTemporaryFile`, or suppress the reviewed path with evidence of the containing permission and lifecycle controls.",
     ),
-    "security.variable-import": (
-        "A dynamic module name can come from a closed plugin registry or internal allowlist that the import expression does not expose.",
-        "Map allowed names to explicit imports, or suppress the reviewed import with the registry boundary that prevents user control.",
+    "security.jwt-verify-bypass": (
+        "A token decoded without verification in one function and verified in another, such as a helper whose caller checks the signature.",
+        "The rule reads one scope at a time, so verify the token in the function that decodes it, or suppress the finding with a reason.",
+    ),
+    "security.plaintext-transport-literal": (
+        "An http:// address on a private network the project controls, such as a service name inside a container network.",
+        "The rule cannot see the network path, so confirm the link is private and trusted, then suppress the finding with a reason.",
+    ),
+    "security.timing-safe-comparison": (
+        "A plain hash of public content can report beside a name containing a secret word. "
+        "A literal `session.get()` key ending in `text_hash` counts as a content fingerprint when the key has no secret words.",
+        "Use a name that identifies the public content being compared. Use `hmac.compare_digest()` for secret digests.",
     ),
     "sensitive-data.hardcoded-env-value": (
         "A non-secret value can use a key containing PASS, TOKEN, or SECRET while its length and entropy resemble a credential.",
@@ -528,8 +523,8 @@ _REVIEWED_FALSE_POSITIVE_GUIDANCE: dict[str, tuple[str, str]] = {
     ),
 }
 
-# Measured false-positive shapes for rules whose confidence moved below high from their measured precision
-# (precision-floor M07). Each was written from the findings its own measurement labelled not right and bound by an
+# Measured false-positive shapes for rules whose precision warrants a confidence below high.
+# Each was written from the findings its own measurement labelled not right and bound by an
 # independent review; a rule here may carry several shapes, so it is read before the one-pair table above.
 _MEASURED_FALSE_POSITIVE_GUIDANCE: dict[str, tuple[tuple[str, str], ...]] = {
     "complexity.cognitive": (
@@ -667,35 +662,33 @@ BUILTIN_RULES: tuple[BuiltInRule, ...] = (
     _entry(ShortVariableRule),
     _entry(TestNamingConsistencyRule),
     _entry(CorsWildcardWithCredentialsRule),
-    _entry(DangerousFunctionCallRule),
     _entry(DependencyGitReferenceRule),
     _entry(DependencyLocalPathRule),
     _entry(DependencyUrlReferenceRule),
     _entry(DisabledSslVerificationRule),
-    _entry(DjangoRawSqlRule),
     _entry(ErrorSuppressionRule),
     _entry(ExtractCompactUserInputRule),
     _entry(FlaskDebugEnabledRule),
     _entry(GithubActionsBroadPermissionsRule),
     _entry(GithubActionsPullRequestTargetRule),
     _entry(GithubActionsRemoteShellRule),
-    _entry(GithubActionsSecretsInPrRule),
     _entry(GithubActionsUnpinnedActionRule),
     _entry(HardcodedBindAllInterfacesRule),
     _entry(HardcodedFrameworkSecretKeyRule),
-    _entry(HeaderInjectionRule),
     _entry(InsecureRandomRule),
     _entry(InsecureTempFileRule),
     _entry(InsecureTlsProtocolRule),
     _entry(Jinja2AutoescapeOffRule),
+    _entry(JwtVerifyBypassRule),
     _entry(ParamikoNoHostKeyCheckRule),
     _entry(PathTraversalRule),
+    _entry(PlaintextTransportLiteralRule),
     _entry(ShellInjectionRule),
     _entry(SilentExceptRule),
     _entry(SsrfRule),
+    _entry(TimingSafeComparisonRule),
     _entry(UnsafePickleRule),
     _entry(UnsafeYamlLoadRule),
-    _entry(VariableImportRule),
     _entry(WeakCryptoRule),
     _entry(XxeRule),
     _entry(ApiKeyPatternRule),

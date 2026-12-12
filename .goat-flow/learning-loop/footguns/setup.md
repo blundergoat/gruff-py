@@ -21,7 +21,7 @@ Newer `ruff-format` hooks also format Python blocks inside Markdown. Keep the ho
 
 After dependency changes, `uv sync --all-extras --dev --locked` can consider the editable
 `gruff-py` package already installed while the `gruff-py` console script is missing from
-`.venv/bin`. Evidence anchors: `scripts/dependency-install.sh` (search:
+the virtual environment's bin directory. Evidence anchors: `scripts/dependency-install.sh` (search:
 `--reinstall-package gruff-py`) and `scripts/dependency-update.sh` (search:
 `--reinstall-package gruff-py`).
 
@@ -34,7 +34,7 @@ be needed.
 
 ## Resolved Entries
 
-## Footgun: deleting a rule `.py` file leaves stale `__pycache__/*.pyc` that may keep the rule "registered"
+## Footgun: deleting a rule `.py` file leaves stale compiled `.pyc` bytecode that may keep the rule "registered"
 
 **Status:** resolved | **Created:** 2026-05-25 | **Resolved:** 2026-10-03 | **Evidence:** OBSERVED
 
@@ -45,9 +45,9 @@ Evidence:
   1. Deleted `src/gruffpy/rule/naming/parameter_type_name_rule.py`.
   2. Edited `src/gruffpy/rule/catalog.py` to remove the import and the `_entry(ParameterTypeNameRule)` registration line. `grep parameter_type_name_rule src/gruffpy/rule/catalog.py` returned zero matches.
   3. Ran `gruff-py init` in a clean `/tmp` scratch dir. The rendered `.gruff-py.yaml` still contained `naming.parameter-type-name:` with the full options block.
-  4. `find … -name "parameter_type_name*"` returned exactly one survivor: `src/gruffpy/rule/naming/__pycache__/parameter_type_name_rule.cpython-312.pyc` (size 22243, dated 10:25). The sibling `catalog.cpython-312.pyc` was also stale.
+  4. `find … -name "parameter_type_name*"` returned exactly one survivor: the rule's compiled `.pyc` in the bytecode cache under `src/gruffpy/rule/naming/` (size 22243, dated 10:25). The sibling `catalog.cpython-312.pyc` was also stale.
   5. `find … -name "__pycache__" -not -path "*/.venv/*" | xargs rm -rf` followed by another `gruff-py init` produced a clean YAML with zero references to the deleted rule.
-- `.venv/lib/python3.12/site-packages/_editable_impl_gruff_py.pth` (search: `gruff-py/src`) — the editable-install `.pth` injects the project's `src/` directly into `sys.path`, so the loaded modules are the ones whose source you just edited, but they share the *same `__pycache__` directory* with the in-tree cached bytecode. A stale `.pyc` here is *not* a separate venv install; it's the cache the loader will reach for next.
+- The editable install's `.pth` file in the virtual environment's site-packages injects the project's `src/` directly into `sys.path`, so the loaded modules are the ones whose source you just edited, but they share the *same `__pycache__` directory* with the in-tree cached bytecode. A stale `.pyc` here is *not* a separate venv install; it's the cache the loader will reach for next.
 
 How to avoid:
 - After deleting any `src/gruffpy/**/*.py`, clear cached bytecode before re-running any tool that exercises the import graph (`gruff-py`, `uv run pytest`, `uv run python -m gruffpy.command.rule_docs`, etc.):
@@ -66,9 +66,9 @@ This trap does not exist in `gruff-php` (PHP has no on-disk bytecode cache by de
 
 **Status:** resolved | **Created:** 2026-05-19 | **Resolved:** 2026-05-24 | **Evidence:** OBSERVED
 
-The sibling checkout at `../gruff-go` can contain `.goat-flow/scratchpad/related-projects/`
-fixture trees with malformed, intentionally unformatted, or non-package `.go` files. Evidence
-anchors: `../gruff-go/.goat-flow/scratchpad/related-projects/` and
+The sibling checkout at `../gruff-go` can contain related-project fixture trees in its scratchpad
+with malformed, intentionally unformatted, or non-package `.go` files. Evidence
+anchor:
 `scripts/preflight-checks.sh` (search: `RUN_BUILD=1`).
 
 Resolved for gruff-py preflight: `scripts/preflight-checks.sh` no longer runs sibling

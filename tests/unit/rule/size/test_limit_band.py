@@ -1,4 +1,4 @@
-"""The two bands every size and complexity finding reports in, and the measures M14 changed.
+"""The two bands every size and complexity finding reports in, and the measures used to assign each band.
 
 FAMILY-CONTRACT.md section 12, "Size and complexity findings in two bands": just over its limit a unit gets an advisory
 notice not to grow; at one and a half times its limit or more it keeps its severity and the advice to split or simplify.
@@ -278,11 +278,11 @@ def test_a_configured_severity_applies_only_in_the_upper_band(lines: int, band: 
     assert "threshold of" not in finding.message
 
 
-def test_function_length_counts_a_multi_line_literal_and_call_once() -> None:
-    """Measure a function holding a 130-entry dict literal and a call with 130 keyword arguments at 12 lines.
+def test_function_length_counts_every_code_line_in_a_literal_and_call() -> None:
+    """Measure a function holding a 130-entry dict literal and a call with 130 keyword arguments.
 
     Returns:
-        None. Asserts a total of 12 logical lines with one line each for the multiline literal and call.
+        None. Asserts 274 code lines including the continuations of both expressions.
     """
     literal = "".join(f"        'key{i}': {i},\n" for i in range(130))
     arguments = "".join(f"        option{i}={i},\n" for i in range(130))
@@ -292,8 +292,8 @@ def test_function_length_counts_a_multi_line_literal_and_call_once() -> None:
 
     finding = _only(FunctionLengthRule(), source, settings)
 
-    # The def line, the literal, the call, eight statements and the return: twelve logical lines.
-    assert finding.metadata["lines"] == 12
+    # The def line, 132 lines for each multiline expression, eight statements and the return: 274 code lines.
+    assert finding.metadata["lines"] == 274
 
 
 def test_function_length_still_reports_101_distinct_statements() -> None:

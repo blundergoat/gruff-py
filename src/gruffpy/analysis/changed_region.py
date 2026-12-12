@@ -1,15 +1,22 @@
-"""Changed-region parsing and symbol-aware finding filtering."""
+"""Parse changed regions and keep only the findings that fall on changed code.
+
+Reached when a run is scoped to changed code, such as with ``--diff working-tree``, ``--changed-ranges`` or a patch piped to ``--diff -``.
+Git diff output, piped patch text or explicit ranges become per-file line ranges; a Git diff or patch also narrows discovery to changed files.
+After rules run, findings outside those ranges are dropped, and symbol scope keeps findings for each edited declaration.
+"""
 
 from __future__ import annotations
 
 import ast
 import re
 import subprocess
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from gruffpy.finding.finding import Finding
 from gruffpy.parser.analysis_unit import AnalysisUnit
+from gruffpy.parser.node_index import walk_nodes
 from gruffpy.source.source_file import SourceFile
 
 
@@ -113,14 +120,24 @@ class _DeclarationRange:
 
 @dataclass(slots=True)
 class _PatchState:
-    """Current file header state while reading a unified diff."""
+    """Current file header and hunk-body state while reading a unified diff."""
 
     current_path: str | None = None
     old_path: str | None = None
     new_file: bool = False
+    # Hunk-body state, set by a hunk header and cleared when the hunk ends.
+    # new_line is the next new-side line number, or None outside a hunk; the remaining counts track lines left on each side.
+    # hunk_path is the file that records added lines; None when that file is covered whole or the hunk adds nothing.
+    new_line: int | None = None
+    hunk_path: str | None = None
+    old_remaining: int = 0
+    new_remaining: int = 0
+    # Within one run of + and - lines between context lines: whether it deleted a line and whether it added one.
+    run_deleted: bool = False
+    run_added: bool = False
 
 
-_HUNK_RE = re.compile(r"@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
+_HUNK_RE = re.compile(r"@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
 
 # File-level, class-level, and aggregate rules still report full spans during normal and hunk scans.
 # Under symbol scope, attribute them to their anchor line so inherited debt does not resurface on every body edit.
@@ -174,6 +191,7 @@ def parse_unified_diff(source: str, patch: str | bytes) -> ChangedRegionSet:
 
     Returns:
         Changed regions keyed by the new-side path when available, with an old-side fallback for hunks.
+        Only added lines count as changed; a change that only deletes lines is anchored on the new-side line before it.
         Added files get whole-file coverage when a new-side file header supplies or retains a known path.
     """
     text = patch.decode("utf-8", errors="replace") if isinstance(patch, bytes) else patch
@@ -182,10 +200,14 @@ def parse_unified_diff(source: str, patch: str | bytes) -> ChangedRegionSet:
     changed_files: set[str] = set()
     state = _PatchState()
 
-    for line in text.splitlines():
+    for line in _patch_lines(text):
+        # Inside a hunk, a deleted line such as "--- x" is body text, not a file header.
+        if _did_consume_hunk_line(line, state, ranges_by_file):
+            continue
         if _did_consume_file_header(line, state, changed_files, whole_files):
             continue
         _consume_hunk_header(line, state, changed_files, whole_files, ranges_by_file)
+    _close_hunk(state, ranges_by_file)
 
     collapsed = {path: tuple(_merge_ranges(ranges)) for path, ranges in ranges_by_file.items()}
     for file_path in changed_files:
@@ -195,6 +217,186 @@ def parse_unified_diff(source: str, patch: str | bytes) -> ChangedRegionSet:
         ranges_by_file=collapsed,
         whole_files=frozenset(whole_files),
     )
+
+
+# Git header lines that change a file without a text hunk: an added or deleted file, a mode change, a rename, a copy or a binary file.
+_GIT_METADATA_PREFIXES = ("new file mode ", "deleted file mode ", "new mode ", "rename to ", "copy to ", "Binary files ")
+
+
+def changed_regions_from_stdin(project_root: Path, patch: str | bytes) -> ChangedRegionSet:
+    """Validate a piped patch and keep only changes inside the selected project.
+
+    Args:
+        project_root: Package being scanned, which may be below the Git repository root.
+        patch: Git diff with repository-relative paths, or a plain unified patch with project-relative paths. Empty selects no files.
+
+    Returns:
+        Changed lines and whole-file changes keyed by path relative to the project.
+
+    Raises:
+        ValueError: The supplied patch has incomplete headers or hunks.
+    """
+    text = patch.decode("utf-8", errors="replace") if isinstance(patch, bytes) else patch
+    validate_stdin_patch(text)
+    changed = parse_unified_diff("stdin", text)
+    # Plain unified patches already use project-relative paths. An empty change set needs no Git lookup.
+    if not changed.changed_files or re.search(r"^diff --git ", text, re.MULTILINE) is None:
+        return changed
+    try:
+        prefix = _git(project_root, ["rev-parse", "--show-prefix"]).rstrip("\r\n")
+    except ValueError:
+        # A saved patch can be checked outside a Git checkout, where its paths start at the scan directory.
+        return changed
+    # At the repository root there is no prefix to strip.
+    if not prefix:
+        return changed
+    return ChangedRegionSet(
+        source=changed.source,
+        ranges_by_file={path.removeprefix(prefix): ranges for path, ranges in changed.ranges_by_file.items() if path.startswith(prefix)},
+        whole_files=frozenset(path.removeprefix(prefix) for path in changed.whole_files if path.startswith(prefix)),
+    )
+
+
+def validate_stdin_patch(patch: str | bytes) -> None:
+    """Refuse non-empty stdin text that records no change, so a piped error message cannot pass as a clean patch.
+
+    A hunk under a ``---``/``+++`` pair naming both paths is a change, and so is Git metadata such as ``rename to`` after ``diff --git``.
+    An empty patch is valid too, because a clean ``git diff`` prints nothing.
+
+    Args:
+        patch: Patch text read from stdin.
+
+    Returns:
+        None when the text is empty or records at least one change.
+
+    Raises:
+        ValueError: When non-empty input records no change or a hunk body disagrees with its declared line counts.
+    """
+    text = patch.decode("utf-8", errors="replace") if isinstance(patch, bytes) else patch
+    # Piping a clean git diff to the hook selects no changes.
+    if not text.strip():
+        return
+    has_git_header = False
+    has_file_pair = False
+    # A section needs either a metadata change or a complete file-header pair followed by a hunk.
+    expected_patch_part = ""
+    has_change = False
+    # Check each file section after the reader accounts for its hunk body.
+    for line in _stdin_patch_headers(text):
+        # The old path must be followed immediately by its new path before the hook can locate a finding.
+        if expected_patch_part == "new header" and not line.startswith("+++ "):
+            raise ValueError("incomplete unified diff file headers on stdin")
+        # A hunk supplies line ranges only after the patch has identified its file.
+        if line.startswith("@@"):
+            # A hunk without a file pair has no path to report.
+            if not has_file_pair:
+                raise ValueError("stdin did not contain a unified diff with a valid hunk header")
+            has_change = True
+            expected_patch_part = ""
+        elif line.startswith("diff --git "):
+            # Starting the next file cannot complete the previous file’s unfinished header.
+            if expected_patch_part:
+                raise ValueError("incomplete unified diff file section on stdin")
+            has_git_header, has_file_pair = True, False
+            expected_patch_part = "Git section"
+        elif line.startswith("--- "):
+            # A second old path would leave the preceding file without a hunk. An empty path cannot identify a file.
+            _check_stdin_file_path(line, out_of_order=expected_patch_part == "hunk")
+            has_file_pair = False
+            expected_patch_part = "new header"
+        elif line.startswith("+++ "):
+            # A new path needs a matching old-path header, even when a file was added or deleted.
+            _check_stdin_file_path(line, out_of_order=expected_patch_part != "new header")
+            has_file_pair = True
+            expected_patch_part = "hunk"
+        elif has_git_header and not has_file_pair and (line.startswith(_GIT_METADATA_PREFIXES) or line == "GIT binary patch"):
+            has_change = True
+            expected_patch_part = ""
+        elif has_file_pair and line != "-- " and line.startswith((" ", "-", "+")):
+            raise ValueError("unified diff hunk exceeds its declared line count")
+    # A trailing file header is incomplete even when an earlier file was valid.
+    if expected_patch_part:
+        raise ValueError("incomplete unified diff file section on stdin")
+    # Reject pasted prose or Git errors so the hook cannot report a clean diff by accident.
+    if not has_change:
+        raise ValueError("stdin did not contain a unified diff; pipe the output of git diff, or nothing when there is no change")
+
+
+def _check_stdin_file_path(line: str, *, out_of_order: bool) -> None:
+    """Require a path in each old and new header before accepting its file section.
+
+    Args:
+        line: Old or new file header from the patch.
+        out_of_order: Whether the previous header left this path without its matching half.
+
+    Returns:
+        None when the header has a path and occurs in the expected order.
+
+    Raises:
+        ValueError: The path is blank or the file headers do not form a pair.
+    """
+    if out_of_order or not line[4:].strip():
+        raise ValueError("incomplete unified diff file headers on stdin")
+
+
+def _stdin_patch_headers(text: str) -> Iterator[str]:
+    """Yield the records outside hunk bodies, checking each hunk's declared length along the way.
+
+    Args:
+        text: Decoded patch from stdin. Empty input yields no records.
+
+    Yields:
+        Lines the file-section validator checks for paired paths, hunk headers and Git metadata.
+
+    Raises:
+        ValueError: A hunk header is malformed or its body disagrees with the declared line counts.
+    """
+    old_lines_remaining = new_lines_remaining = 0
+    for line in _patch_lines(text):
+        # Git prints this marker beside a source line. It consumes no line on either side.
+        if line == r"\ No newline at end of file":
+            continue
+        # Until the hunk is complete, even lines starting with --- or +++ are file content.
+        if old_lines_remaining or new_lines_remaining:
+            # diff.suppressBlankEmpty omits the leading space from an empty context line.
+            prefix = line[:1] or " "
+            # A new header or unexpected text here means the piped hunk ended early.
+            if prefix not in {" ", "+", "-"}:
+                raise ValueError("incomplete unified diff hunk on stdin")
+            old_lines_remaining -= prefix != "+"
+            new_lines_remaining -= prefix != "-"
+            # Both sides must fit the counts Git declared, even if the other side still has lines left.
+            if old_lines_remaining < 0 or new_lines_remaining < 0:
+                raise ValueError("unified diff hunk exceeds its declared line count")
+            continue
+        # Let the file-section validator check the path before reading the hunk that belongs to it.
+        yield line
+        if line.startswith("@@"):
+            header = _HUNK_RE.match(line)
+            if header is None:
+                raise ValueError("stdin did not contain a unified diff with a valid hunk header")
+            old_lines_remaining = int(header.group(1) or 1)
+            new_lines_remaining = int(header.group(3) or 1)
+    # A truncated final hunk could hide lines the caller expected to check.
+    if old_lines_remaining or new_lines_remaining:
+        raise ValueError("incomplete unified diff hunk on stdin")
+
+
+def _patch_lines(text: str) -> list[str]:
+    """Split patch text at line feeds only, as Git writes it.
+
+    A form feed or Unicode line separator inside a source line stays in that line, so the hunk's line count still matches its header.
+
+    Args:
+        text: Decoded patch text.
+
+    Returns:
+        The patch lines without their line feeds or a trailing carriage return; empty text gives no lines.
+    """
+    lines = text.split("\n")
+    if lines[-1] == "":
+        lines.pop()
+    return [line.removesuffix("\r") for line in lines]
 
 
 def _did_consume_file_header(
@@ -217,8 +419,19 @@ def _did_consume_file_header(
     if line.startswith("diff --git "):
         _consume_diff_git_header(line, state)
         return True
-    if line.startswith("new file mode"):
-        state.new_file = True
+    # A mode-only change or an empty added file has no text hunk. Discovery still needs to visit the selected path.
+    if line.startswith(("new file mode ", "new mode ")):
+        state.new_file = line.startswith("new file mode ")
+        if state.current_path is not None:
+            changed_files.add(state.current_path)
+            # An empty new file has no hunk to mark it as wholly new.
+            if state.new_file:
+                whole_files.add(state.current_path)
+        return True
+    # A pure rename or copy can bring a file into Python analysis without changing any lines, for example notes.txt to app.py.
+    if line.startswith(("rename to ", "copy to ")):
+        state.current_path = _normalise_path(_unquote_diff_path(line.split(" to ", 1)[1]))
+        changed_files.add(state.current_path)
         return True
     if line.startswith("--- "):
         _consume_old_file_header(line, state)
@@ -230,22 +443,20 @@ def _did_consume_file_header(
 
 
 def _consume_diff_git_header(line: str, state: _PatchState) -> None:
-    """Reset the prior file's state and take paths from the next Git diff header.
+    """Read an unchanged filename from a Git header so a mode change can select it without a text hunk.
 
     Args:
         line: Git diff header whose path fields may initialize both sides of the file.
         state: Current file metadata to reset and populate in place.
 
     Returns:
-        None. Resets state and seeds candidate paths from the header, leaving them unset if fewer than four fields are present.
+        None. Renames and copies take their destination from their own metadata or text headers.
     """
-    state.current_path = None
-    state.old_path = None
+    # Git repeats the same name for mode-only changes, including its quoting. Spaces and even " b/" can be part of that name.
+    same_path = re.fullmatch(r'diff --git ("?)a/(.+)\1 (\1b/\2\1)', line)
+    state.current_path = _strip_diff_prefix(same_path.group(3)) if same_path else None
+    state.old_path = state.current_path
     state.new_file = False
-    parts = line.split()
-    if len(parts) >= 4:
-        state.old_path = _strip_diff_prefix(parts[2])
-        state.current_path = _strip_diff_prefix(parts[3])
 
 
 def _consume_old_file_header(line: str, state: _PatchState) -> None:
@@ -295,17 +506,18 @@ def _consume_hunk_header(
     whole_files: set[str],
     ranges_by_file: dict[str, list[LineRange]],
 ) -> None:
-    """Record new-side hunk ranges, anchoring deletion-only hunks for symbol filtering.
+    """Open a hunk so its body lines are read, anchoring deletion-only hunks for symbol filtering.
 
     Args:
         line: Candidate unified-diff hunk header; unrelated lines are ignored.
-        state: Current file metadata used to associate the hunk with a path.
+        state: Current file metadata used to associate the hunk with a path, and the hunk-body state to open.
         changed_files: Paths known to be changed, extended when a hunk has a path.
         whole_files: Paths already covered in full and therefore needing no hunk ranges.
         ranges_by_file: Inclusive changed ranges to extend for the resolved file path.
 
     Returns:
-        None. Registers hunks with a known path in changed_files and records ranges for paths that still need hunk-level coverage.
+        None. Registers hunks with a known path in changed_files and opens the hunk body.
+        Only a deletion-only hunk records a range here; the hunk body records the added lines of every other hunk.
     """
     match = _HUNK_RE.match(line)
     if match is None:
@@ -314,16 +526,94 @@ def _consume_hunk_header(
     if path is None:
         return
     changed_files.add(path)
-    start = int(match.group(1))
-    count = int(match.group(2) or "1")
-    if path in whole_files:
-        return
-    if count > 0:
-        ranges_by_file.setdefault(path, []).append(LineRange(start, start + count - 1))
-    else:
+    start = int(match.group(2))
+    count = int(match.group(3) or "1")
+    state.new_line = start
+    state.old_remaining = int(match.group(1) or "1")
+    state.new_remaining = count
+    state.run_deleted = state.run_added = False
+    state.hunk_path = path if count > 0 and path not in whole_files else None
+    if count == 0 and path not in whole_files:
         # Anchor deletion-only hunks to one line so symbol scope can still surface findings for the edited declaration.
         anchor = max(start, 1)
         ranges_by_file.setdefault(path, []).append(LineRange(anchor, anchor))
+
+
+def _did_consume_hunk_line(line: str, state: _PatchState, ranges_by_file: dict[str, list[LineRange]]) -> bool:
+    """Read one line of an open hunk body, recording added lines so context lines never count as changed.
+
+    Args:
+        line: Current line of the unified diff, without its newline.
+        state: Hunk-body state advanced in place; with no open hunk the line is left for header parsing.
+        ranges_by_file: Inclusive changed ranges, extended with each added line and with the anchor of a run that only deletes.
+
+    Returns:
+        True when the line belonged to the open hunk; False when no hunk is open or the line ends it, so the caller reads it as a header.
+    """
+    if state.new_line is None:
+        return False
+    marker = line[:1]
+    # Any other first character, such as a "diff --git" or "@@" line, ends the hunk even when its header promised more lines.
+    if marker not in (" ", "", "+", "-", "\\"):
+        _close_hunk(state, ranges_by_file)
+        return False
+    if marker == "\\":
+        # "\ No newline at end of file" describes the line before it and counts toward neither side.
+        return True
+    if marker == "+":
+        if state.hunk_path is not None:
+            ranges_by_file.setdefault(state.hunk_path, []).append(LineRange(state.new_line, state.new_line))
+        state.run_added = True
+        state.new_line += 1
+        state.new_remaining -= 1
+    elif marker == "-":
+        state.run_deleted = True
+        state.old_remaining -= 1
+    else:
+        # A context line ends the run of changes. An empty line is a context line whose leading space was stripped, which git apply accepts.
+        _end_change_run(state, ranges_by_file)
+        state.new_line += 1
+        state.old_remaining -= 1
+        state.new_remaining -= 1
+    if state.old_remaining <= 0 and state.new_remaining <= 0:
+        _close_hunk(state, ranges_by_file)
+    return True
+
+
+def _end_change_run(state: _PatchState, ranges_by_file: dict[str, list[LineRange]]) -> None:
+    """Anchor a run of changes that only deleted lines, then start a new run.
+
+    A zero-context patch reports such a run as a deletion-only hunk anchored on the new-side line before it.
+    Anchoring the same line here gives a patch with context lines the same symbol-scope findings.
+
+    Args:
+        state: Hunk-body state whose run flags are read and reset in place.
+        ranges_by_file: Inclusive changed ranges, extended with the anchor line when the run only deleted.
+
+    Returns:
+        None. Adds at most one anchor line for the hunk's file and clears both run flags.
+    """
+    if state.run_deleted and not state.run_added and state.hunk_path is not None and state.new_line is not None:
+        anchor = max(state.new_line - 1, 1)
+        ranges_by_file.setdefault(state.hunk_path, []).append(LineRange(anchor, anchor))
+    state.run_deleted = state.run_added = False
+
+
+def _close_hunk(state: _PatchState, ranges_by_file: dict[str, list[LineRange]]) -> None:
+    """Finish the open hunk, anchoring a final run that only deleted lines.
+
+    Args:
+        state: Hunk-body state reset in place; closing when no hunk is open changes nothing.
+        ranges_by_file: Inclusive changed ranges, extended by the final run's anchor when it only deleted.
+
+    Returns:
+        None. Leaves no hunk open, so the next line is read as a header.
+    """
+    _end_change_run(state, ranges_by_file)
+    state.new_line = None
+    state.hunk_path = None
+    state.old_remaining = 0
+    state.new_remaining = 0
 
 
 def changed_regions_from_git(
@@ -343,13 +633,14 @@ def changed_regions_from_git(
 
     Raises:
         ValueError: Git could not produce the diff or, in working-tree mode, list untracked files.
+            Also raised in staged mode when a staged file has unstaged edits.
     """
     if mode == "working-tree":
         changed = parse_unified_diff(
             "working-tree",
             _git(
                 project_root,
-                ["diff", "--unified=0", "--no-ext-diff", "--find-renames", "HEAD", "--", *paths],
+                ["diff", "--relative", "--unified=0", "--no-ext-diff", "--find-renames", "HEAD", "--", *paths],
             ),
         )
         untracked = _git_lines(
@@ -358,13 +649,14 @@ def changed_regions_from_git(
         )
         return _with_whole_files(changed, untracked)
     if mode == "staged":
-        return parse_unified_diff(
+        staged = parse_unified_diff(
             "staged",
             _git(
                 project_root,
                 [
                     "diff",
                     "--cached",
+                    "--relative",
                     "--unified=0",
                     "--no-ext-diff",
                     "--find-renames",
@@ -373,12 +665,14 @@ def changed_regions_from_git(
                 ],
             ),
         )
+        _refuse_unstaged_edits(project_root, paths)
+        return staged
     if mode == "unstaged":
         return parse_unified_diff(
             "unstaged",
             _git(
                 project_root,
-                ["diff", "--unified=0", "--no-ext-diff", "--find-renames", "--", *paths],
+                ["diff", "--relative", "--unified=0", "--no-ext-diff", "--find-renames", "--", *paths],
             ),
         )
     return parse_unified_diff(
@@ -387,6 +681,7 @@ def changed_regions_from_git(
             project_root,
             [
                 "diff",
+                "--relative",
                 "--merge-base",
                 "--unified=0",
                 "--no-ext-diff",
@@ -397,6 +692,37 @@ def changed_regions_from_git(
             ],
         ),
     )
+
+
+def _refuse_unstaged_edits(project_root: Path, paths: tuple[str, ...]) -> None:
+    """Refuse a staged diff when any staged file also differs between the index and the working tree.
+
+    Analysis reads files from disk, so a staged file with later unstaged edits would be checked on lines the staged ranges do not describe.
+    An unstaged edit to a file that is not staged blocks nothing.
+
+    Args:
+        project_root: Repository directory passed to git -C.
+        paths: Requested pathspecs limiting both Git file lists.
+
+    Returns:
+        None. Returns normally when no staged file has unstaged edits.
+
+    Raises:
+        ValueError: Git cannot list unstaged files, or a staged file also has unstaged edits; the message names each one.
+    """
+    name_args = ["--relative", "--name-only", "--no-renames", "-z", "--", *paths]
+    staged = set(_git(project_root, ["diff", "--cached", *name_args]).split("\0"))
+    unstaged = set(_git(project_root, ["diff", *name_args]).split("\0"))
+    deleted = _git(project_root, ["diff", "--cached", "--diff-filter=D", *name_args]).split("\0")
+    # After git rm, a replacement at the same path is untracked and missing from the unstaged diff. A dangling symlink is also a replacement.
+    unstaged.update(path for path in deleted if path and ((project_root / path).exists() or (project_root / path).is_symlink()))
+    diverged = sorted((staged & unstaged) - {""})
+    # The staged patch describes the index, but the analyser reads the working tree. Name the files whose contents disagree.
+    if diverged:
+        raise ValueError(
+            "staged diff cannot be checked against working-tree files because "
+            f"{', '.join(diverged)} also has unstaged edits; stage or stash unstaged changes, or use --diff working-tree"
+        )
 
 
 def filter_sources_for_changed_regions(
@@ -592,7 +918,7 @@ def _declaration_ranges(unit: AnalysisUnit) -> tuple[_DeclarationRange, ...]:
     """
     assert unit.tree is not None
     declarations: list[_DeclarationRange] = []
-    for node in ast.walk(unit.tree):
+    for node in walk_nodes(unit.tree):
         if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
             end = getattr(node, "end_lineno", None) or node.lineno
             declarations.append(_DeclarationRange(node.lineno, end, _qualified_name(node)))

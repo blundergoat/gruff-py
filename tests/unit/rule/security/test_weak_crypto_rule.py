@@ -37,6 +37,107 @@ def test_md5_on_password_emits():
     assert findings[0].metadata["algorithm"] == "md5"
 
 
+def test_md5_used_for_passphrase_key_derivation_reports_at_the_hash() -> None:
+    """Report the hash that supplies the key for newly written encrypted output.
+
+    Returns:
+        None. Checks the algorithm and line of the key derivation.
+    """
+    source = (
+        "import hashlib\n"
+        "def encrypt(data, passphrase_bytes, iv):\n"
+        "    key = hashlib.md5(passphrase_bytes + iv[0:8]).digest()\n"
+        "    return encrypt_data(key, data, iv)\n"
+    )
+    findings = WeakCryptoRule().analyse(make_unit(source), default_ctx())
+
+    assert [(finding.line, finding.metadata["algorithm"]) for finding in findings] == [(3, "md5")]
+
+
+@pytest.mark.parametrize(
+    ("bound", "expected_lines"),
+    (("16", [5, 9]), ("32", [5, 7, 9]), ("required_size", [5, 7, 9])),
+    ids=("satisfied-writer", "longer-key", "variable-reader"),
+)
+def test_digest_extension_reports_only_reachable_hashes(bound: str, expected_lines: list[int]) -> None:
+    """Pin the writer's initial hash, the reader's extension, and the reachable loop else.
+
+    Args:
+        bound: Required key length in the caller's source.
+        expected_lines: Reachable hash locations in source order.
+
+    Returns:
+        None. Checks the lines reported by the rule.
+    """
+    source = (
+        "import hashlib\n"
+        "def derive(passphrase, required_size):\n"
+        f"    key_length = {bound}\n"
+        "    passphrase_bytes = passphrase.encode()\n"
+        "    key = hashlib.md5(passphrase_bytes).digest()\n"
+        "    while key_length > len(key):\n"
+        "        key += hashlib.md5(key + passphrase_bytes).digest()\n"
+        "    else:\n"
+        "        return hashlib.md5(passphrase_bytes + key).digest()\n"
+    )
+    findings = WeakCryptoRule().analyse(make_unit(source), default_ctx())
+    assert sorted(finding.line for finding in findings if finding.line is not None) == expected_lines
+
+
+@pytest.mark.parametrize(
+    ("module_setup", "length_setup", "initial_digest", "comparison"),
+    (
+        ("from provider import hashlib", "", "digest()", "> len(key)"),
+        ("import hashlib\nlen = custom_len", "", "digest()", "> len(key)"),
+        ("import hashlib\nhashlib.md5 = custom_hash", "", "digest()", "> len(key)"),
+        ('import hashlib\npatch("hashlib.md5", custom_hash).start()', "", "digest()", "> len(key)"),
+        ("import hashlib\nconfigure(hashlib.__dict__)", "", "digest()", "> len(key)"),
+        ("import hashlib", "global key_length", "digest()", "> len(key)"),
+        ("import hashlib", "", "digest()\n    key_length = required_size", "> len(key)"),
+        ("import hashlib", "", "digest()[:8]", "> len(key)"),
+        ("import hashlib", "", "digest()", ">= len(key)"),
+        ("import hashlib", "", "digest()", "> len(other_key)"),
+        ("import hashlib", "", "digest()", "> len(key[:8])"),
+    ),
+    ids=(
+        "custom-module",
+        "shadowed-len",
+        "replaced-md5",
+        "patched-md5",
+        "exposed-module",
+        "shared-bound",
+        "rebound-limit",
+        "short-digest",
+        "equality",
+        "other-buffer",
+        "slice",
+    ),
+)
+def test_uncertain_digest_lengths_preserve_extension_warning(module_setup: str, length_setup: str, initial_digest: str, comparison: str) -> None:
+    """Report the extension whenever an observed name or value can have different length semantics.
+
+    Args:
+        module_setup: Source bindings for the hash constructor and length function.
+        length_setup: Optional declaration for the required size.
+        initial_digest: Operation that produces the initial buffer.
+        comparison: Loop guard after the size name.
+
+    Returns:
+        None. Requires the extension warning at its own occurrence.
+    """
+    source = (
+        f"{module_setup}\n"
+        "def derive(passphrase):\n"
+        f"    {length_setup}\n"
+        "    key_length = 16\n"
+        f"    key = hashlib.md5(passphrase).{initial_digest}\n"
+        f"    while key_length {comparison}:\n"
+        "        key += hashlib.md5(passphrase + key).digest()\n"
+    )
+    findings = WeakCryptoRule().analyse(make_unit(source), default_ctx())
+    assert source.count("\n") in [finding.line for finding in findings]
+
+
 def test_sha1_in_security_function_emits():
     """Report one finding for SHA-1 inside a function named sign_token.
 
@@ -102,6 +203,27 @@ def test_sha256_for_generic_content_skipped():
     """
     src = "import hashlib\ncontent_digest = hashlib.sha256(file_bytes).hexdigest()\n"
     assert WeakCryptoRule().analyse(make_unit(src), default_ctx()) == []
+
+
+@pytest.mark.parametrize(
+    "definition",
+    (
+        "def normalize_signing_key(secret_key):\n    return hashlib.sha256(secret_key).digest()\n",
+        "def hash_token(token):\n    return hashlib.sha256(token.encode()).hexdigest()\n",
+        "def protect_secret_key(public_key):\n    return hashlib.sha256(public_key).digest()\n",
+    ),
+    ids=("signing-key", "bearer-token", "public-key-binding"),
+)
+def test_fast_hash_requires_password_specific_evidence(definition: str) -> None:
+    """Keep the password-storage finding quiet for other cryptographic roles.
+
+    Args:
+        definition: Function with a fast hash of a key or non-password token.
+
+    Returns:
+        None. Checks that the rule emits no finding for the supplied function.
+    """
+    assert WeakCryptoRule().analyse(make_unit("import hashlib\n" + definition), default_ctx()) == []
 
 
 @pytest.mark.parametrize(
@@ -173,3 +295,71 @@ def test_empty_hash_constructor_size_query_vs_incremental(source: str, expected_
     findings = WeakCryptoRule().analyse(make_unit(source), default_ctx())
 
     assert len(findings) == expected_finding_count
+
+
+_CLIENT_NONCE_SHAPES = (
+    "import hashlib, os, time\n"
+    "def build(count, nonce_bytes):\n"
+    "    cnonce = hashlib.sha1(\n"
+    '        b"".join([str(count).encode(), nonce_bytes, time.ctime().encode(), os.urandom(8)])\n'
+    "    ).hexdigest()[:16]\n"
+    "    return cnonce\n",
+    "import hashlib, os, time\n"
+    "def _get_client_nonce(nonce_count, nonce):\n"
+    "    s = str(nonce_count).encode()\n"
+    "    s += nonce\n"
+    "    s += time.ctime().encode()\n"
+    "    s += os.urandom(8)\n"
+    "    return hashlib.sha1(s).hexdigest()[:16].encode()\n",
+)
+
+_RANDOM_INPUT_CONTROLS = (
+    "import hashlib, os\ndef store(password):\n    salt = os.urandom(16)\n    password_hash = hashlib.md5(salt + password.encode())\n",
+    "import hashlib, os\ndef sign_nonce(password):\n    s = os.urandom(8)\n    s += password.encode()\n    return hashlib.sha1(s).hexdigest()\n",
+    "import hashlib, os\ndef sign_nonce(user_id):\n    s = os.urandom(8)\n    s = user_id.encode()\n    return hashlib.sha1(s).hexdigest()\n",
+    "import hashlib, os\ndef sign_nonce(user_id):\n    def later():\n        s = os.urandom(8)\n"
+    "    s = user_id.encode()\n    return hashlib.sha1(s).hexdigest()\n",
+    "import hashlib, os\ndef sign_nonce(password, use_password):\n"
+    "    if use_password:\n        material = password.encode()\n"
+    "    else:\n        material = os.urandom(8)\n"
+    "    return hashlib.sha1(material).hexdigest()\n",
+    "import hashlib, os\ndef sign_nonce(password):\n    material = os.urandom(8)\n"
+    "    material: bytes = password.encode()\n    return hashlib.sha1(material).hexdigest()\n",
+)
+
+
+@pytest.mark.parametrize("source", _CLIENT_NONCE_SHAPES, ids=("inline-random-bytes", "accumulated-random-bytes"))
+def test_weak_hash_of_fresh_random_bytes_stays_quiet(source: str) -> None:
+    """Keep HTTP Digest client nonces quiet when fresh random bytes supply their unpredictability.
+
+    Args:
+        source: Client-nonce construction recorded at a judged production site.
+
+    Returns:
+        None. Checks that the rule emits no finding for the supplied function.
+    """
+    assert WeakCryptoRule().analyse(make_unit(source), default_ctx()) == []
+
+
+@pytest.mark.parametrize(
+    "source",
+    _RANDOM_INPUT_CONTROLS,
+    ids=(
+        "salted-password",
+        "password-added-to-random",
+        "random-value-replaced",
+        "nested-function-binding",
+        "alternate-password-assignment",
+        "annotated-password-overwrite",
+    ),
+)
+def test_random_input_keeps_password_and_replaced_value_warnings(source: str) -> None:
+    """Report a weak hash when password material joins the random bytes or the random value is gone.
+
+    Args:
+        source: Weak hash whose input mixes in a password, or whose random binding was replaced or never reached it.
+
+    Returns:
+        None. Checks that the rule emits exactly one finding.
+    """
+    assert len(WeakCryptoRule().analyse(make_unit(source), default_ctx())) == 1

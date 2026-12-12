@@ -3,7 +3,7 @@ set -eu
 
 PRG="$0"
 while [ -h "$PRG" ]; do
-	SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$PRG")" && pwd)"
+	SCRIPT_DIR="$(CDPATH='' cd -- "$(dirname -- "$PRG")" && pwd)"
 	PRG="$(readlink "$PRG")"
 	case "$PRG" in
 		/*) ;;
@@ -11,18 +11,33 @@ while [ -h "$PRG" ]; do
 	esac
 done
 
-SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$PRG")" && pwd)"
+SCRIPT_DIR="$(CDPATH='' cd -- "$(dirname -- "$PRG")" && pwd)"
 PACKAGE_DIR="$SCRIPT_DIR/.."
+SOURCE_DIR="$PACKAGE_DIR/src"
+PATH_SEPARATOR=:
 
 if [ -x "$PACKAGE_DIR/.venv/bin/python" ]; then
 	PYTHON="$PACKAGE_DIR/.venv/bin/python"
 elif [ -x "$PACKAGE_DIR/.venv/bin/python3" ]; then
 	PYTHON="$PACKAGE_DIR/.venv/bin/python3"
+elif [ -x "$PACKAGE_DIR/.venv/Scripts/python.exe" ] && command -v cygpath >/dev/null 2>&1; then
+	PYTHON="$PACKAGE_DIR/.venv/Scripts/python.exe"
+	SOURCE_DIR=$(cygpath -aw "$SOURCE_DIR")
+	PATH_SEPARATOR=';'
+	# Preserve native path lists and convert inherited Unix paths for Windows Python.
+	case ${PYTHONPATH:-} in
+		'' | *';'* | [A-Za-z]:* | "\\\\"*) ;;
+		*) PYTHONPATH=$(cygpath -wp "$PYTHONPATH") ;;
+	esac
+	if [ "${MSYS2_ENV_CONV_EXCL:-}" != '*' ]; then
+		MSYS2_ENV_CONV_EXCL="${MSYS2_ENV_CONV_EXCL:+$MSYS2_ENV_CONV_EXCL;}PYTHONPATH="
+		export MSYS2_ENV_CONV_EXCL
+	fi
 else
 	PYTHON="${PYTHON:-python3}"
 fi
 
-PYTHONPATH="$PACKAGE_DIR/src${PYTHONPATH:+:$PYTHONPATH}"
+PYTHONPATH="$SOURCE_DIR${PYTHONPATH:+$PATH_SEPARATOR$PYTHONPATH}"
 export PYTHONPATH
 
 exec "$PYTHON" -m gruffpy "$@"

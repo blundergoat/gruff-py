@@ -132,6 +132,153 @@ def test_noqa_codes_do_not_swallow_a_neighbouring_tool_directive():
 
 
 @pytest.mark.parametrize(
+    ("source", "directive"),
+    [
+        ("value = load()  # ty: ignore[invalid-return-type]\n", "ty: ignore[invalid-return-type]"),
+        ("value = load(1)  # ty: ignore[missing-argument, invalid-argument-type]\n", "ty: ignore[missing-argument, invalid-argument-type]"),
+        ("value = load()  # ty: ignore\n", "ty: ignore"),
+        ("# ty: ignore[invalid-argument-type]\nimport os\n", "ty: ignore[invalid-argument-type]"),
+        ("value = 1 / 0  # fmt: skip # ty: ignore[division-by-zero]\n", "ty: ignore[division-by-zero]"),
+    ],
+    ids=["one-rule", "several-rules", "no-rule-list", "own-line", "after-another-comment"],
+)
+def test_ty_ignore_without_reason_emits(source: str, directive: str) -> None:
+    """Report each form of ty's ignore comment once when it carries no reason.
+
+    Args:
+        source: Source whose one comment holds a reasonless ty ignore comment.
+        directive: Directive text the finding should record.
+
+    Returns:
+        None. Asserts that one finding on line 1 records the directive with an absent, empty reason.
+    """
+    findings = IgnoreDirectiveReasonRule().analyse(make_unit(source), default_ctx())
+
+    assert len(findings) == 1
+    assert findings[0].line == 1
+    assert findings[0].metadata == {"directive": directive, "reasonPresent": False, "reason": ""}
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "value = load()  # ty: ignore[invalid-return-type] - json.loads returns Any by design\n",
+        "value = load()  # ty: ignore[invalid-return-type] -- upstream stub lacks the overload\n",
+        "value = load()  # ty: ignore[invalid-return-type]  # upstream stub lacks the overload\n",
+    ],
+    ids=["dash-reason", "double-dash-reason", "second-comment-reason"],
+)
+def test_ty_ignore_with_substantive_reason_is_skipped(source: str) -> None:
+    """Report nothing for a ty ignore comment followed by a substantive reason.
+
+    Args:
+        source: Suppressed line whose reason follows a dash, a double dash or a second comment marker.
+
+    Returns:
+        None. Asserts that the supplied line produces no findings.
+    """
+    assert IgnoreDirectiveReasonRule().analyse(make_unit(source), default_ctx()) == []
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "entries = {}  # leave this entry empty: ignore\n",
+        "value = load()  # the stub is fixed upstream, so drop the ty: ignore\n",
+    ],
+    ids=["word-ending-in-ty", "sentence-naming-the-comment"],
+)
+def test_prose_that_ty_does_not_read_as_its_comment_is_skipped(source: str) -> None:
+    """Report nothing for prose that ty itself does not read as an ignore comment.
+
+    Args:
+        source: Line whose comment ends in a longer word before "ignore", or names the ty comment at the end of a sentence.
+
+    Returns:
+        None. Asserts that the supplied line produces no findings.
+    """
+    assert IgnoreDirectiveReasonRule().analyse(make_unit(source), default_ctx()) == []
+
+
+def test_unexplained_pragma_after_an_explained_ty_ignore_still_emits():
+    """Report a reasonless pragma: no cover that shares its line with an explained ty ignore comment.
+
+    Returns:
+        None. Asserts that the one finding records the pragma, so the ty comment's reason does not cover it.
+    """
+    src = "value = load()  # ty: ignore[invalid-return-type] - upstream stub lacks the overload  # pragma: no cover\n"
+
+    findings = IgnoreDirectiveReasonRule().analyse(make_unit(src), default_ctx())
+
+    assert len(findings) == 1
+    assert findings[0].metadata == {"directive": "pragma: no cover", "reasonPresent": False, "reason": ""}
+
+
+@pytest.mark.parametrize(
+    ("source", "metadata"),
+    [
+        (
+            "value = load()  # type: ignore[assignment]  # ty: ignore[invalid-assignment]\n",
+            {"directive": "type: ignore[assignment]", "reasonPresent": False, "reason": ""},
+        ),
+        (
+            "import os  # noqa: F401  # pragma: no cover\n",
+            {"directive": "noqa: F401", "reasonPresent": False, "reason": ""},
+        ),
+    ],
+    ids=["type-then-ty", "noqa-then-pragma"],
+)
+def test_ignore_comment_followed_only_by_another_is_reported(source: str, metadata: dict[str, object]) -> None:
+    """Report the first ignore comment on a line when nothing but another ignore comment follows it.
+
+    Args:
+        source: Line holding two ignore comments and no reason.
+        metadata: Directive and empty reason the one finding should record.
+
+    Returns:
+        None. Asserts that one finding records the first comment as having no reason.
+    """
+    findings = IgnoreDirectiveReasonRule().analyse(make_unit(source), default_ctx())
+
+    assert len(findings) == 1
+    assert findings[0].metadata == metadata
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "value = load()  # type: ignore[assignment] - the stub lacks this overload  # ty: ignore[invalid-assignment]\n",
+        "value = load()  # type: ignore[assignment]  # ty: ignore[invalid-assignment] - the stub lacks this overload\n",
+    ],
+    ids=["reason-before-second", "reason-after-second"],
+)
+def test_reason_beside_two_ignore_comments_is_accepted(source: str) -> None:
+    """Report nothing when a substantive reason sits before or after the second of two ignore comments on a line.
+
+    Args:
+        source: Line whose two ignore comments share one substantive reason.
+
+    Returns:
+        None. Asserts that the supplied line produces no findings.
+    """
+    assert IgnoreDirectiveReasonRule().analyse(make_unit(source), default_ctx()) == []
+
+
+def test_long_run_of_ignore_comments_is_judged_without_deep_calls():
+    """Report a line that chains more bare ignore comments than Python allows nested calls, instead of failing on it.
+
+    Returns:
+        None. Asserts that 1,500 chained comments give one finding for the first, with no reason.
+    """
+    src = "value = load()  " + "# noqa " * 1500 + "\n"
+
+    findings = IgnoreDirectiveReasonRule().analyse(make_unit(src), default_ctx())
+
+    assert len(findings) == 1
+    assert findings[0].metadata == {"directive": "noqa", "reasonPresent": False, "reason": ""}
+
+
+@pytest.mark.parametrize(
     ("header", "expected_findings"),
     [
         ("# Generated by protoc 25.0.\n", 0),

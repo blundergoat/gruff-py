@@ -21,9 +21,9 @@ gruff-py retires five rules the 0.6.0 precision measurement found right less tha
 - `waste.unused-parameter`, right on 4 of 25.
 
 Each rule's module goes, with the helpers only it used, its tests, its generated docs entry and its dogfood config
-blocks, as ADR-018 retired `naming.parameter-type-name`. A `# gruff: disable=` comment, a `selection` list or a
-`sensitiveExclusions` entry that names one exits 2; a `rules:` block that names one is ignored with a warning; `--include-rule`
-and `--exclude-rule` accept one silently.
+blocks, as ADR-018 retired `naming.parameter-type-name`. A `# gruff: disable=` comment naming a retired rule emits a nonfatal `suppression-unknown-rule` warning.
+A `selection` list or `sensitiveExclusions` entry naming one exits 2. A `rules:` block naming one is ignored with a warning.
+`--include-rule` and `--exclude-rule` accept one silently.
 
 It also turns five rules off by default, each right less than half the time on fewer than ten findings, too few to
 delete on: `security.django-raw-sql` (right on 2 of 5), `security.github-actions-secrets-in-pr` (wrong on its only
@@ -37,7 +37,7 @@ review record as `retired` (workspace ADR-010).
 
 The operator accepted M02's review amendment and M95 runtime scope, inherited by M102. Row py-006 retires `modernisation.f-string-candidate`: none of its 23 judged findings was right, and the observed conversions did not make formatting templates easier to verify. The source module, its eight direct detector tests, catalogue metadata and dogfood settings are removed. The same eight positive and negative source cases now exercise the default registry with the former rule explicitly enabled, proving it cannot emit. The other 124 native records are unchanged.
 
-The workspace evidence is `.goat-flow/plans/0.6.0-precision-floor/evidence/m02/py-line/verification.json` (search: `modernisation.f-string-candidate`). Its M102 record-retirement transition preserves the historical review record under workspace ADR-010. Existing retired-id configuration, suppression and selection behavior above remains in force; no replacement is enabled. The other approved Python retirements remain pending.
+The workspace evidence is the precision-floor M02 Python verification record for `modernisation.f-string-candidate`. Its M102 record-retirement transition preserves the historical review record under workspace ADR-010. Existing retired-id configuration and selection behavior, including the warning for an unknown suppression ID, remains in force; no replacement is enabled. The other approved Python retirements remain pending.
 
 ## Remaining M02 retirements, 2026-10-17
 
@@ -70,8 +70,22 @@ The operator approved continuation of M02's accepted nine-row default-off table 
 
 The workspace records the six enablement changes as an additive M103 catalogue transition, preserving the earlier chain, and marks their review records shadow, score-neutral, exit-ineligible and hook-ineligible. Measurements and reviewed judgments are unchanged; capture, recall accounting and final milestone acceptance remain separate verification gates.
 
+## Security rules deleted in 0.7.0, 2026-12-10
+
+Workspace ADR-012 lets a security rule below the 0.80 floor stay only if a bounded repair quiets every recorded wrong
+shape; otherwise the operator names it for deletion. The operator named five opt-in rules:
+
+- `security.django-raw-sql`, `security.github-actions-secrets-in-pr` and `security.header-injection` had no right
+  production finding.
+- `security.dangerous-function-call` and `security.variable-import` stayed below the floor even with every unresolved
+  label counted right, at 42 of 58 and 26 of 48. The same code shape also carried opposite labels in different files,
+  so no repair could quiet one and keep the other.
+
+The retired-ID configuration behaviour above still applies. A dynamic `__import__` no longer has two rules to merge,
+so gruff-py publishes no repeated-claim pair.
+
 ## Reversibility
 
-A retired rule can return as a new, measured rule; `.goat-flow/plans/0.7.0-roadmap/rules-to-rebuild.md` in the workspace
+A retired rule can return as a new, measured rule; the rules-to-rebuild list in the workspace's 0.9.0 roadmap plan
 keeps its wrong shapes and what a rebuilt rule needs. A rule turned off comes back on by removing `default_enabled=False`
 once a measurement establishes its applicable precision floor.

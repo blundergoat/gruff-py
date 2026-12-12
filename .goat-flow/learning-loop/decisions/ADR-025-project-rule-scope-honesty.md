@@ -66,8 +66,8 @@ module and later load resolve uniquely; it does not infer dynamic plugin calls.
 
 This partial-scan suppression decision supersedes the older caveat-retaining
 outcome in
-`.goat-flow/logs/critiques/2026-07-11-0635-gruff-py-upstream-handoff-e70b8.md`
-(search: `F3: accepted with refinement`). That critique remains unchanged as
+the local 2026-07-11 06:35 upstream-handoff critique (finding F3, accepted with
+refinement). That critique remains unchanged as
 historical evidence; the later decision avoids asking users to remove code when
 the scan cannot see all potential callers.
 

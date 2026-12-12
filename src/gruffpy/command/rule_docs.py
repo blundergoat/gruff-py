@@ -60,6 +60,32 @@ _GROUP_ORDER = (
     "Design",
 )
 
+_SECURITY_BEHAVIOR_NOTES = {
+    "security.shell-injection": "Dynamic shell commands report in production. Prefer passing the executable and its arguments as a list.",
+    "security.silent-except": "A pass-only broad exception handler produces an advisory unless a comment explains why it swallows the exception.",
+    "security.timing-safe-comparison": (
+        "A session value read under the literal key `text_hash` can be a plain text fingerprint. "
+        "Other credential names in the comparison keep the warning visible."
+    ),
+    "security.unsafe-pickle": (
+        "Reports only when web request data reaches the loader in the same function, including the raw request body, "
+        "cookies, uploaded files and base64 decoding of request text. Loads of caches, files on disk, sockets and library arguments stay quiet."
+    ),
+    "security.unsafe-yaml-load": (
+        "A `yaml.load` call with no Loader always reports. `yaml.unsafe_load` and any other loader not proven safe report only "
+        "when web request data, including the raw body or an uploaded file, reaches the stream in the same function. "
+        "Explicit unsafe loads of repository "
+        "files, caches and function arguments stay quiet. A fixed choice between SafeLoader and CSafeLoader stays quiet, including "
+        "through a local optional importer that returns PyYAML on success and raises on failure."
+    ),
+    "security.weak-crypto": (
+        "MD5 and SHA-1 report in a security context, including passphrase arguments. "
+        "MD5 or SHA-1 over fresh random bytes without password material, such as an HTTP Digest client nonce, stays quiet. "
+        "A full MD5 digest can already satisfy a fixed local key length, so hashes inside the extension loop stay quiet when its "
+        "first length check is false. The separate fast SHA-256 and SHA-512 password check looks for password-specific names."
+    ),
+}
+
 _DEFAULT_OFF_REASONS = {
     "test-quality.test-function-too-long": (
         "Opt-in: 9 of 25 judged findings were worth acting on, below the 0.70 test-quality precision floor. "
@@ -69,11 +95,6 @@ _DEFAULT_OFF_REASONS = {
         "Opt-in: 7 of 16 judged findings were worth acting on, below the 0.70 test-quality precision floor. "
         "Explicit enablement keeps the production-hook exemption; default scans omit this rule's findings."
     ),
-    "security.unsafe-pickle": (
-        "Opt-in while its 0.80 security precision floor remains unestablished. "
-        "The local detector cannot infer whether a non-literal payload comes from a trusted internal cache. "
-        "Explicit enablement keeps the existing checks."
-    ),
     "naming.generic-function": (
         "Opt-in: 28 of 49 judged findings were worth acting on, below the 0.60 naming precision floor. "
         "Explicit enablement keeps the required-framework-method exemption; default scans omit this rule's findings."
@@ -81,10 +102,6 @@ _DEFAULT_OFF_REASONS = {
     "sensitive-data.private-key": (
         "Opt-in: fewer than 10 findings remained in the explicitly enabled evaluation corpus, "
         "below the sample minimum needed to assess the 0.80 sensitive-data precision floor. Explicit enablement keeps the detector active."
-    ),
-    "security.weak-crypto": (
-        "Opt-in: fewer than 10 findings remained in the explicitly enabled evaluation corpus, "
-        "below the sample minimum needed to assess the 0.80 security precision floor. Explicit enablement keeps the detector active."
     ),
     "security.hardcoded-framework-secret-key": (
         "Opt-in: only 1 finding remained in the evaluation corpus after the shared test-path exclusion, "
@@ -94,31 +111,11 @@ _DEFAULT_OFF_REASONS = {
         "Opt-in: no findings remained in the evaluation corpus after the shared test-path exclusion, "
         "below the sample minimum of 10 needed to assess the 0.80 security precision floor. Explicit enablement keeps the detector active."
     ),
-    "security.silent-except": (
-        "Opt-in: 21 of 29 judged findings were worth acting on, below the 0.80 security precision floor. "
-        "Default scans omit these findings until the rule is explicitly enabled."
-    ),
     "docs.missing-return-doc": (
         "Opt-in: 4 of 20 judged findings were worth acting on, below the 0.60 documentation precision floor. "
         "The rule accepts recognised result prose, while fresh blind validation is still pending."
     ),
     "complexity.cyclomatic": ("Opt-in: 26 of 50 judged upper-band findings were worth acting on, below the 0.60 complexity precision floor."),
-    "security.dangerous-function-call": (
-        "Opt-in: blind provenance review left insufficient evidence for default-on status "
-        "(10 of 15 judged findings were worth acting on, with 10 unresolved)."
-    ),
-    "security.header-injection": (
-        "Opt-in: blind provenance review left insufficient evidence for default-on status "
-        "(0 of 2 judged findings were worth acting on, with 1 unresolved)."
-    ),
-    "security.unsafe-yaml-load": (
-        "Opt-in: blind provenance review left insufficient evidence for default-on status "
-        "(2 of 3 judged findings were worth acting on, with 1 unresolved)."
-    ),
-    "security.variable-import": (
-        "Opt-in: blind provenance review left insufficient evidence for default-on status "
-        "(3 of 11 judged findings were worth acting on, with 8 unresolved)."
-    ),
     "security.xxe": (
         "Opt-in: only 3 findings appeared in evaluation (2 worth acting on and 1 unresolved), "
         "leaving too little evidence to establish the precision floor."
@@ -132,7 +129,7 @@ _DEFAULT_OFF_REASONS = {
 }
 
 
-# Default-on rules whose confidence is inherited, not set from a measurement (precision-floor M07): rule id to the
+# Default-on rules whose confidence is inherited, not set from a measurement: rule id to the
 # status its measurement reached. The generated docs list them under Confidence evidence.
 _INHERITED_CONFIDENCE: dict[str, str] = {
     "complexity.nesting-depth": "too-few",
@@ -381,6 +378,8 @@ def _rule_detail_lines(definition: RuleDefinition) -> list[str]:
     # A rule that ships turned off says why, so a reader can decide whether to turn it on.
     if not definition.default_enabled and definition.id in _DEFAULT_OFF_REASONS:
         lines.append(f"- Default-off reason: {_DEFAULT_OFF_REASONS[definition.id]}")
+    if definition.id in _SECURITY_BEHAVIOR_NOTES:
+        lines.append(f"- Behavior: {_SECURITY_BEHAVIOR_NOTES[definition.id]}")
     # Show the threshold and severity together because users configure them as a pair.
     if _has_severity_thresholds(definition):
         lines.append(f"- Config threshold: `threshold` = `{definition.default_threshold!r}`, `severity` = `{definition.default_severity.value}`")
@@ -503,8 +502,8 @@ def _suppression_lines() -> list[str]:
         "Suppress one or more rules on the next physical line:",
         "",
         "```python",
-        "# gruff: disable-next=security.dangerous-function-call,security.variable-import",
-        "eval(payload)",
+        "# gruff: disable-next=security.weak-crypto,security.timing-safe-comparison",
+        "return hashlib.md5(token).hexdigest() == expected_signature",
         "```",
         "",
         "Suppress one or more rules for the current file:",

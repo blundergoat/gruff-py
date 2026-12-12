@@ -101,35 +101,33 @@ selection:
   - naming.short-variable
   - naming.test-naming-consistency
   - security.cors-wildcard-with-credentials
-  - security.dangerous-function-call
   - security.dependency-git-reference
   - security.dependency-local-path
   - security.dependency-url-reference
   - security.disabled-ssl-verification
-  - security.django-raw-sql
   - security.error-suppression
   - security.extract-compact-user-input
   - security.flask-debug-enabled
   - security.github-actions-broad-permissions
   - security.github-actions-pull-request-target
   - security.github-actions-remote-shell
-  - security.github-actions-secrets-in-pr
   - security.github-actions-unpinned-action
   - security.hardcoded-bind-all-interfaces
   - security.hardcoded-framework-secret-key
-  - security.header-injection
   - security.insecure-random
   - security.insecure-temp-file
   - security.insecure-tls-protocol
   - security.jinja2-autoescape-off
+  - security.jwt-verify-bypass
   - security.paramiko-no-host-key-check
   - security.path-traversal
+  - security.plaintext-transport-literal
   - security.shell-injection
   - security.silent-except
   - security.ssrf
+  - security.timing-safe-comparison
   - security.unsafe-pickle
   - security.unsafe-yaml-load
-  - security.variable-import
   - security.weak-crypto
   - security.xxe
   - sensitive-data.api-key-pattern
@@ -264,9 +262,9 @@ rules:
     enabled: true
   # Missing return documentation
   docs.missing-return-doc:
-    enabled: false
+    enabled: true
     options:
-      everyCallable: false
+      everyCallable: true
   # Stale parameter documentation
   docs.stale-param-doc:
     enabled: true
@@ -317,9 +315,6 @@ rules:
   # CORS wildcard origin with credentials
   security.cors-wildcard-with-credentials:
     enabled: true
-  # Dangerous function call
-  security.dangerous-function-call:
-    enabled: false
   # Dependency installed from Git reference
   security.dependency-git-reference:
     enabled: true
@@ -332,9 +327,6 @@ rules:
   # Disabled SSL verification
   security.disabled-ssl-verification:
     enabled: true
-  # Django raw SQL with dynamic string
-  security.django-raw-sql:
-    enabled: false
   # Wide error suppression
   security.error-suppression:
     enabled: true
@@ -353,9 +345,6 @@ rules:
   # Remote script piped into a shell in CI
   security.github-actions-remote-shell:
     enabled: true
-  # Repository secret in a PR-triggered workflow
-  security.github-actions-secrets-in-pr:
-    enabled: false
   # Unpinned GitHub Actions reference
   security.github-actions-unpinned-action:
     enabled: true
@@ -364,21 +353,21 @@ rules:
     enabled: true
   # Hardcoded framework SECRET_KEY
   security.hardcoded-framework-secret-key:
-    enabled: false
-  # Header injection
-  security.header-injection:
-    enabled: false
+    enabled: true
   # Insecure random source
   security.insecure-random:
     enabled: true
   # Insecure temporary file
   security.insecure-temp-file:
-    enabled: false
+    enabled: true
   # Insecure TLS protocol
   security.insecure-tls-protocol:
     enabled: true
   # Jinja2 autoescape disabled
   security.jinja2-autoescape-off:
+    enabled: true
+  # JWT signature not verified
+  security.jwt-verify-bypass:
     enabled: true
   # Paramiko accepts unknown host keys
   security.paramiko-no-host-key-check:
@@ -386,30 +375,33 @@ rules:
   # Path traversal
   security.path-traversal:
     enabled: true
+  # Plaintext HTTP endpoint
+  security.plaintext-transport-literal:
+    enabled: true
   # Shell injection
   security.shell-injection:
-    enabled: false
+    enabled: true
   # Silent except
   security.silent-except:
-    enabled: false
+    enabled: true
   # Server-side request forgery (SSRF)
   security.ssrf:
     enabled: true
-  # Unsafe pickle remains opt-in while local cache provenance is unresolved.
+  # Digest compared without constant time
+  security.timing-safe-comparison:
+    enabled: true
+  # Unsafe pickle deserialisation
   security.unsafe-pickle:
-    enabled: false
+    enabled: true
   # Unsafe YAML load
   security.unsafe-yaml-load:
-    enabled: false
-  # Variable import
-  security.variable-import:
-    enabled: false
-  # Weak cryptographic hash remains opt-in while the enabled corpus is too small to assess its precision floor.
+    enabled: true
+  # Weak cryptographic hash
   security.weak-crypto:
-    enabled: false
+    enabled: true
   # XML external entity (XXE)
   security.xxe:
-    enabled: false
+    enabled: true
   # API key pattern
   sensitive-data.api-key-pattern:
     enabled: false
@@ -431,9 +423,9 @@ rules:
   # PHI pattern
   sensitive-data.phi-pattern:
     enabled: true
-  # Private-key detection remains opt-in while the enabled corpus is too small to assess its precision floor.
+  # Private key
   sensitive-data.private-key:
-    enabled: false
+    enabled: true
   # URL embedded credentials
   sensitive-data.url-credentials:
     enabled: false

@@ -83,14 +83,15 @@ the new command directly.
 
 **Created:** 2026-05-22
 **Incident:** While scoping security-scan improvements, the agent claimed
-`src/gruffpy/rule/security/extract_compact_user_input_rule.py` and
-`src/gruffpy/rule/security/variable_import_rule.py` "look like PHP-port
+`src/gruffpy/rule/security/extract_compact_user_input_rule.py` and the
+`security.variable-import` rule file "look like PHP-port
 leftovers" based solely on the PHP-flavoured rule IDs
 (`security.extract-compact-user-input`, `security.variable-import`). Reading
 the files showed both target real Python risks - `f(**request.json)` kwargs
 splat across Flask/Django/FastAPI, and `importlib.import_module(non_literal)`
 / `__import__(non_literal)`. Tests pass (`8 passed`) and both rules pull
-weight. The agent had to retract the hypothesis to the user.
+weight. The agent had to retract the hypothesis to the user. 0.7.0 later
+deleted `security.variable-import` on measured precision, not lineage: `.goat-flow/learning-loop/decisions/ADR-029-rules-wrong-more-often-than-right-are-retired.md` (search: `## Security rules deleted in 0.7.0`).
 
 When a rule ID's lineage suggests it might not apply to this language, the
 ID is not evidence - read the `analyse` method and tests before stating
@@ -209,7 +210,7 @@ high-signal commented-out-code shape.
 ## Lesson: Scan scratch repos from their own project roots
 
 **Created:** 2026-06-10
-**Incident:** While re-testing `.goat-flow/scratchpad/scan-test-repos/**`, the
+**Incident:** While re-testing the scan-test repos in the scratchpad, the
 first scan from the gruff-py repo root returned zero files because the dogfood
 config ignores `.goat-flow/`. Adding `--include-ignored` fixed discovery but
 changed semantics: `docs.missing-readme` evaluated the common
@@ -450,9 +451,12 @@ catalogue stable.
 ## Lesson: Module-scope invalidation walks must cover nested statement blocks
 
 **Created:** 2026-06-10
-**Incident:** PR #6 review (Cursor Bugbot) flagged that
-`src/gruffpy/rule/security/_security_node_helper.py` (search:
-`def module_string_constants`) collected ALL-CAPS constant candidates from
+**Status:** historical
+**Reason:** 0.7.0 deleted the module-constant collector with its last consumer,
+`security.variable-import` (`.goat-flow/learning-loop/decisions/ADR-029-rules-wrong-more-often-than-right-are-retired.md` (search: `## Security rules deleted in 0.7.0`)).
+The single-assignment principle still applies to any module-scope allowlist.
+**Incident:** PR #6 review (Cursor Bugbot) flagged that the security node helper's
+`module_string_constants` collector gathered ALL-CAPS constant candidates from
 top-level `tree.body` statements but only invalidated on `global` and `del`,
 so a rebind nested in a module-level `if` or `try: import ... except
 ImportError` block left a stale candidate propagating. The paired repro showed
@@ -466,18 +470,14 @@ before accepting or rejecting it. Fixed by walking module scope with
 function/class/lambda bodies pruned and invalidating every Store-context
 ALL-CAPS name outside its recording assignment (search:
 `_module_scope_rebound_names`).
-`security.sql-concatenation` was retired in 0.6.0 (ADR-029); the collector
-still feeds `security.variable-import`
-(`src/gruffpy/rule/security/variable_import_rule.py`, search:
-`module_string_constants(unit.tree)`).
+`security.sql-concatenation` was retired in 0.6.0 (ADR-029), and the
+collector's last consumer, `security.variable-import`, was deleted in 0.7.0.
 
 When an allowlist depends on "single assignment at module scope", iterating
 `tree.body` alone is not single-assignment proof: rebinds hide in nested
 module-level blocks, loop targets, tuple unpacking, and walrus expressions.
-Pair the collector tests with nested-rebind fixtures
-(`tests/unit/rule/security/test_security_node_helper.py`, search:
-`conditional_module_scope_rebinds`) and keep a function-local shadow fixture
-proving scope pruning still propagates legitimate constants.
+Pair the collector tests with nested-rebind fixtures and keep a function-local
+shadow fixture proving scope pruning still propagates legitimate constants.
 
 ## Lesson: `except tokenize.TokenError` is not enough, and one site is never all sites
 
@@ -547,7 +547,7 @@ greps so both dangling new links and forgotten old references are caught.
 
 **Created:** 2026-07-11
 **Incident:** During the same plan verification, the agent checked the
-project-local `node_modules/.bin/goat-flow` and observed `1.12.1`, then wrote a
+project-local goat-flow binary and observed `1.12.1`, then wrote a
 plan assumption that the “goat-flow binary/config” agreed. The final command
 audit ran `goat-flow --version` and exposed a different global executable on
 `PATH` reporting `1.13.0`; `command -v goat-flow` resolved it outside the
@@ -557,7 +557,7 @@ claim was false.
 Whenever a repository can have project-local and global copies of a tool,
 capture both the executable path and version in the same check. Compare the
 concrete binary used by verification with the repository's declared/configured
-version; do not collapse `node_modules/.bin/tool`, `uv run tool`, and a PATH
+version; do not collapse a project-local Node binary, `uv run tool`, and a PATH
 global into one unnamed “tool version”.
 
 ## Lesson: Grep the sibling port's source before claiming cross-implementation divergence

@@ -3,8 +3,7 @@
 """Exercise complete CLI journeys from user-entered options to visible output.
 
 The smoke suite protects every command's parsing, diagnostics, and report shape.
-Dashboard launch tests replace the blocking HTTP server while preserving the
-startup messages and validation a terminal user sees.
+Dashboard launch tests replace the blocking HTTP server while preserving the startup messages and validation a terminal user sees.
 """
 
 import json
@@ -513,24 +512,26 @@ def test_analyse_changed_scope_symbol_and_hunk_gate_different_surfaces(
     """Gate a finding elsewhere in the changed function under symbol scope, but suppress it under hunk scope, which covers only the changed line.
 
     Args:
-        tmp_path: Project root holding a config that enables dangerous-call findings and a function that calls ``eval`` above the changed line.
+        tmp_path: Project root holding a rule config and a function that sends an unverified request above the changed line.
         monkeypatch: Changes into the project so the relative module and config paths resolve.
 
     Returns:
-        None. Checks that symbol scope fails the gate on the dangerous call and hunk scope suppresses the finding.
+        None. Checks that symbol scope fails the gate on the unverified request and hunk scope suppresses the finding.
     """
     monkeypatch.chdir(tmp_path)
-    (tmp_path / ".gruff-py.yaml").write_text("schemaVersion: gruff-py.config.v0.1\nrules:\n  security.dangerous-function-call:\n    enabled: true\n")
+    (tmp_path / ".gruff-py.yaml").write_text(
+        "schemaVersion: gruff-py.config.v0.1\nrules:\n  security.disabled-ssl-verification:\n    enabled: true\n"
+    )
     src = tmp_path / "src"
     src.mkdir()
-    # The changed range covers the return statement, so hunk scope excludes the finding on the eval call.
+    # The changed range covers the return statement, so hunk scope excludes the finding on the request.
     (src / "sample.py").write_text(
         '"""Module."""\n'
         'PREFIX = "diag"\n\n\n'
         "def changed():\n"
-        '    """Evaluate the legacy diagnostics expression for compatibility."""\n'
-        '    command = "ls"\n'
-        "    eval(command)\n"
+        '    """Fetch the legacy status page and return the status."""\n'
+        '    url = "https://example.com"\n'
+        "    requests.get(url, verify=False)\n"
         "    return 1\n"
     )
 
@@ -554,7 +555,7 @@ def test_analyse_changed_scope_symbol_and_hunk_gate_different_surfaces(
     symbol_payload = json.loads(symbol.output)
     hunk_payload = json.loads(hunk.output)
     assert symbol.exit_code == 1, symbol.output
-    assert [finding["ruleId"] for finding in symbol_payload["findings"]] == ["security.dangerous-function-call"]
+    assert [finding["ruleId"] for finding in symbol_payload["findings"]] == ["security.disabled-ssl-verification"]
     assert hunk.exit_code == 0, hunk.output
     assert hunk_payload["findings"] == []
     assert hunk_payload["summary"]["suppressedFindings"] >= 1
@@ -1640,6 +1641,9 @@ def test_cli_baseline_flag_writes_the_json_file_named_next(tmp_path: Path, monke
     Args:
         tmp_path: Project with one Python source file.
         monkeypatch: Changes to the fixture project.
+
+    Returns:
+        None.
     """
     monkeypatch.chdir(tmp_path)
     (tmp_path / "sample.py").write_text("value = 1\n")
@@ -1660,6 +1664,9 @@ def test_cli_bare_baseline_flag_preserves_the_following_source_file(tmp_path: Pa
     Args:
         tmp_path: Project with one Python source file.
         monkeypatch: Changes to the fixture project.
+
+    Returns:
+        None.
     """
     monkeypatch.chdir(tmp_path)
     source = tmp_path / "sample.py"
@@ -1693,6 +1700,9 @@ def test_cli_failed_generation_preserves_existing_baseline(
         original: Existing baseline contents, valid or truncated.
         scope: Scan operands and optional changed-range selection.
         diagnostic_type: Diagnostic identifying the refusal.
+
+    Returns:
+        None.
     """
     monkeypatch.chdir(tmp_path)
     (tmp_path / "sample.py").write_text("value = 1\n")
@@ -1724,6 +1734,9 @@ def test_cli_analyse_gates_keep_the_findings_in_the_report(
         monkeypatch: Changes to the fixture project.
         gate: Severity, confidence or baseline gate under test.
         expected_exit: Exit code for the gate's decision.
+
+    Returns:
+        None.
     """
     monkeypatch.chdir(tmp_path)
     (tmp_path / "sample.py").write_text("value = 1\n")
@@ -1747,6 +1760,9 @@ def test_cli_analyse_refuses_a_retired_rule_id_in_any_rule_flag(tmp_path: Path, 
         monkeypatch: Changes to the fixture project.
         flag: Rule-selection flag given the retired ID.
         kind: Selector family the refusal names, execution or display.
+
+    Returns:
+        None.
     """
     monkeypatch.chdir(tmp_path)
     (tmp_path / "sample.py").write_text("value = 1\n")
@@ -2104,6 +2120,9 @@ def test_cli_malformed_config_still_emits_json(tmp_path: Path, monkeypatch: pyte
         monkeypatch: Changes into the fixture project before running analyse.
         invalid_setting: Invalid YAML setting appended to a recognized schema header.
         message: Expected error text for that setting.
+
+    Returns:
+        None.
     """
     monkeypatch.chdir(tmp_path)
     (tmp_path / ".gruff-py.yaml").write_text("schemaVersion: gruff-py.config.v0.1\n" + invalid_setting)
@@ -2282,6 +2301,46 @@ def test_cli_config_error_envelope_names_no_host_path(tmp_path: Path, monkeypatc
     assert diagnostic["type"] == "config-error"
     assert diagnostic["message"].startswith(".gruff-py.yaml: ")
     assert str(tmp_path) not in result.stdout
+
+
+@pytest.mark.parametrize(
+    ("launch", "operands"),
+    [(".", ["sample/reviewed.json", "sample/src/module.py"]), ("sample/src", ["../reviewed.json"])],
+    ids=["parent", "source-dir"],
+)
+def test_launch_keeps_reviewed_findings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, launch: str, operands: list[str]) -> None:
+    """Apply a saved baseline to the reviewed source while a sibling has an unreviewed finding.
+
+    Args:
+        tmp_path: Parent of the marked project and its saved baseline.
+        monkeypatch: Changes the working directory between the two CLI runs.
+        launch: Working directory relative to the fixture parent.
+        operands: The baseline path followed by any explicit scan target.
+
+    Returns:
+        None.
+    """
+    project = tmp_path / "sample"
+    (project / "src" / ".git").mkdir(parents=True)
+    (project / "pyproject.toml").write_text('[project]\nname = "sample"\nversion = "0.1.0"\n')
+    (project / "src" / "module.py").write_text("def example():\n    return 1\n")
+    runner = CliRunner()
+    flags = ["analyse", "--format", "json", "--fail-on", "none"]
+    monkeypatch.chdir(project)
+    generated = runner.invoke(main, [*flags, "--generate-baseline=reviewed.json", "src/module.py"])
+    assert generated.exit_code == 0, generated.output
+    (project / "unreviewed.py").write_text("def another():\n    return 2\n")
+    monkeypatch.chdir(tmp_path / launch)
+    applied = runner.invoke(main, [*flags, "--baseline", *operands])
+    assert applied.exit_code == 0, applied.output
+    baseline = json.loads(applied.stdout)["baseline"]
+    assert baseline["path"] == "reviewed.json"
+    assert baseline["unchangedFindings"] == baseline["entries"] > 0
+    assert baseline["newFindings"] == 0
+
+    hooked = runner.invoke(main, ["hook", "--fail-on-new", "--baseline", *operands])
+    assert hooked.exit_code == 0, hooked.output
+    assert json.loads(hooked.stdout)["findings"] == []
 
 
 def test_cli_baseline_paths_are_read_from_the_launch_directory(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -3216,7 +3275,7 @@ def test_cli_parse_error_keeps_redacted_source_text_finding(
     src = tmp_path / "src"
     src.mkdir()
     aws_key = "AKIA" + "1234567890ABCDEF"
-    (src / "broken.py").write_text(f"AWS_KEY = {aws_key!r}\neval('payload')\ndef broken(:\n")
+    (src / "broken.py").write_text(f"AWS_KEY = {aws_key!r}\nrequests.get('https://example.com', verify=False)\ndef broken(:\n")
 
     result = CliRunner().invoke(
         main,
@@ -3235,7 +3294,7 @@ def test_cli_parse_error_keeps_redacted_source_text_finding(
     assert result.exit_code == 2, result.output
     assert "[PARSE-ERROR]" in result.output
     assert "sensitive-data.aws-access-key" in result.output
-    assert "security.dangerous-function-call" not in result.output
+    assert "security.disabled-ssl-verification" not in result.output
     assert aws_key not in result.output
 
 
@@ -3245,10 +3304,10 @@ def test_cli_bounded_deep_scan_retains_text_rules_and_nonfatal_exit(
 ) -> None:
     """Keep text-based rules running under a one-line deep-scan budget, with a non-fatal diagnostic naming the CLI limits.
 
-    The module still reports the AWS key pattern and file length, never echoes the key, and has no dangerous-call finding.
+    The module still reports the AWS key pattern and file length, never echoes the key, and has no TLS-verification finding.
 
     Args:
-        tmp_path: Project root holding a 1,002-line module that assigns a synthetic AWS key and calls ``eval``.
+        tmp_path: Project root holding a 1,002-line module that assigns a synthetic AWS key and disables TLS verification.
         monkeypatch: Changes into the project so the module path resolves.
 
     Returns:
@@ -3258,7 +3317,7 @@ def test_cli_bounded_deep_scan_retains_text_rules_and_nonfatal_exit(
     src = tmp_path / "src"
     src.mkdir()
     aws_key = "AKIA" + "1234567890ABCDEF"
-    lines = [f"AWS_KEY = {aws_key!r}", "result = eval('payload')"]
+    lines = [f"AWS_KEY = {aws_key!r}", "result = requests.get('https://example.com', verify=False)"]
     lines.extend(f"value_{index} = {index}" for index in range(1_000))
     (src / "large.py").write_text("\n".join(lines) + "\n")
 
@@ -3289,7 +3348,7 @@ def test_cli_bounded_deep_scan_retains_text_rules_and_nonfatal_exit(
     rule_ids = {finding["ruleId"] for finding in payload["findings"]}
     assert "sensitive-data.aws-access-key" in rule_ids
     assert "size.file-length" in rule_ids
-    assert "security.dangerous-function-call" not in rule_ids
+    assert "security.disabled-ssl-verification" not in rule_ids
     assert aws_key not in result.output
 
 
@@ -3299,21 +3358,21 @@ def test_cli_deep_scan_budget_overrides_config_atomically(
     monkeypatch: pytest.MonkeyPatch,
     override: str,
 ) -> None:
-    """Let a larger or disabled CLI deep-scan budget override the config's one-byte budget, so the dangerous call reports with no bounded diagnostic.
+    """Let a larger or disabled CLI deep-scan budget override the config's one-byte budget, so the request reports with no bounded diagnostic.
 
     Args:
-        tmp_path: Project root holding a one-line ``eval`` module and a config with a one-line, one-byte budget and dangerous calls on.
+        tmp_path: Project root holding a one-line unverified request and a config with a one-line, one-byte budget and that rule on.
         monkeypatch: Changes into the project so the config and module resolve.
         override: CLI budget; the cases cover a larger limit pair and turning the budget off.
 
     Returns:
-        None. Checks that each override restores the dangerous-call finding and clears the bounded-scan diagnostic.
+        None. Checks that each override restores the TLS-verification finding and clears the bounded-scan diagnostic.
     """
     monkeypatch.chdir(tmp_path)
-    (tmp_path / "sample.py").write_text("result = eval('payload')\n")
+    (tmp_path / "sample.py").write_text("result = requests.get('https://example.com', verify=False)\n")
     (tmp_path / ".gruff-py.yaml").write_text(
         "schemaVersion: gruff-py.config.v0.1\ndeepScanBudget:\n  enabled: true\n  maxLines: 1\n  maxBytes: 1\n"
-        "rules:\n  security.dangerous-function-call:\n    enabled: true\n"
+        "rules:\n  security.disabled-ssl-verification:\n    enabled: true\n"
     )
 
     result = CliRunner().invoke(
@@ -3334,7 +3393,7 @@ def test_cli_deep_scan_budget_overrides_config_atomically(
     assert result.exit_code == 0, result.output
     payload = json.loads(result.output)
     assert not any(item["type"] == "bounded-deep-scan" for item in payload["diagnostics"])
-    assert "security.dangerous-function-call" in {finding["ruleId"] for finding in payload["findings"]}
+    assert "security.disabled-ssl-verification" in {finding["ruleId"] for finding in payload["findings"]}
 
 
 def test_cli_rejects_partial_deep_scan_budget_override_as_json(
@@ -3977,6 +4036,9 @@ def test_cli_migrate_config_rejects_a_hard_link(tmp_path: Path, monkeypatch: pyt
     Args:
         tmp_path: Project with a legacy config and a hard-linked alias.
         monkeypatch: Changes to the fixture project.
+
+    Returns:
+        None.
     """
     monkeypatch.chdir(tmp_path)
     _write_clean_legacy_project(tmp_path)
@@ -3998,6 +4060,9 @@ def test_cli_migrate_config_refuses_conflicting_gate_settings(tmp_path: Path, mo
     Args:
         tmp_path: Project containing both gate mappings.
         monkeypatch: Changes to the fixture project.
+
+    Returns:
+        None.
     """
     monkeypatch.chdir(tmp_path)
     (tmp_path / ".gruff-py.yaml").write_text("minimumSeverity:\n  analyse: advisory\nfailOn:\n  analyse: error\n")

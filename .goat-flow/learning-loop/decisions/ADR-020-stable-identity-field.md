@@ -41,7 +41,7 @@ finding.to_dict() == {
 
 Two failure modes converge:
 
-1. **Line-shift churn in external diff tooling.** When unrelated edits move a finding by N lines, `fingerprint` changes (line is in its input set, intentionally — so a moved violation can be re-baselined deliberately). Consumers wanting "the same logical finding, even if it moved" today must reimplement an identity over `(ruleId, file, symbol)` themselves — see `gruff-php/.goat-flow/scratchpad/gruff-php-improvement-feedback.md` section 12 for the "167 fixed, 141 new" anecdote.
+1. **Line-shift churn in external diff tooling.** When unrelated edits move a finding by N lines, `fingerprint` changes (line is in its input set, intentionally — so a moved violation can be re-baselined deliberately). Consumers wanting "the same logical finding, even if it moved" today must reimplement an identity over `(ruleId, file, symbol)` themselves — see section 12 of gruff-php's local improvement feedback report for the "167 fixed, 141 new" anecdote.
 2. **Symbol-less findings.** For rules that never populate `symbol` (most `security.*`, `sensitive-data.*`, several text-scan rules), there is no obvious cross-edit identity at all. Falling back to `message` is the least-bad cross-port choice; the message-as-fallback identity is message-dependent by construction, and that is acceptable for rules whose entire signal is the rendered message.
 
 The reviewer's literal proposal (replace the `fingerprint` formula with a line-insensitive one) was rejected because it silently invalidates every gruff-baseline.json in the wild, and removes the ability for `BaselineFilter` to disambiguate multiple findings of the same rule at the same symbol on different lines. Additive coexistence is the non-breaking choice.

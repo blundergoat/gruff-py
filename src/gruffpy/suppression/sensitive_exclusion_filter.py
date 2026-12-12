@@ -1,11 +1,9 @@
-"""Drop the sensitive-data findings configuration claims, and count every drop.
+"""Apply configured sensitive-data exclusions and the built-in test-path policy.
 
-``FAMILY-CONTRACT.md`` (search: ``### 13a. Sensitive exclusions``) requires that a suppressed
-finding leaves scoring and exit codes exactly as the port's directive channel does, and that it is
-never silently invisible: each entry publishes one audit row even when it matched nothing.
+Suppressed findings leave scoring and exit-code selection. The report keeps an audit row for each configured exclusion, including zero matches.
+The built-in policy adds a row for each rule and test-path file with a skipped finding (FAMILY-CONTRACT.md section 13a).
 
-An audit row carries only the rule, path, symbol, and reason the user configured. Nothing here
-reads a finding's message, so no matched value material can reach the report (section 5).
+The audit records counts and locations without copying matched values from finding messages (FAMILY-CONTRACT.md section 5).
 """
 
 import re
@@ -63,17 +61,16 @@ BUILT_IN_SECURITY_TEST_PATH_REASON = "Test, fixture and example files exercise i
 # Directory names, compared case-insensitively, that make a path test code, e.g. ``tests/`` or ``Fixtures/``.
 _BUILT_IN_TEST_PATH_DIRECTORIES = frozenset({"test", "tests", "__tests__", "spec", "testdata", "fixtures", "examples"})
 # Matches a whole base name that marks a test file in any family language, e.g. ``test_login.py`` or ``login_test.py``.
-_BUILT_IN_TEST_FILE_NAME = re.compile(r"(?:.*_test\.go|test_.*\.py|.*_test\.py|.*Test\.php|.*\.(?:test|spec)\.(?:js|jsx|ts|tsx|mjs|cjs))")
+_BUILT_IN_TEST_FILE_NAME = re.compile(r"(?:.*_test\.go|test_.*\.py|.*_test\.py|.*Test\.php|.*\.(?:test|spec)\.(?:js|jsx|ts|tsx|mjs|cjs|mts|cts))")
 
 
 def apply_built_in_test_path_skip(
     findings: Sequence[Finding],
     suppressions: Sequence[SuppressionSummary],
 ) -> tuple[list[Finding], tuple[SuppressionSummary, ...]]:
-    """Hide sensitive-data and security findings in test, fixture and example files, and publish one audit row per hidden file and rule.
+    """Apply the counted skip to eligible sensitive-data and security findings in test, fixture and example files.
 
-    A user scanning a project with sample keys or a deliberate ``subprocess`` call in ``tests/fixtures/`` sees
-    ``builtInTestPath[...]`` rows instead of findings, so the skip is never silent (FAMILY-CONTRACT.md section 13a).
+    A sample credential or an unverified TLS request in a test file appears in the ``builtInTestPath[...]`` audit counts.
 
     Args:
         findings: Findings left after the user's exclusions, in report order.
@@ -84,9 +81,7 @@ def apply_built_in_test_path_skip(
     """
     skipped_count_by_file_and_rule: dict[tuple[str, str], int] = {}
     kept: list[Finding] = []
-    # Each finding either stays in the report or is folded into its file's audit row.
     for finding in findings:
-        # Only security and sensitive-data findings in test code are skipped here.
         if _is_skipped_on_test_paths(finding.rule_id) and is_built_in_test_path(finding.file_path):
             file_and_rule = (finding.file_path, finding.rule_id)
             skipped_count_by_file_and_rule[file_and_rule] = skipped_count_by_file_and_rule.get(file_and_rule, 0) + 1
@@ -113,7 +108,7 @@ def apply_built_in_test_path_skip(
 
 
 def _is_skipped_on_test_paths(rule_id: str) -> bool:
-    """Return whether the test-path class covers a rule: every security and sensitive-data rule.
+    """Return whether the rule belongs to the counted test-path class in FAMILY-CONTRACT.md section 13a.
 
     Args:
         rule_id: The finding's rule id, e.g. ``security.shell-injection``.
