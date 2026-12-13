@@ -94,7 +94,7 @@ class AnalysisReport:
         suppressed_findings: Findings another tool's comment or a repeated claim removed (FAMILY-CONTRACT.md
             section 13c). Never serialized into the JSON envelope, which counts them in ``suppressions``;
             SARIF keeps each as a result marked suppressed.
-        scoped_source_paths: Files accepted by discovery for an explicitly scoped scan, used for Git hook replay.
+        scoped_source_paths: Files accepted by discovery for hook ranges and Git replay, when requested.
             An empty set means discovery accepted no files. None means the caller supplied no file scope. This field stays in memory.
     """
 

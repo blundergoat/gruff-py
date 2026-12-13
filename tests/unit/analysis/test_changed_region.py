@@ -310,6 +310,20 @@ def test_binary_change_selects_the_whole_file(marker: str) -> None:
     assert changed.whole_files == frozenset({"app.py"})
 
 
+@pytest.mark.parametrize("path", ["a/mod.py", "b/mod.py"])
+def test_plain_header_directory(path: str) -> None:
+    """Keep a literal directory shared by both sides of a plain patch.
+
+    Args:
+        path: Relative file in a directory named a or b.
+
+    Returns:
+        None. Checks the full file name.
+    """
+    changed = parse_unified_diff("stdin", f"--- {path}\n+++ {path}\n@@ -1 +1 @@\n-old\n+new\n")
+    assert changed.changed_files == (path,)
+
+
 def test_quoted_diff_path_is_decoded_without_the_b_prefix() -> None:
     """Decode a C-quoted, octal-escaped diff path to its UTF-8 name without the b/ prefix.
 

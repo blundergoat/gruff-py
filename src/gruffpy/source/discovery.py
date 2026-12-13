@@ -74,6 +74,21 @@ IGNORE_SOURCE_GENERATED = "generated"
 
 
 @dataclass(frozen=True, slots=True)
+class LaunchExclusions:
+    """Keep ignore patterns anchored to the project that supplied them.
+
+    Attributes:
+        prefix: Nested project path relative to the launch directory.
+        patterns: Exclusions matched from the launch directory.
+        nested_patterns: Local globs when the explicit config supplies outer rules, or None to use the scan config.
+    """
+
+    prefix: str
+    patterns: tuple[str, ...]
+    nested_patterns: tuple[str, ...] | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class IgnoreReason:
     """Explain which path policy excluded one discovery candidate.
 
@@ -170,10 +185,12 @@ class SourceDiscovery:
 
     Args:
         project_root: Base directory for requested paths and the project's ignore file.
+        launch_exclusions: Prefix and patterns for exclusions inherited by a nested project.
     """
 
-    def __init__(self, project_root: str | Path) -> None:
+    def __init__(self, project_root: str | Path, *, launch_exclusions: LaunchExclusions | None = None) -> None:
         self._project_root = Path(project_root).resolve()
+        self._launch_exclusions = launch_exclusions
         self._gitignore = GitignoreMatcher.from_root(self._project_root)
 
     def discover(
@@ -681,9 +698,16 @@ class SourceDiscovery:
         Returns:
             The first matching pattern exactly as configured, or None when no pattern matches.
         """
-        if not patterns:
+        if not patterns and not self._launch_exclusions:
             return None
         display = (display_override if display_override is not None else self._display_path(path)).replace("\\", "/")
+        if self._launch_exclusions:
+            prefix = self._launch_exclusions.prefix
+            # Match the full path so wildcards keep their original directory boundaries.
+            from_launch = prefix if display == "." else f"{prefix}/{display}"
+            for pattern in self._launch_exclusions.patterns:
+                if _is_pattern_match(from_launch, pattern):
+                    return pattern
         for pattern in patterns:
             if _is_pattern_match(display, pattern):
                 return pattern

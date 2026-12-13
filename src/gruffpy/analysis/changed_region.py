@@ -125,6 +125,7 @@ class _PatchState:
     current_path: str | None = None
     old_path: str | None = None
     new_file: bool = False
+    git_header: bool = False
     # Hunk-body state, set by a hunk header and cleared when the hunk ends.
     # new_line is the next new-side line number, or None outside a hunk; the remaining counts track lines left on each side.
     # hunk_path is the file that records added lines; None when that file is covered whole or the hunk adds nothing.
@@ -477,6 +478,7 @@ def _consume_diff_git_header(line: str, state: _PatchState) -> None:
     state.current_path = _strip_diff_prefix(same_path.group(3)) if same_path else None
     state.old_path = state.current_path
     state.new_file = False
+    state.git_header = True
 
 
 def _consume_old_file_header(line: str, state: _PatchState) -> None:
@@ -489,6 +491,7 @@ def _consume_old_file_header(line: str, state: _PatchState) -> None:
     Returns:
         None. Updates state with the old path and marks the file as added when that path is absent.
     """
+    state.current_path = None
     state.old_path = _diff_header_path(line[4:])
     state.new_file = state.old_path is None
 
@@ -511,7 +514,13 @@ def _consume_new_file_header(
         None. Updates the current path and both applicable sets in place. If neither header supplies a path, neither set gains an entry.
     """
     parsed = _diff_header_path(line[4:])
-    state.current_path = parsed or state.current_path
+    # A plain addition or deletion has only one path. Its leading directory is literal unless Git supplied a section header.
+    paired = state.old_path is not None and parsed is not None
+    if (state.git_header or paired) and (state.old_path is None or state.old_path.startswith("a/")) and (parsed is None or parsed.startswith("b/")):
+        state.old_path = state.old_path[2:] if state.old_path else None
+        parsed = parsed[2:] if parsed else None
+    state.git_header = False
+    state.current_path = parsed or state.old_path
     if state.current_path is None:
         return
     changed_files.add(state.current_path)
@@ -1145,12 +1154,12 @@ def _diff_header_path(raw: str) -> str | None:
         raw: Header text after the leading marker, possibly followed by a tab and timestamp.
 
     Returns:
-        The normalised display path with Git quoting decoded and any a/ or b/ prefix removed, or None when the header names /dev/null.
+        Decoded display path with its prefix retained for pairing, or None for /dev/null.
     """
     value = raw.split("\t", 1)[0].strip()
     if value == "/dev/null":
         return None
-    return _strip_diff_prefix(value)
+    return _normalise_path(_unquote_diff_path(value))
 
 
 def _strip_diff_prefix(path: str) -> str:

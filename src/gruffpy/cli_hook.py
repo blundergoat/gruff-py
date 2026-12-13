@@ -28,10 +28,12 @@ from gruffpy.analysis.changed_region import (
     changed_regions_from_git,
     changed_regions_from_stdin,
     is_finding_location_changed,
+    parse_explicit_ranges,
 )
 from gruffpy.analysis.report import AnalysisReport
 from gruffpy.analysis.run_diagnostic import RunDiagnostic
 from gruffpy.analysis.runner import collision_diagnostics, run_analysis
+from gruffpy.command.check_ignore_verdict import launch_exclusions
 from gruffpy.config.exceptions import ConfigError
 from gruffpy.finding.confidence import Confidence
 from gruffpy.finding.fail_threshold import FailThreshold
@@ -40,7 +42,6 @@ from gruffpy.finding.output_format import OutputFormat
 from gruffpy.finding.severity import Severity
 from gruffpy.hook_contract import (
     capabilities_payload,
-    changed_region_for_hook,
     config_error_payload,
     fatal_payload,
     hook_payload,
@@ -275,7 +276,7 @@ def _execute_hook(
             base_identities = _hook_base_identities(
                 project_root=project_root,
                 paths=scan_paths,
-                source_file_scope=report.scoped_source_paths,
+                source_file_scope=report.scoped_source_paths if changed_source_files is not None else None,
                 diff_ref=diff_ref,
                 config_path=config_path,
                 no_config=no_config,
@@ -285,17 +286,17 @@ def _execute_hook(
             )
         applied_path = _path_for_root(project_root, hook_baseline_path) if report.exit_code != 2 else None
         findings = _findings_before_display_filtering(report) if report.exit_code != 2 else ()
+        if changed_ranges is not None:
+            changed_regions = parse_explicit_ranges(tuple(sorted(report.scoped_source_paths or ())), changed_ranges)
         retained_findings, baseline_statuses, collisions = _apply_hook_baseline(
             findings,
             applied_path,
             project_root=project_root,
-            paths=scan_paths or (".",),
-            changed_ranges=changed_ranges,
+            changed=changed_regions if changed_ranges is not None else None,
         )
         payload = hook_payload(
             _with_hook_findings(report, retained_findings, collision_diagnostics(collisions)),
             paths=paths or (".",),
-            changed_ranges=changed_ranges,
             changed_regions=changed_regions,
             base_stable_identities=base_identities,
             mode=_run_mode(changed_ranges, diff_ref),
@@ -404,8 +405,7 @@ def _apply_hook_baseline(
     baseline_path: Path | None,
     *,
     project_root: Path,
-    paths: tuple[str, ...] = (),
-    changed_ranges: str | None = None,
+    changed: ChangedRegionSet | None = None,
 ) -> tuple[tuple[Finding, ...], dict[int, str], tuple[BaselineCollision, ...]]:
     """Apply a ``--baseline`` file, classifying every finding it covers.
 
@@ -415,22 +415,19 @@ def _apply_hook_baseline(
         findings: Findings this run produced; an empty tuple still validates the baseline file when one is named.
         project_root: Root used by the live scan and its baseline identities.
         baseline_path: File the caller named via ``--baseline``, or None to skip file-based baseline matching.
-        paths: Requested hook paths used to anchor explicit ``--changed-ranges``; empty falls back to finding paths only.
-        changed_ranges: Explicit ``--changed-ranges`` text; untouched lines spend baseline credit first when set, while None uses line order.
+        changed: Explicit ranges used to spend baseline credit on untouched lines first.
 
     Returns:
         Gated findings, baseline statuses keyed by ``id``, and identity collisions (empty when baseline_path is None).
 
     Raises:
         BaselineError: When the file is missing, malformed, in another schema, or written by another port.
-        ValueError: When ``changed_ranges`` syntax is invalid (for example, an empty string or reversed bounds).
     """
     # With no baseline named, every finding stands and none carries a status a consumer could misread as reviewed.
     if baseline_path is None:
         return findings, {}, ()
 
     # When the caller scopes the hook with --changed-ranges, spend reviewed counts on untouched lines first so edited lines stay visible.
-    changed = changed_region_for_hook(findings, paths, changed_ranges) if changed_ranges is not None else None
     is_changed = (lambda finding: is_finding_location_changed(finding, changed)) if (changed is not None and changed.active) else None
     result = apply_baseline(
         project_root=project_root,
@@ -546,6 +543,8 @@ def _run_hook_analysis(
     return run_analysis(
         AnalysisRunRequest(
             source_file_scope=source_file_scope,
+            retain_source_paths=True,
+            launch_exclusions=launch_exclusions(project_root, config_path, no_config),
             paths=paths,
             config_path=config_path,
             no_config=no_config,

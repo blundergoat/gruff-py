@@ -50,6 +50,7 @@ from gruffpy.cli_summary import summary_text
 from gruffpy.command.check_ignore_verdict import (
     check_ignore_exit_code,
     classify_paths,
+    launch_exclusions,
     render_check_ignore_json,
     render_check_ignore_text,
 )
@@ -1009,7 +1010,7 @@ def _target_outside_launch_directory(paths: Sequence[str]) -> str | None:
 def _project_root_from_targets(paths: Sequence[str]) -> Path:
     """Pick the directory that every reported path is written relative to.
 
-    Explicit targets use the nearest project marker above their common directory so findings keep the same paths across launches.
+    Use the nearest marker above the common directory. Launch exclusions are checked separately during discovery.
 
     Args:
         paths: Scan targets as typed on the command line. An empty sequence scans the launch directory.
@@ -1157,6 +1158,7 @@ def _run_analysis_for_cli(request: _AnalysisCliRequest) -> AnalysisReport:
         report = run_analysis(
             AnalysisRunRequest(
                 paths=_targets_for_root(project_root, request.paths),
+                launch_exclusions=launch_exclusions(project_root, request.config_path, request.should_skip_config),
                 config_path=request.config_path,
                 no_config=request.should_skip_config,
                 output=request.output,

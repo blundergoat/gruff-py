@@ -10,10 +10,11 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
+from gruffpy.command.init_config import existing_config_source
 from gruffpy.config.analysis_config import AnalysisConfig
 from gruffpy.config.loader import ConfigLoader
 from gruffpy.rule.registry import RuleRegistry
-from gruffpy.source.discovery import SourceDiscovery
+from gruffpy.source.discovery import LaunchExclusions, SourceDiscovery
 
 
 @dataclass(frozen=True, slots=True)
@@ -72,8 +73,12 @@ def classify_paths(
         ConfigError: When config loading fails (propagated to the CLI for exit 2).
         ValueError: When a nonempty targets sequence has a different length from paths.
     """
-    patterns = _load_ignore_patterns(project_root=project_root, config_path=config_path, no_config=no_config)
-    discovery = SourceDiscovery(project_root)
+    launch = launch_exclusions(project_root, config_path, no_config)
+    if launch and launch.nested_patterns is not None:
+        patterns = launch.nested_patterns
+    else:
+        patterns = _load_ignore_patterns(project_root=project_root, config_path=config_path, no_config=no_config)
+    discovery = SourceDiscovery(project_root, launch_exclusions=launch)
     verdicts: list[CheckIgnoreVerdict] = []
     for raw_path, target in zip(paths, targets or paths, strict=True):
         ignored = discovery.classify(target, configured_ignore_patterns=patterns)
@@ -89,6 +94,39 @@ def classify_paths(
                 )
             )
     return verdicts
+
+
+def launch_exclusions(project_root: Path, config_path: Path | None, no_config: bool) -> LaunchExclusions | None:
+    """Keep outer ignore patterns anchored to the launch directory when scanning a nested project.
+
+    Args:
+        project_root: Nearest project marker selected for the targets.
+        config_path: Explicit configuration file, if supplied.
+        no_config: Skip both project and launch policy when true.
+
+    Returns:
+        The two projects' exclusions, or None when launch policy does not affect the scan.
+    """
+    launch = Path.cwd()
+    if no_config or project_root == launch or not project_root.is_relative_to(launch):
+        return None
+    explicit_launch = False
+    if config_path is not None:
+        discovered = existing_config_source(launch)
+        try:
+            explicit_launch = discovered is not None and config_path.samefile(discovered)
+        except OSError:
+            # Leave missing or unreadable config diagnostics to the normal loader.
+            return None
+        if not explicit_launch and config_path.absolute().parent != launch:
+            return None
+    patterns = _load_ignore_patterns(project_root=launch, config_path=config_path, no_config=False)
+    prefix = project_root.relative_to(launch).as_posix()
+    # Explicitly naming the discovered config must not apply its globs again relative to the child.
+    if explicit_launch:
+        nested = _load_ignore_patterns(project_root=project_root, config_path=None, no_config=False)
+        return LaunchExclusions(prefix, patterns, nested)
+    return LaunchExclusions(prefix, patterns) if patterns else None
 
 
 def _load_ignore_patterns(

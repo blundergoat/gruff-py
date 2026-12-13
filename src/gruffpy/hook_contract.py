@@ -19,12 +19,13 @@ from typing import Any
 
 from gruffpy.analysis.analysis_run_request import AnalysisRunRequest
 from gruffpy.analysis.baseline import BaselineOptions
-from gruffpy.analysis.changed_region import ChangedRegionSet, parse_explicit_ranges
+from gruffpy.analysis.changed_region import ChangedRegionSet
 from gruffpy.analysis.machine_contract import diagnostic_file_path, project_relative_path
 from gruffpy.analysis.report import AnalysisReport
 from gruffpy.analysis.run_diagnostic import RunDiagnostic
 from gruffpy.analysis.runner import run_analysis
 from gruffpy.analysis.suppression_summary import SuppressionSummary
+from gruffpy.command.check_ignore_verdict import launch_exclusions
 from gruffpy.command.init_config import existing_config_source
 from gruffpy.config.exceptions import ConfigError
 from gruffpy.finding.baseline_identity import finding_identities
@@ -223,7 +224,6 @@ def hook_payload(
     report: AnalysisReport,
     *,
     paths: tuple[str, ...],
-    changed_ranges: str | None = None,
     changed_regions: ChangedRegionSet | None = None,
     base_stable_identities: Counter[str] | None = None,
     mode: str = "full",
@@ -237,9 +237,8 @@ def hook_payload(
     Args:
         report: Native analysis report produced by the normal analyser runner
             before the v3 machine adapter projects it.
-        paths: Requested hook path arguments, used to map explicit --changed-ranges onto files.
-        changed_ranges: Explicit range text, which takes priority over changed_regions. Empty or invalid text raises ValueError.
-        changed_regions: File and line scope from the shared diff reader when no explicit ranges were requested.
+        paths: Requested hook path arguments for the run summary.
+        changed_regions: Explicit ranges or the Git or stdin patch scope, shared with baseline matching.
         base_stable_identities: Git base occurrence counts. None disables identity filtering.
             An empty counter still establishes a prior base for attributing file and project findings to the edit.
         mode: Which region selector chose the work, for the run audit block.
@@ -250,14 +249,9 @@ def hook_payload(
     Returns:
         JSON-serializable hook payload with findings, diagnostics, run details, suppression audit rows, ignored paths and config status.
         The suppressed count covers changed-region removals. Findings removed only by the new-only filter do not contribute.
-
-    Raises:
-        ValueError: If explicit changed-range syntax is invalid.
     """
     filtered = _filter_findings_for_hook(
         report.findings,
-        paths=paths,
-        changed_ranges=changed_ranges,
         changed_regions=changed_regions,
         base_stable_identities=base_stable_identities,
         # An applied baseline is a prior base too: it is what lets a whole-file finding be attributed to this edit.
@@ -338,8 +332,6 @@ def _diagnostic_payload(diagnostic: RunDiagnostic, project_root: str) -> dict[st
 def _filter_findings_for_hook(
     findings: tuple[Finding, ...],
     *,
-    paths: tuple[str, ...],
-    changed_ranges: str | None = None,
     changed_regions: ChangedRegionSet | None = None,
     base_stable_identities: Counter[str] | None = None,
     has_prior_base: bool = False,
@@ -348,20 +340,14 @@ def _filter_findings_for_hook(
 
     Args:
         findings: Full-scan findings in the order retained by this filter.
-        paths: Requested paths added to the finding paths when resolving explicit ranges. An empty tuple uses the finding paths alone.
-        changed_ranges: Explicit range text, which takes priority over changed_regions. An empty string is invalid.
-        changed_regions: File and line scope from the shared diff reader. None leaves scoping to explicit ranges.
+        changed_regions: Explicit ranges or the Git or stdin patch scope, shared with baseline matching.
         base_stable_identities: Prior occurrence counts; None disables identity-based new-only filtering.
         has_prior_base: Whether a Git comparison or applied baseline can attribute file and project findings to the edit.
 
     Returns:
         Retained findings in input order and the count removed by changed-region rules, excluding new-only removals alone.
-
-    Raises:
-        ValueError: If explicit changed-range syntax is invalid.
     """
-    # Explicit `--changed-ranges` win; otherwise a staged, unstaged or piped `--diff` supplies the changed lines.
-    changed = changed_region_for_hook(findings, paths, changed_ranges) if changed_ranges is not None or changed_regions is None else changed_regions
+    changed = changed_regions or ChangedRegionSet(source="")
     kept: list[Finding] = []
     suppressed_count = 0
     scopes = [_scope_for_finding(finding) for finding in findings]
@@ -533,9 +519,13 @@ def stable_identities_from_git_base(
     if source_file_scope is not None and not source_file_scope:
         return Counter()
     replay_targets = _project_relative_git_paths(project_root, paths) if source_file_scope is None else tuple(sorted(source_file_scope))
+    # Include collection settings in the comparison tree without adding them to the scan operands.
+    context_files = ("pytest.ini", "pyproject.toml", "tox.ini", "setup.cfg")
     with tempfile.TemporaryDirectory(prefix="gruff-hook-base-") as tmp:
         base_root = Path(tmp)
-        materialized_paths = _materialize_git_base(project_root, base_root, base_ref, replay_targets)
+        materialized_paths = _materialize_git_base(
+            project_root, base_root, base_ref, replay_targets + context_files, exact_files=source_file_scope is not None
+        )
         # A scope containing only newly added files has no prior findings.
         if not materialized_paths:
             return Counter()
@@ -560,6 +550,7 @@ def stable_identities_from_git_base(
                 fail_threshold=FailThreshold.NONE,
                 include_ignored=include_ignored,
                 project_root=base_root,
+                launch_exclusions=launch_exclusions(project_root, config_path, no_config),
                 display_filter=FindingDisplayFilter(),
                 baseline=BaselineOptions(disabled=True),
                 deep_scan_budget=deep_scan_budget,
@@ -779,36 +770,6 @@ def _first_present(metadata: dict[str, Any], keys: tuple[str, ...]) -> Any | Non
     return None
 
 
-def changed_region_for_hook(
-    findings: tuple[Finding, ...],
-    paths: tuple[str, ...],
-    changed_ranges: str | None,
-) -> ChangedRegionSet:
-    """Resolve explicit hook ``--changed-ranges`` against requested paths and paths named by findings.
-
-    Shared by hook baseline credit spending and diff filtering so both agree on which lines count as edited.
-
-    Args:
-        findings: Findings whose project-relative file paths join the set receiving explicit ranges; empty relies on ``paths`` alone.
-        paths: Requested path spellings, normalised to forward slashes with outer slashes removed; empty relies on ``findings`` alone.
-        changed_ranges: Explicit range text such as ``"3-3,8-10"``; None disables filtering, while an empty string is rejected.
-
-    Returns:
-        An inactive set when ``changed_ranges`` is None, otherwise an explicit set covering the nonempty normalised paths.
-
-    Raises:
-        ValueError: If explicit changed-range syntax is invalid or empty.
-    """
-    # Only an absent --changed-ranges flag disables filtering; an empty string is passed to the parser to fail closed instead of widening the scan.
-    if changed_ranges is None:
-        return ChangedRegionSet(source="")
-    source_paths = {
-        *(path.replace("\\", "/").strip("/") for path in paths),
-        *(finding.file_path for finding in findings),
-    }
-    return parse_explicit_ranges(tuple(sorted(path for path in source_paths if path)), changed_ranges)
-
-
 def _is_finding_intersecting_changed_region(finding: Finding, changed: ChangedRegionSet) -> bool:
     """Test a finding against the selected changed file or line span.
 
@@ -848,6 +809,8 @@ def _materialize_git_base(
     target_root: Path,
     base_ref: str,
     paths: tuple[str, ...],
+    *,
+    exact_files: bool,
 ) -> list[str]:
     """Write selected files from a Git tree into the base-analysis directory.
 
@@ -856,6 +819,7 @@ def _materialize_git_base(
         target_root: Directory receiving the selected relative paths and their blob bytes.
         base_ref: Git tree or commit ref whose files are materialised; an empty ref reads the index.
         paths: Git pathspecs selecting files; empty selects the whole tree.
+        exact_files: Limit a scoped comparison to named files, even when Git interprets a name as a pattern or directory.
 
     Returns:
         Project-relative paths actually written beneath target_root; empty when none existed in the base tree.
@@ -867,6 +831,9 @@ def _materialize_git_base(
     pathspecs = list(paths or (".",))
     list_paths = ["ls-tree", "-r", "--name-only", "-z", base_ref] if base_ref else ["ls-files", "--cached", "-z"]
     tree_paths = _git_paths(project_root, [*list_paths, "--", *pathspecs])
+    if exact_files:
+        selected = set(paths)
+        tree_paths = [path for path in tree_paths if path in selected]
     materialized_paths: list[str] = []
     # Materialise each tracked base file into the temporary directory, rejecting any path that could escape target_root.
     for relative_path in tree_paths:

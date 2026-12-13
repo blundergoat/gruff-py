@@ -301,6 +301,11 @@ def test_hook_baseline_with_no_findings_is_accepted(
     assert payload["run"]["baseline"] == {"applied": True, "schemaVersion": "gruff.baseline.v3", "path": "clean-baseline.json"}
     # Nothing existed in the clean base, so a newly added finding is surfaced.
     assert "security.disabled-ssl-verification" in _rule_ids(payload)
+    assert "docs.missing-readme" in _rule_ids(payload)
+    for operand in ("src/sample.py", "src", "."):
+        ranged = _hook("--baseline", str(clean_baseline), "--changed-ranges", "1", operand)
+        assert "security.disabled-ssl-verification" in _rule_ids(ranged)
+        assert "docs.missing-readme" not in _rule_ids(ranged)
 
 
 def test_hook_baseline_refuses_a_document_that_is_not_a_v3_baseline(
@@ -1094,6 +1099,122 @@ def test_nested_hook_diff_limits_live_and_base_scans(tmp_path: Path, monkeypatch
     payload = json.loads(result.stdout)
     assert payload["run"]["analysedFiles"] == 1
     assert any(f["file"] == "app.py" for f in payload["findings"])
+
+
+@pytest.mark.skipif(_GIT is None, reason="git is required for hook --diff conformance")
+@pytest.mark.parametrize("mode", ["staged", "unstaged"])
+def test_hook_replays_pytest_settings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str) -> None:
+    """A formatting change in a custom test file keeps its reviewed assertion finding.
+
+    Args:
+        tmp_path: Temporary Git project.
+        monkeypatch: Runs the hook in the project.
+        mode: Compare with HEAD or the index.
+
+    Returns:
+        None. Checks both the full finding and its absence from the diff.
+    """
+    monkeypatch.chdir(tmp_path)
+    _git("init")
+    (tmp_path / "pytest.ini").write_text("[pytest]\npython_files = check_*.py\n")
+    (tmp_path / ".gruff-py.yaml").write_text("schemaVersion: gruff-py.config.v0.1\nrules:\n  test-quality.no-assertions:\n    enabled: true\n")
+    target = tmp_path / "check_one.py"
+    target.write_text("def test_one():\n    exercise()\n")
+    _git("add", ".")
+    _git("-c", "user.name=Tests", "-c", "user.email=tests@example.invalid", "commit", "-m", "base")
+    target.write_text("def test_one():  # existing test\n    exercise()\n")
+    if mode == "staged":
+        _git("add", "check_one.py")
+    full = _invoke_hook("--fail-on", "none")
+    assert any(row["ruleId"] == "test-quality.no-assertions" for row in json.loads(full.stdout)["findings"])
+    result = _invoke_hook("--diff", mode, "--fail-on", "none", "--fail-on-new")
+    assert result.exit_code != 2, result.output
+    assert all(row["ruleId"] != "test-quality.no-assertions" for row in json.loads(result.stdout)["findings"])
+
+
+def test_nested_marker_keeps_launch_ignore(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A nested pyproject cannot re-anchor the ignore pattern.
+
+    Args:
+        tmp_path: Project with a nested package.
+        monkeypatch: Launches the hook at the outer root.
+
+    Returns:
+        None. Checks the ignored source never reaches the parser.
+    """
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / ".gruff-py.yaml").write_text("schemaVersion: gruff-py.config.v0.1\npaths:\n  ignore: [nested/ignored.py]\n")
+    nested = tmp_path / "nested"
+    nested.mkdir()
+    (nested / "pyproject.toml").write_text("")
+    (nested / "ignored.py").write_text("def invalid(:\n")
+    result = _invoke_hook("nested/ignored.py")
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.stdout)["run"]["analysedFiles"] == 0
+    (nested / ".gruff-py.yaml").write_text("schemaVersion: gruff-py.config.v0.1\npaths:\n  ignore: [other.py]\n")
+    (nested / "other.py").write_text("def invalid(:\n")
+    (nested / "live.py").write_text("def visible():\n    return 1\n")
+    payload = _hook("--fail-on", "none", "--include-ignored", "nested")
+    assert "live.py" in {row["file"] for row in payload["findings"]}
+    verdict = CliRunner().invoke(main, ["check-ignore", "--format", "json", "nested/ignored.py", "nested/other.py"])
+    assert verdict.exit_code == 0, verdict.output
+    assert [item["ignored"] for item in json.loads(verdict.stdout)] == [True, True]
+    (tmp_path / ".gruff-py.yaml").write_text("schemaVersion: gruff-py.config.v0.1\n")
+    assert _hook("nested/other.py")["run"]["analysedFiles"] == 0
+    unconfigured = _hook("--no-config", "--fail-on", "none", "nested/live.py")
+    assert "live.py" in {row["file"] for row in unconfigured["findings"]}
+
+
+def test_explicit_launch_config_exclusions(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Apply the launch config once and retain the nested project's own exclusions.
+
+    Args:
+        tmp_path: Project containing a repeated directory name below a nested project.
+        monkeypatch: Runs the CLI from the launch project.
+
+    Returns:
+        None. Both scans and the ignore verdict must agree on the live file.
+    """
+    monkeypatch.chdir(tmp_path)
+    outer = tmp_path / ".gruff-py.yaml"
+    outer.write_text("schemaVersion: gruff-py.config.v0.1\npaths:\n  ignore: [module/generated/**]\n")
+    nested = tmp_path / "module"
+    (nested / "generated").mkdir(parents=True)
+    (nested / "module/generated").mkdir(parents=True)
+    (nested / ".gruff-py.yaml").write_text("schemaVersion: gruff-py.config.v0.1\npaths:\n  ignore: [other.py]\n")
+    (nested / "generated/bad.py").write_text("def invalid(:\n")
+    (nested / "other.py").write_text("def invalid(:\n")
+    (nested / "module/generated/live.py").write_text("def visible():\n    return 1\n")
+    for flags in ([], ["--config", outer.name], ["--config", str(outer)], ["--config", f"module/../{outer.name}"]):
+        for command in ("analyse", "hook"):
+            result = CliRunner().invoke(main, [command, "--format", "json", "--fail-on", "none", *flags, "module"])
+            assert result.exit_code == 0, result.output
+            assert "module/generated/live.py" in {row["file"] for row in json.loads(result.stdout)["findings"]}
+        verdict = CliRunner().invoke(main, ["check-ignore", "--format", "json", *flags, "module/other.py", "module/module/generated/live.py"])
+        assert verdict.exit_code == 0, verdict.output
+        assert [item["ignored"] for item in json.loads(verdict.stdout)] == [True, False]
+
+
+def test_plain_addition_preserves_literal_b_directory(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Check the hook selects the same new file with a plain or Git-prefixed path.
+
+    Args:
+        tmp_path: Project containing a literal b directory.
+        monkeypatch: Runs the hook in that project.
+
+    Returns:
+        None. Checks discovery and the changed finding path.
+    """
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "b").mkdir()
+    (tmp_path / "b/mod.py").write_text("def visible():\n    return 1\n")
+    for header in ("--- /dev/null\n+++ b/mod.py", "diff --git a/b/mod.py b/b/mod.py\n--- /dev/null\n+++ b/b/mod.py"):
+        patch = header + "\n@@ -0,0 +1,2 @@\n+def visible():\n+    return 1\n"
+        result = _invoke_hook("--diff", "-", "--fail-on", "none", "b/mod.py", stdin=patch)
+        assert result.exit_code == 0, result.output
+        payload = json.loads(result.stdout)
+        assert payload["run"]["analysedFiles"] == 1, header
+        assert "b/mod.py" in {row["file"] for row in payload["findings"]}, header
 
 
 @pytest.mark.skipif(_GIT is None, reason="git is required for hook --diff conformance")

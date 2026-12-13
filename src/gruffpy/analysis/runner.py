@@ -133,21 +133,13 @@ def run_analysis(request: AnalysisRunRequest) -> AnalysisReport:
         registry=registry,
         strict_config=request.strict_config,
     )
+    # Explicit outer rules still use the nested project's own project-relative exclusions, including during Git replay.
+    if request.launch_exclusions and request.launch_exclusions.nested_patterns is not None:
+        config = config.with_ignored_path_patterns(request.launch_exclusions.nested_patterns)
     config, fail_threshold = _resolve_threshold_and_exclusions(request, config, registry)
     config = _apply_deep_scan_budget_override(config, request.deep_scan_budget)
 
-    discovery_result, units, files_parsed, changed = _discover_and_parse_sources(
-        project_root=request.project_root,
-        paths=request.paths,
-        include_ignored=request.include_ignored,
-        config=config,
-        changed_ranges=request.changed_ranges,
-        since=request.since,
-        diff_mode=request.diff_mode,
-        diff_patch=request.diff_patch,
-        source_file_scope=request.source_file_scope,
-        diagnostics=diagnostics,
-    )
+    discovery_result, units, files_parsed, changed = _discover_and_parse_sources(request, config, diagnostics)
     scan_scope = _resolve_scan_scope(request, changed, discovery_result, units)
     reference_trees = _reference_only_trees(request, config, registry, scan_scope, discovery_result)
     # If even one ignored Python file could not be parsed, unused-export checks lack a complete reference graph.
@@ -326,7 +318,9 @@ def _build_report(assembly: _ReportAssembly) -> AnalysisReport:
         suppressions=assembly.suppressions,
         suppressed_findings=assembly.suppressed_findings,
         scoped_source_paths=(
-            frozenset(file.display_path for file in assembly.discovery_result.files) if assembly.request.source_file_scope is not None else None
+            frozenset(file.display_path for file in assembly.discovery_result.files)
+            if assembly.request.source_file_scope is not None or assembly.request.retain_source_paths
+            else None
         ),
         machine_context=MachineReportContext(
             project_root=str(assembly.request.project_root),
@@ -441,16 +435,8 @@ def _require_known_display_rules(config: AnalysisConfig, display_filter: Finding
 
 
 def _discover_and_parse_sources(
-    *,
-    project_root: Path,
-    paths: tuple[str, ...],
-    include_ignored: bool,
+    request: AnalysisRunRequest,
     config: AnalysisConfig,
-    changed_ranges: str | None,
-    since: str,
-    diff_mode: str,
-    diff_patch: str,
-    source_file_scope: frozenset[str] | None,
     diagnostics: list[RunDiagnostic],
 ) -> tuple[
     SourceDiscoveryResult,
@@ -461,19 +447,8 @@ def _discover_and_parse_sources(
     """Discover requested files, narrow diff scans, and parse sources for rule execution.
 
     Args:
-        project_root: Project root that discovery and Git diff resolution run against.
-        paths: Requested scan targets that also limit a Git diff. An empty tuple starts discovery at the project root.
-        include_ignored: When true, discovery also returns gitignored and default-excluded paths; configured ignore globs and VCS directories still
-            apply.
-        config: Effective configuration supplying the configured ignore globs and the deep-scan budget the parser applies.
-        changed_ranges: Explicit line ranges used to filter findings after parsing. None leaves scope selection to the patch or Git options.
-            An empty or invalid value adds a diagnostic and leaves the discovered files unfiltered.
-        since: Git ref from the since option; empty when not given.
-        diff_mode: Diff option value: a dash means diff_patch holds the patch read from standard input, any other non-empty value is a Git selector,
-            and empty means no diff mode.
-        source_file_scope: Hook-selected project-relative paths to parse before line filtering.
-        diff_patch: Unified diff text. Without explicit ranges, a dash parses it as stdin and non-empty text takes precedence over Git selectors.
-            Empty text with a dash selects no files. In other modes, empty text leaves scope selection to the other options.
+        request: The selected project, paths, launch exclusions and changed-region options.
+        config: Configured ignore patterns and deep-scan budget.
         diagnostics: Receives changed-region, input and parser diagnostics in that order.
 
     Returns:
@@ -481,26 +456,27 @@ def _discover_and_parse_sources(
         An active patch or Git scope narrows discovery to changed files.
         All discovered files are retained when no scope is active, including after a resolution failure.
     """
-    discovery = SourceDiscovery(project_root)
+    discovery = SourceDiscovery(request.project_root, launch_exclusions=request.launch_exclusions)
     discovery_result = discovery.discover(
-        list(paths),
-        include_ignored=include_ignored,
+        list(request.paths),
+        include_ignored=request.include_ignored,
         configured_ignore_patterns=config.ignored_path_patterns,
     )
     changed = _resolve_changed_regions(
-        project_root=project_root,
-        paths=paths,
+        project_root=request.project_root,
+        paths=request.paths,
         source_paths=tuple(file.display_path for file in discovery_result.files),
-        changed_ranges=changed_ranges,
-        since=since,
-        diff_mode=diff_mode,
-        diff_patch=diff_patch,
+        changed_ranges=request.changed_ranges,
+        since=request.since,
+        diff_mode=request.diff_mode,
+        diff_patch=request.diff_patch,
         diagnostics=diagnostics,
     )
     # A supplied file set limits parsing. An empty patch must skip even a broken source file elsewhere in the project.
+    source_file_scope = request.source_file_scope
     if source_file_scope is not None:
         discovery_result = replace(discovery_result, files=tuple(file for file in discovery_result.files if file.display_path in source_file_scope))
-    if changed.active and changed_ranges is None:
+    if changed.active and request.changed_ranges is None:
         discovery_result = replace(
             discovery_result,
             files=filter_sources_for_changed_regions(discovery_result.files, changed),
@@ -790,6 +766,9 @@ def _resolve_scan_scope(
     """
     # A broken input, such as a symlink loop, or an active diff or patch leaves the scan without complete project context.
     if request.source_file_scope is not None or discovery_result.has_input_errors() or (changed.active and request.changed_ranges is None):
+        return "partial-scope"
+    # A launch exclusion can hide files covered by the nested project's own baseline.
+    if request.launch_exclusions and any(reason.pattern in request.launch_exclusions.patterns for reason in discovery_result.ignored_path_reasons):
         return "partial-scope"
     scope = _scan_scope(request.paths, request.project_root)
     # A syntax error or a budget limit can leave Python source out of cross-file checks.
