@@ -135,11 +135,11 @@ The Python fingerprint algorithm is constrained by the PHP implementation for sh
 
 ### GOAT Flow
 
-Local agent workflow framework installed from `@blundergoat/goat-flow`. The workspace config, all four agent instruction surfaces, shared references, hooks, and project-local CLI declare `1.20.0`. It provides skills, audit commands, safety references, and `.goat-flow/` project-memory directories.
+Local agent workflow framework installed from `@blundergoat/goat-flow`. The workspace config, all four agent instruction surfaces, shared references, hooks, and project-local CLI declare `1.21.0`. It provides skills, audit commands, safety references, and `.goat-flow/` project-memory directories.
 
 ### Agent-Owned Surface
 
-Files one agent setup owns without widening scope. Claude owns `CLAUDE.md` and `.claude/**`; Codex owns `AGENTS.md`, `.agents/**`, and `.codex/**`. The documented version split does not authorize one agent to rewrite the other's instruction surface.
+Files one agent setup owns without widening scope. Claude owns `CLAUDE.md` and `.claude/**`; Codex owns `AGENTS.md` and `.codex/**`; shared skills live under `.agents/skills/**` and Antigravity hook registrations live in `.agents/hooks.json`. Shared setup does not authorize one agent to rewrite another agent's instruction surface without explicit user scope.
 
 ### Learning Loop
 
