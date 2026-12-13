@@ -1,3 +1,11 @@
+"""Tests for the ``docs.missing-return-doc`` rule, which reports callables whose docstring never describes their result.
+
+- Default options also check private and None-returning callables.
+- Turning ``everyCallable`` off limits the rule to public functions with a return annotation.
+- Which docstring prose counts as a result description.
+- Expressions too deep for ``ast.unparse`` still get a finding instead of crashing the rule.
+"""
+
 import pytest
 
 from gruffpy.rule.docs.missing_return_doc_rule import MissingReturnDocRule
@@ -14,6 +22,54 @@ def test_documented_returns_emits_nothing():
     assert MissingReturnDocRule().analyse(make_unit(src), default_ctx()) == []
 
 
+def test_test_return_gap_survives_adding_the_first_docstring():
+    """Keep the same return finding until the test documents its result.
+
+    Returns:
+        None. Compares the rule, symbol and message before and after adding only a summary, then checks a documented result clears it.
+    """
+    rule = MissingReturnDocRule()
+    declaration = "def test_monthly_total(ledger):\n"
+    assertion = "    assert ledger.total() == sum(ledger.entries)\n"
+    summary = '    """The monthly total equals the sum of the ledger entries."""\n'
+    result = '    """Check the monthly total.\n\n    Returns:\n        None. Checks the ledger entries.\n    """\n'
+    path = "tests/test_ledger.py"
+    messages = set()
+    for doc in ("", '    """ """\n', summary):
+        [finding] = rule.analyse(make_unit(declaration + doc + assertion, path), default_ctx())
+        assert finding.rule_id == rule.ID
+        assert finding.symbol == "test_monthly_total"
+        messages.add(finding.message)
+    assert len(messages) == 1
+    assert rule.analyse(make_unit(declaration + result + assertion, path), default_ctx()) == []
+
+
+def test_undocumented_test_scope_and_public_only_option():
+    """Check the return requirement on a test method while leaving helpers and opted-out tests alone.
+
+    Returns:
+        None. Compares test and production paths and the public-only setting on the same definitions.
+    """
+    source = """class TestLedger:
+    async def test_total(self):
+        def test_nested(): pass
+        assert self.total == 3
+
+class Ledger:
+    def test_total(self): pass
+
+def helper(): pass
+"""
+    rule = MissingReturnDocRule()
+    tests = make_unit(source, "tests/test_ledger.py")
+    assert [f.symbol for f in rule.analyse(tests, default_ctx())] == ["TestLedger.test_total"]
+    assert rule.analyse(tests, every_callable_ctx(rule.ID, enabled=False)) == []
+    assert rule.analyse(make_unit(source, "app/ledger.py"), default_ctx()) == []
+    assert rule.analyse(make_unit(source, "tests/conftest.py"), default_ctx()) == []
+    collected = make_unit(source, "tests/test_conftest.py")
+    assert [f.symbol for f in rule.analyse(collected, default_ctx())] == ["TestLedger.test_total"]
+
+
 def test_non_none_return_without_section_emits():
     """Report an ``int``-annotated function without a result description once, saying none was recognized.
 
@@ -28,34 +84,36 @@ def test_non_none_return_without_section_emits():
     assert "Returns section" not in findings[0].message
 
 
-def test_none_return_skipped():
-    """Report nothing for a function annotated to return None.
+def test_private_none_return_requires_documentation_by_default():
+    """Require a return description for a private None-returning callable by default.
 
     Returns:
-        None. Checks that the rule produces no finding for the function annotated to return None.
+        None after checking that default options report ``_record`` and that turning ``everyCallable`` off reports nothing.
     """
-    src = 'def f() -> None:\n    """Side effect."""\n    print(1)\n'
-    assert MissingReturnDocRule().analyse(make_unit(src), default_ctx()) == []
+    src = 'def _record() -> None:\n    """Record the event."""\n    print(1)\n'
+    rule = MissingReturnDocRule()
+    assert [finding.symbol for finding in rule.analyse(make_unit(src), default_ctx())] == ["_record"]
+    assert rule.analyse(make_unit(src), every_callable_ctx(rule.ID, enabled=False)) == []
 
 
-def test_no_annotation_skipped():
-    """Report nothing for an unannotated function under default options.
+def test_no_annotation_skipped_in_public_only_mode():
+    """Report nothing for an unannotated function with everyCallable off.
 
     Returns:
-        None. Checks that the default rule ignores the returned value when the function has no return annotation.
+        None after checking that turning ``everyCallable`` off skips the unannotated function.
     """
     src = 'def f():\n    """Get a thing."""\n    return 1\n'
-    assert MissingReturnDocRule().analyse(make_unit(src), default_ctx()) == []
+    assert MissingReturnDocRule().analyse(make_unit(src), every_callable_ctx(MissingReturnDocRule.ID, enabled=False)) == []
 
 
-def test_private_function_skipped():
-    """Report nothing for an annotated private function under default options.
+def test_private_function_skipped_in_public_only_mode():
+    """Report nothing for an annotated private function with everyCallable off.
 
     Returns:
-        None. Checks that default options leave the private function's undocumented int result unreported.
+        None after checking that the public-only option skips the private function.
     """
     src = 'def _f() -> int:\n    """X."""\n    return 1\n'
-    assert MissingReturnDocRule().analyse(make_unit(src), default_ctx()) == []
+    assert MissingReturnDocRule().analyse(make_unit(src), every_callable_ctx(MissingReturnDocRule.ID, enabled=False)) == []
 
 
 def test_private_function_reported_with_every_callable():
@@ -72,10 +130,10 @@ def test_private_function_reported_with_every_callable():
 def test_unannotated_value_return_reported_only_with_every_callable():
     """Report an unannotated function and coroutine that return values only when ``everyCallable`` is set.
 
-    The None-returning function and the generator, which documents what it yields, stay unreported in both runs.
+    The None-returning function also reports under everyCallable. The generator documents its yields and stays quiet.
 
     Returns:
-        None. Checks for no findings by default and findings naming only fetch and plain with everyCallable enabled.
+        None after comparing findings with everyCallable off and on.
     """
     src = (
         'def plain(x):\n    """Double."""\n    return x * 2\n\n'
@@ -83,9 +141,9 @@ def test_unannotated_value_return_reported_only_with_every_callable():
         'def silent(x):\n    """Log."""\n    print(x)\n    return None\n\n'
         'def gen(x):\n    """Count.\n\n    Yields:\n        int: each value.\n    """\n    yield x\n'
     )
-    assert MissingReturnDocRule().analyse(make_unit(src), default_ctx()) == []
+    assert MissingReturnDocRule().analyse(make_unit(src), every_callable_ctx(MissingReturnDocRule.ID, enabled=False)) == []
     findings = MissingReturnDocRule().analyse(make_unit(src), every_callable_ctx(MissingReturnDocRule.ID))
-    assert sorted(f.symbol for f in findings) == ["fetch", "plain"]
+    assert sorted(f.symbol for f in findings) == ["fetch", "plain", "silent"]
 
 
 @pytest.mark.parametrize(
@@ -150,6 +208,33 @@ class URL:
     assert MissingReturnDocRule().analyse(make_unit(source), default_ctx()) == []
 
 
+def test_cached_property_summaries_require_a_functools_import():
+    """Returns no value. Check both import forms and retain the finding for an unrelated decorator."""
+    source = '''
+import functools as ft
+from functools import cached_property as cached
+from other import cached_property
+
+class Table:
+    @ft.cached_property
+    def rows(self) -> int:
+        """Number of rows."""
+        return len(self.data)
+
+    @cached
+    def columns(self) -> int:
+        """Number of columns."""
+        return len(self.columns_data)
+
+    @cached_property
+    def other(self) -> int:
+        """Other count."""
+        return len(self.data)
+'''
+    findings = MissingReturnDocRule().analyse(make_unit(source), default_ctx())
+    assert [f.symbol for f in findings] == ["Table.other"]
+
+
 @pytest.mark.parametrize("describe_fallback", (True, False), ids=("both-streams-described", "fallback-undocumented"))
 def test_stream_prose_accounts_for_each_returned_value(describe_fallback):
     """Report the function only when its prose omits the fallback stream it can return.
@@ -207,3 +292,72 @@ def lookup() -> object:
 '''
     findings = MissingReturnDocRule().analyse(make_unit(source), default_ctx())
     assert [f.symbol for f in findings] == ["lookup"]
+
+
+# 190 nested dict literals: Python still parses them, but ast.unparse runs out of recursion on them.
+_DEEP_DICT = "{1: " * 190 + "1" + "}" * 190
+
+
+@pytest.mark.parametrize(
+    "src",
+    [
+        f'def f() -> {_DEEP_DICT}:\n    """The value."""\n    return 1\n',
+        f'def f() -> int:\n    """Get a thing."""\n    return a[{_DEEP_DICT}].b\n',
+    ],
+    ids=["annotation", "returned-attribute"],
+)
+def test_expression_too_deep_to_unparse_still_needs_a_result_description(src):
+    """Report the missing result description when the annotation or returned value nests too deeply for ``ast.unparse``.
+
+    Args:
+        src: Function whose return annotation or returned attribute holds 190 nested dicts.
+
+    Returns:
+        None. Checks that the rule reports f once instead of raising RecursionError.
+    """
+    findings = MissingReturnDocRule().analyse(make_unit(src), default_ctx())
+    assert [f.symbol for f in findings] == ["f"]
+
+
+def test_quoted_none_annotation_requests_the_same_remediation():
+    """Report the same missing None description for either annotation form.
+
+    Returns:
+        None. Checks that quoted and unquoted None annotations receive the same message and remediation.
+    """
+    source = 'def record() -> None:\n    """Record the event."""\n    print(1)\n'
+    rule = MissingReturnDocRule()
+    direct = rule.analyse(make_unit(source), default_ctx())
+    quoted = rule.analyse(make_unit(source.replace("-> None", '-> "None"')), default_ctx())
+    assert len(direct) == 1 and direct[0].message == quoted[0].message
+    assert direct[0].remediation == quoted[0].remediation
+
+
+@pytest.mark.parametrize(
+    "shadow",
+    [
+        "match value:\n    case cached: pass",
+        "match value:\n    case [*cached]: pass",
+        "match value:\n    case {**cached}: pass",
+        "if enabled:\n    from plugins import *",
+    ],
+)
+def test_shadowed_cached_property_is_not_a_trusted_decorator(shadow):
+    """Keep the missing-return finding when pattern captures or a wildcard import can replace the alias.
+
+    Args:
+        shadow: Source fragment that can rebind the imported decorator.
+
+    Returns:
+        None. Checks that the decorated method still receives the finding.
+    """
+    source = f'''from functools import cached_property as cached
+{shadow}
+
+class Table:
+    @cached
+    def rows(self) -> int:
+        """Number of rows."""
+        return len(self.data)
+'''
+    assert [f.symbol for f in MissingReturnDocRule().analyse(make_unit(source), default_ctx())] == ["Table.rows"]

@@ -1,191 +1,172 @@
 # Changelog
 
-All notable changes to `gruff-py`. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versioning is [SemVer](https://semver.org) with the pre-1.0 caveat: while the project is on `0.MINOR.PATCH`, a minor bump (`0.1.x → 0.2.0`) is permitted to break. Every breaking change carries a `BREAKING:` marker and a migration path regardless of which component moves; the only thing pre-1.0 relaxes is the version-number signal.
+All notable changes to `gruff-py`, in [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) format. Versions follow [SemVer](https://semver.org), except that a `0.x` minor release may break things. Every break is marked `BREAKING:` with a migration path.
 
-## v0.6.0 - 2026-11-29
+## v0.7.0 - 2026-12-12
 
-`0.6.0` is a coordinated family release: all five gruff ports now share the same machine-readable contracts, and the catalogue drops from 130 rules across 12 pillars to 94 rules across 10 pillars (67 on by default, 27 opt-in, 36 removed). `UPGRADING.md` has the migration commands and the retreat path to `0.5.x`.
+### Added
 
-### Breaking changes
-
-- **BREAKING: machine JSON moves to `gruff.analysis.v3` and `gruff.summary.v3`** - Ignored and missing paths move under `paths`, the composite to `score.composite.{score,grade}`, changed-region counts to `summary.suppressedFindings` and `diff.filteredFindings`, and Python-only run metadata under `run.extensions.py.run`. `summary --format json` is the analysis document without top-level `findings`. There is no v2 compatibility writer.
-- **BREAKING: agent-hook output moves from `gruff.hook.v1` to `gruff.hook.v2`** - The envelope adds required `run` and `suppressions` keys, and `hook` now exits `1` when an explicit `--fail-on`, `--fail-on-new`, or `--fail-on-diagnostics` gate trips and `2` when the run cannot complete; `0.5.x` exited `0` whenever analysis ran.
-- **BREAKING: `list-rules --format json` publishes thresholds under `thresholds`** - Scalar `threshold` becomes a named map such as `{"maxLines": 100}`, and rules without a threshold omit the key; `.gruff-py.yaml` and SARIF rule properties are unchanged.
-- **BREAKING: the per-command exit gate moves from `minimumSeverity:` to `failOn:`** - A per-command `minimumSeverity:` map now exits `2`; scalar `minimumSeverity` stays as a display floor that never changes scores or exit codes. Rename the key with `gruff-py migrate-config --output gruff-py.migrated.yaml` (`--dry-run` to preview).
-- **BREAKING: baselines move to `gruff.baseline.v3`, and finding identities change once** - Identities no longer include line numbers, so edits above a finding stop expiring its review, and same-named functions no longer share reviews; collisions report a `baseline-collision` diagnostic. `v1` baselines fail closed; `gruff-py analyse --migrate-baseline <old> --generate-baseline=<new>` carries reviews forward and leaves the original untouched. Overwriting a non-v3 `gruff-baseline.json` needs `--force`.
-- **BREAKING: sensitive-data findings cannot be baselined and default to `warning`** - Silence reviewed matches with reason-bearing `sensitiveExclusions:` entries instead. `aws-access-key`, `database-url-password`, `gcp-service-account-key`, `phi-pattern`, `private-key`, and `url-credentials` drop from `error`, so set `severity: error` on any of them that `--fail-on error` must still block.
-- **BREAKING: SARIF `partialFingerprints.gruffFingerprint` uses the line-free identity** - Existing code-scanning alerts close and reopen once on upgrade, then survive line shifts; sensitive-data findings carry no `partialFingerprints`.
-- **BREAKING: scoring moves to the normalized family curve with a fixed 12-pillar divisor** - Duplicating a project no longer changes its grade, the composite always averages all 12 pillars so fixing a finding never lowers it, `score.pillars[].penalty` and `score.topOffenders[]` use raw weight, `score.evaluatedFiles` and `score.scoredPillars` are new, and runs that evaluate nothing publish a `null` composite (`Composite: n/a (nothing evaluated)`). Measured precision changes six confidence ratings: `complexity.cognitive` and `waste.empty-function` high to medium, `naming.identifier-quality` high to low, `docs.dataclass-attributes` and `docs.missing-module-docstring` medium to high, and `naming.short-variable` low to high. Recalibrate score thresholds tuned against `0.5.x`.
-- **BREAKING: empty or unreadable `--changed-ranges` exits `2`** - `analyse` and `hook` report one `changed-region` diagnostic instead of falling back to a whole-tree scan; skip the run when your computed range is empty.
-- **BREAKING: file discovery follows the family fallback policy** - Scans defer to `.gitignore`, and `vendor`, `vendors`, `third_party`, `third-party`, `bower_components`, and `dist` directories (any case or depth) plus `*.min.*` files are skipped even under `.gitignore`; pass `--include-ignored` or name the file to scan them. Explicit file operands bypass Git and fallback exclusions, and lockfiles are no longer skipped by name.
-- **BREAKING: nine size and complexity rules report in two bands** - A value over the limit but under `1.5x` reports as `advisory` (`limitBand: lower`); at `1.5x` or above it keeps the configured severity (`limitBand: upper`). `--fail-on warning` and `--fail-on error` stop failing on lower-band findings, default `analyse` still fails on `advisory`, and crossing a band keeps the finding's identity. Affected: `size.file-length`, `size.class-length`, `size.function-length`, `size.parameter-count`, `size.attribute-count`, `size.public-method-count`, `complexity.cognitive`, `complexity.cyclomatic`, and `complexity.nesting-depth`.
-- **BREAKING: docstring rules cover private callables, and `docs.missing-param-doc` reports once per function** - `docs.missing-function-docstring`, `docs.missing-param-doc`, and `docs.missing-raises-doc` default to `everyCallable: true` (set `rules.<id>.options.everyCallable: false` to check public callables only), and a missing `test_*` docstring in a test file reports as `advisory`. `docs.missing-param-doc` lists every missing parameter under `metadata.parameters` (replacing `metadata.parameter`) and rejects blank descriptions.
-- **BREAKING: 36 rules are removed** - Precision measured on unseen code left them below the 50% retention line (ADR-029). Their IDs now exit `2` in inline `# gruff: disable=` comments, `selection`, `sensitiveExclusions`, and the `--include-rule`, `--exclude-rule`, `--show-rule`, and `--hide-rule` flags; obsolete `rules:` blocks only warn (or fail under `--strict-config`).
-  - `complexity`: `complexity.halstead-volume`, `complexity.maintainability-index`.
-  - `dead-code`: `dead-code.unused-private-function`.
-  - `docs`: `docs.complex-branch-rationale`, `docs.useless-docstring`.
-  - `modernisation`: `modernisation.f-string-candidate`.
-  - `naming`: `naming.boolean-prefix`, `naming.confusing-name`, `naming.hungarian-notation`, `naming.module-name-mismatch`.
-  - `security`: `security.django-mark-safe`, `security.sql-concatenation`, `security.unsanitized-markdown-interpolation`.
-  - `sensitive-data`: `sensitive-data.high-entropy-string`, `sensitive-data.pii-test-fixture`.
-  - `test-quality`: `test-quality.conditional-logic`, `test-quality.eager-test`, `test-quality.exception-type-only`, `test-quality.extends-production-class`, `test-quality.loop-in-test`, `test-quality.magic-number-assertion`, `test-quality.mock-without-expectation`, `test-quality.multiple-aaa-cycles`, `test-quality.mystery-guest`, `test-quality.parametrize-annotation`, `test-quality.private-reflection`, `test-quality.skipped-without-reason`, `test-quality.sleep-in-test`, `test-quality.tautological-type-assertion`, `test-quality.trivial-snapshot`.
-  - `waste`: `waste.commented-out-code`, `waste.empty-class`, `waste.one-line-function`, `waste.redundant-variable`, `waste.unused-import`, `waste.unused-parameter`.
-- **BREAKING: 27 rules are now opt-in** - Their precision is unproven or below their pillar's floor, so they ship off by default; `docs/rules.md` gives each reason. Enable one with `rules.<id>.enabled: true` (`--include-rule` alone does not); existing `enabled: true` settings keep working.
-  - `complexity`: `complexity.cyclomatic`.
-  - `dead-code`: `dead-code.exported-but-unreferenced`.
-  - `docs`: `docs.missing-return-doc` (also defaults `everyCallable: false` and recognizes result prose when enabled).
-  - `naming`: `naming.generic-function` (accepts recognized Django command, docutils directive, thread, and logging handler hooks when enabled).
-  - `security`: `security.dangerous-function-call`, `security.django-raw-sql`, `security.github-actions-secrets-in-pr`, `security.hardcoded-framework-secret-key`, `security.header-injection`, `security.insecure-temp-file`, `security.shell-injection`, `security.silent-except`, `security.unsafe-pickle`, `security.unsafe-yaml-load`, `security.variable-import`, `security.weak-crypto`, `security.xxe`.
-  - `sensitive-data`: `sensitive-data.api-key-pattern`, `sensitive-data.database-url-password`, `sensitive-data.private-key`, `sensitive-data.url-credentials`.
-  - `test-quality`: `test-quality.loop-assertion-without-message`, `test-quality.no-assertions`, `test-quality.setup-bloat`, `test-quality.sut-not-called`, `test-quality.test-function-too-long`, `test-quality.trivial-assertion`.
+- Three security rules, on by default:
+  - `security.timing-safe-comparison` reports secrets compared with `==` instead of `hmac.compare_digest()`.
+  - `security.jwt-verify-bypass` reports JWT decodes that skip signature checks.
+  - `security.plaintext-transport-literal` reports `http://` URLs to remote hosts in HTTP clients.
+- `hook` accepts staged changes, unstaged changes and patches piped to `--diff -`.
 
 ### Changed
 
-- **Grouped summaries show mixed severities** - `gruff-py summary --group-by rule` prints counts such as `7 error, 11 advisory` when a rule reports at several severities; JSON output is unchanged.
-- **New `sensitiveExclusions:` config section** - Each hand-written entry silences one reviewed sensitive-data match by exact rule, project-relative path, optional symbol, and required reason, never by secret value, and gets its own `suppressions` audit row.
-- **Security and sensitive-data rules skip test, fixture, and example files** - That covers `test`, `tests`, `__tests__`, `spec`, `testdata`, `fixtures`, and `examples` folders and test filenames such as `test_*.py` and `*_test.py`; each skip is counted as a `source: "built-in"` row.
-- **Bandit and zizmor suppressions are honoured** - Bare `# nosec` suppresses security and sensitive-data findings, and zizmor `ignore[unpinned-uses]` or `ignore[dangerous-triggers]` suppresses the matching workflow rule, on the same line or the line above (`# nosec B301` suppresses nothing); each is recorded as a `source: "inline"` row and a suppressed SARIF result.
-- **Duplicate dynamic-import findings merge** - An `__import__` call matched by both `security.dangerous-function-call` and `security.variable-import` reports once, under `security.dangerous-function-call`, with a `source: "duplicate"` row and a suppressed SARIF result.
-- **Large files keep their safety checks** - Python files over 20,000 lines or 2,000,000 bytes skip AST analysis but keep size, sensitive-data, and config checks and emit a `bounded-deep-scan` diagnostic; tune with `deepScanBudget` or `--deep-scan-budget LINES:BYTES|off`.
-- **Length rules count code lines only** - Blank lines, comments, docstrings, and decorators no longer count toward `size.file-length`, `size.function-length`, `size.class-length`, `size.average-function-length`, `test-quality.setup-bloat`, `test-quality.test-function-too-long`, or `test-quality.test-longer-than-sut`. `size.function-length` counts a multi-line literal, wrapped call, or wrapped signature as one statement, and `size.public-method-count` counts properties and `@overload` stubs once.
-- **Copied tests group into one finding by default** - `test-quality.repeated-structure-missing-parametrize` reports three or more copied tests in one container as a single finding; `groupFindings: false` restores per-test rows.
-- **Fewer false positives**:
-  - `naming.short-variable` exempts `TypeVar`, `ParamSpec`, and `TypeVarTuple` bindings; `waste.empty-function` exempts classes nested in tests, pluggy hookspecs, and `TYPE_CHECKING` ellipsis stubs; `docs.missing-class-docstring` exempts classes nested in test functions; and naming checks recognize singular `test/` folders.
-  - `complexity.nesting-depth` counts an `elif` chain as one level; `complexity.cyclomatic` skips test files and counts `match` as one decision.
-  - Secret rules ignore 20 vendor-documented sample credentials and masked `AKIA`/`ASIA` AWS keys, plus stock local DB credentials (`sensitive-data.database-url-password`), template URL userinfo (`sensitive-data.url-credentials`), empty or placeholder `.env.example` entries (`sensitive-data.hardcoded-env-value`), and marker-only PEM parser constants (`sensitive-data.private-key`).
-  - `security.github-actions-secrets-in-pr` targets `pull_request_target` and skips unreachable event-guarded jobs and steps; `security.silent-except` accepts explanatory comments; `security.weak-crypto` skips no-argument `digest_size` constructors.
-  - `docs.missing-function-docstring` names only the missing sections; `docs.ignore-directive-reason` skips generated files and accepts issue references; `design.runtime-sys-path-mutation` allows top-level mutation in standalone scripts; `dead-code.exported-but-unreferenced` counts references from ignored paths.
-  - Test-quality rules accept named `subTest` loops, `pytest.param` ids, raising fakes, class-local assertion helpers, collected test files, plain `setup` outside test paths, and single literal response snapshots.
-- **Clearer fix guidance and rule docs** - Fix guidance changes for `security.insecure-temp-file`, `security.insecure-tls-protocol`, `sensitive-data.jwt-token`, and `security.xxe`, complexity advice no longer suggests extracting helpers, and `list-rules` and `docs/rules.md` publish reviewed false-positive shapes.
-- **`--generate-baseline` names its own destination** - `--generate-baseline=PATH`, or a following word ending in `.json`, picks the file; any other word stays a scan target, so `--generate-baseline src` writes `gruff-baseline.json` and scans `src`. `--generate-baseline-path` still works but warns.
+- **BREAKING:** Unknown or retired rule IDs in `# gruff:` comments now warn (`suppression-unknown-rule`) instead of exiting `2`; run `hook --fail-on-diagnostics` to keep blocking on them.
+- **BREAKING:** Scans use the project root wherever you run them, so `analyse sample.py` from `src` reports `src/sample.py`. The root is the nearest directory at or above the scanned files holding `pyproject.toml`, `.git`, `.gruff-py.yaml` or `.gruff.yaml`.
+  - Commands read that root's config, `analyse` and `report` read its `gruff-baseline.json`, and a bare `--generate-baseline` writes it there; paths given to `--config`, `--baseline` and `--generate-baseline` still resolve from where you run.
+  - Nested directory scans and hook comparisons still honour `.gitignore` files up to the Git worktree root.
+  - Review findings that a subdirectory baseline now reports as new, then run `analyse --generate-baseline` from the project root.
+  - There was no deprecation window because the old baseline paths changed with the launch directory.
+- These rules now run by default, so a baseline made while they were off won't cover their findings: `security.shell-injection`, `security.weak-crypto`, `security.silent-except` (advisory), `security.unsafe-yaml-load`, `security.unsafe-pickle`, `security.hardcoded-framework-secret-key`, `security.insecure-temp-file`, `security.xxe`, `sensitive-data.private-key` and `docs.missing-return-doc`.
+  - Turn one off with `rules.<id>.enabled: false`.
+  - `docs.missing-return-doc` checks documented callables, including those returning `None`, and tests that still lack a docstring; set `options.everyCallable: false` to check only public callables annotated to return a value.
+  - A config written by `gruff-py init` in `0.6.0` keeps these rules off, even after `init --force`; `UPGRADING.md` lists the lines to change.
+  - `sensitive-data.private-key` findings can't be baselined; record reviewed ones under `sensitiveExclusions:`.
+- `security.unsafe-pickle`, and `security.unsafe-yaml-load` with an explicit unsafe loader, report only loads of web request data in the same function, so baseline entries for other loads go stale.
+- `security.ssrf` and `security.path-traversal` treat cookies, uploaded files and what `.read()` returns from them, the raw body and base64-decoded request text as user input.
+- 13 security rules report OWASP Top 10:2025 categories, while eight others keep 2021; update filters keyed on the old values.
+- Constructor parameters can be documented on the class, on `__init__` or both.
+- `size.function-length` counts continuation lines in calls and literals; baseline entries still match.
+- `docs.ignore-directive-reason` reports `# ty: ignore` comments without a reason.
+- On Linux, `analyse` runs multi-file scans in up to eight worker processes. Median time fell from 62.0 s to 12.0 s on SQLAlchemy and from 72.0 s to 16.1 s on Django, with identical output and peak memory at 1.9 and 1.5 times the previous figure.
 
 ### Fixed
 
-- **`hook` matches `analyse` on duplicates and baselines** - `hook --diff` keeps newly added duplicate findings visible, and `hook --baseline` uses the identity `analyse` computes.
-- **Correlated findings without a line share one penalty** - `ScoreCalculator` bills correlated size or complexity findings on one function once, even when callers pass line-less findings directly.
-- **Invalid `.gitignore` patterns no longer crash scans** - A lone `!` or trailing backslash is skipped, and the file's other patterns still apply.
-- **Relative paths resolve from the launch directory** - `analyse ..`, `summary ..`, `report ..`, `--baseline`, `--generate-baseline`, and `--migrate-baseline` resolve from the working directory, and an out-of-root `--config` failure emits a JSON `config-error` envelope instead of a traceback.
-- **Machine output no longer leaks host paths, and `#` in a symbol no longer aborts baselines** - JSON and SARIF drop absolute `metadata.projectRoot` values and config paths, `docs.missing-readme` baseline paths normalize to `README.md`, `#`-bearing symbols are marked `baselineStatus: notEligible`, and baseline tips print the canonical flags.
+- `security.weak-crypto` catches MD5 and SHA-1 over passphrases and stops reporting hashes of fresh random bytes.
+- `security.unsafe-yaml-load` accepts a fixed fallback between PyYAML's Python and C safe loaders.
+- `dead-code.unused-private-attribute` counts reads through any receiver in the same file.
+- `hook` with a baseline or Git base no longer reports file- or project-level findings from files outside the selected changes.
+- `hook --diff <ref>` handles file names that Git quotes, such as non-ASCII names.
+- Text piped to `--diff -` that isn't a patch now exits `2` instead of passing with nothing checked.
+- `--diff=staged` exits `2` when a staged file also has unstaged edits; stage or stash them, or use `--diff=working-tree`.
+- Piped patches count only added lines, plus the line above a change that only deletes, so context lines no longer report untouched code.
+- `hook --diff` and `analyse --diff` read Git's output when `diff.mnemonicPrefix` is set; before, they passed with nothing checked. A patch piped with those prefixes exits `2`.
+- `hook --diff` and `analyse --diff` check a changed file in full when Git shows it as binary, such as a path marked `-diff`; before, they skipped the file.
+- An added line starting with `++` no longer hides later changes in the same file.
+- Python files starting with a byte-order mark now analyse.
+- Python source with a NUL byte gets a `parse-error` diagnostic even above the structural scan budget.
+- Python files nested more than 320 levels deep get a `parse-error` diagnostic instead of crashing; some that analysed before now get it too.
+- Five rules no longer crash on deeply nested expressions.
+
+### Removed
+
+- **BREAKING:** Five opt-in rules are retired after a precision review: `security.dangerous-function-call`, `security.django-raw-sql`, `security.github-actions-secrets-in-pr`, `security.header-injection` and `security.variable-import`. Remove them from config and inline suppressions; `UPGRADING.md` has the steps.
+
+## v0.6.0 - 2026-11-29
+
+A family release: all five gruff ports share the same machine-readable contracts, and the catalogue drops from 130 rules to 94. `UPGRADING.md` has the exact changes, rule lists and migration commands.
+
+### Breaking changes
+
+- **BREAKING:** Machine JSON moves to `gruff.analysis.v3` and `gruff.summary.v3`, with no v2 writer.
+- **BREAKING:** `hook` output moves to `gruff.hook.v2`, and `hook` now exits `1` when a `--fail-on`, `--fail-on-new` or `--fail-on-diagnostics` gate trips.
+- **BREAKING:** `list-rules --format json` replaces scalar `threshold` with a `thresholds` map.
+- **BREAKING:** Per-command exit gates move from `minimumSeverity:` to `failOn:`; `gruff-py migrate-config --output gruff-py.migrated.yaml` renames the key, and `--dry-run` previews it.
+- **BREAKING:** Baselines move to `gruff.baseline.v3` with line-free identities; carry reviews forward with `gruff-py analyse --migrate-baseline <old> --generate-baseline=<new>`.
+- **BREAKING:** Sensitive-data findings can't be baselined, so use `sensitiveExclusions:`, and they default to `warning`.
+- **BREAKING:** SARIF `partialFingerprints.gruffFingerprint` drops line numbers, so code-scanning alerts close and reopen once.
+- **BREAKING:** Scores use the normalized family curve over all 12 pillars; recalibrate thresholds tuned on `0.5.x`.
+- **BREAKING:** An empty or unreadable `--changed-ranges` exits `2` instead of scanning everything.
+- **BREAKING:** Scans honour `.gitignore` and skip vendored directories, `dist` and `*.min.*` files; pass `--include-ignored` to scan them.
+- **BREAKING:** Nine size and complexity rules report values between their limit and 1.5 times it as `advisory`.
+- **BREAKING:** Docstring rules check private callables by default, and `docs.missing-param-doc` reports once per function.
+- **BREAKING:** 36 rules are removed; their IDs exit `2` in suppressions, selections and rule flags, and their `rules:` blocks warn.
+- **BREAKING:** 27 rules are now opt-in; enable one with `rules.<id>.enabled: true`.
+
+### Changed
+
+- `summary --group-by rule` shows mixed severities per rule.
+- New `sensitiveExclusions:` entries each silence one reviewed sensitive-data match, with a required reason.
+- Security and sensitive-data rules skip test, fixture and example paths, so secrets there go unreported.
+- Bare `# nosec` and zizmor `ignore[unpinned-uses]` or `ignore[dangerous-triggers]` comments suppress the matching findings.
+- Python files over 20,000 lines or 2,000,000 bytes skip AST rules but keep size, sensitive-data and config checks; tune this with `--deep-scan-budget`.
+- Length rules count only code lines.
+- Three or more copied tests in one container report as one finding.
+- Naming, docs, complexity, secret, security and test-quality rules report fewer false positives.
+- `--generate-baseline=PATH` names the output file; `--generate-baseline-path` still works but warns.
+
+### Fixed
+
+- `hook` matches `analyse` on duplicate findings and baseline identity.
+- Correlated findings on one function are penalised once.
+- Invalid `.gitignore` patterns no longer crash scans.
+- Relative paths and baseline flags resolve from the launch directory.
+- JSON and SARIF no longer leak absolute host paths.
 
 ### Known limitations
 
-- **Security and sensitive-data rules skip test, fixture, and example paths by default** - A real secret or unsafe call committed there is not reported; each skip is counted in `suppressions` with `source: "built-in"`.
-- **No family regression suite guards the `cryptography` scan speed-up** - Scanning `cryptography` dropped from 522 s to 15 s (measured 2026-08-12), but `0.6.0` ships without a cross-port performance regression suite.
+- No cross-port regression suite guards the `cryptography` scan speed-up from 522 s to 15 s.
 
 ## v0.5.0 - 2026-08-16
 
-- **Source-text checks survive Python parse failures** - Invalid Python still runs raw-source rules; parser errors stay fatal and suppressions apply.
-- **SSRF sinks now require documented HTTP-client receivers** - Package and submodule imports qualify; app-owned and unimported calls stay quiet.
-- **Framework request accessors retain security taint** - Supported Flask, Django, DRF, and Starlette accessors preserve request taint.
-- **Module-qualified request receivers taint again** - `flask.request.args` seeds taint when an import binds the module; `other.request` stays quiet.
-- **BREAKING: Markdown-link sanitizer trust is now explicit and slot-aware** - Configure exact label and URL sanitizer targets.
-- **Weak hashes honour the standard-library non-security opt-out** - Only literal `usedforsecurity=False` suppresses MD5/SHA1 warnings.
-- **BREAKING: `init --force` regenerates, never overwrites** - Supported settings carry over; unsafe YAML or TOML is refused untouched.
-- **A first-time `init` writes a umask-derived config mode** - Fresh generation no longer emits `0600`; regeneration preserves an existing mode.
-- **Unknown per-rule options no longer reach rule execution** - Normal scans warn and drop them; strict config fails on the dotted key.
-- **`--fail-on` now states its diagnostic boundary** - It gates findings only; parse errors still exit 2 with `--fail-on none`.
-- **Reports rename `Scope` to `Scan context`** - Text, Markdown, and HTML add a `Scoring mode:` line; scripts matching `Scope:` need updating.
-- **Cross-module private-function loads now prove liveness** - Real imports keep functions; partial scans suppress unsafe advice.
-- **`global` and `nonlocal` rebinds now invalidate the import they overwrite** - Loads after the rebind in that body stop proving liveness.
-- **Test and fixture heuristics reject more false positives** - Pytest aliases, package metadata, and sequential digit fixtures classify correctly.
-- **PII fixture scanning follows path segments, not substrings** - `integration_tests` still qualifies; `latest` and `test-scan-repos` no longer do.
-- **File length counts substantive lines** - Blank lines, comments, and PEP 257 docstrings are free; other strings count. Limits stay fixed.
-- **Large source files analyse without tokenizer stalls** - Sources with no `gruff` suppression marker skip tokenization instead of stalling.
-- **Scans are slower than 0.4.1** - Whole-project analysis costs time: corpus scans run 15-30% slower and `cryptography` moves from 15.5s to 17.7s.
-- **Dashboard compatibility help is honest and remote binds are deliberate** - Public binds need `--allow-public`; no-op flags are disclosed.
-- **Boolean naming now matches scalar annotation shapes exactly** - Scalar bools qualify; containers, callables, and mixed unions do not.
-- **Boolean predicate vocabulary now follows exact identifier tokens** - Final `alive`/`contains` and standalone `has` qualify.
-- **`todo` is no longer a universal placeholder identifier** - Domain names stay quiet; first-token and numbered placeholders still warn.
-- **CI inputs are pinned and lock drift fails early** - Actions use verified SHAs; installs use the lock and permissions stay read-only.
-- **Destructive-command hook preserves quoted cleanup targets** - Proven local paths with spaces pass; unsafe or unresolved targets fail.
-- **Generated rule-catalog facts no longer drift across current docs** - Current docs derive rule and pillar totals from registered definitions.
-- **Known limitation: composite scores remain volume-sensitive** - PyGoat scores 58.45 while requests, Flask, and pytest remain below 23.
+- **BREAKING:** Markdown-link sanitizers must be configured by exact label and URL target.
+- **BREAKING:** `init --force` regenerates the config, keeping supported settings and refusing unsafe YAML or TOML.
+- Reports rename `Scope` to `Scan context`, so scripts matching `Scope:` need updating.
+- Unknown per-rule options warn and are dropped; `--strict-config` fails on them.
+- `--fail-on` gates findings only, so parse errors still exit `2` with `--fail-on none`.
+- The dashboard needs `--allow-public` for public binds.
+- Raw-source rules still run on Python that fails to parse.
+- Security taint covers more framework request accessors, and only a literal `usedforsecurity=False` silences weak-hash warnings.
+- Dead-code, test-detection, PII-fixture and naming rules report fewer false positives.
+- `size.file-length` no longer counts blank lines, comments or docstrings.
+- Scans are 15-30% slower than 0.4.1.
+- Known limitation: composite scores are still volume-sensitive.
 
 ## v0.4.1 - 2026-06-14
 
-- **New `correctness.unsafe-numeric-coercion`** - Warns on `int()` after weak Unicode digit guards or unbounded float conversion.
-- **New `correctness.substring-vocabulary-match`** - Warns when free-text parameters use substring membership against literal vocabularies.
-- **New `security.unsanitized-markdown-interpolation`** - Warns when dynamic Markdown link labels or URLs lack a wrapping sanitizer call.
-- **New `design.runtime-sys-path-mutation`** - Warns on runtime `sys.path.insert`/`append`, except tests and guarded scripts.
-- **New `dead-code.exported-but-unreferenced`** - Full scans flag exports with no real loads; allowlists cover dynamic entry points.
-- **Maintenance** - Rule docs moved to `catalog_docs.py`; the catalogue reached 130 rules across 12 pillars.
-- **Unknown rule keys warn by default** - `--strict-config` restores hard failures; structural and schema errors always abort.
-- **New `migrate-config` command** - Converts legacy YAML, preserves supported settings, previews diffs, and directs TOML users to edit.
-- **Fewer module-name mismatch false positives** - Exempts helper-rich modules, value envelopes, private files, and test filenames.
+- New rules: `correctness.unsafe-numeric-coercion`, `correctness.substring-vocabulary-match`, `security.unsanitized-markdown-interpolation`, `design.runtime-sys-path-mutation` and `dead-code.exported-but-unreferenced`.
+- Unknown rule keys warn by default; `--strict-config` makes them fail.
+- New `migrate-config` command converts legacy YAML configs.
 
 ## v0.4.0 - 2026-06-11
 
-- **Corpus-verified false-positive sweep** - Removed 7, 165, and 202 findings from AI-Trader, headroom, and supervision.
-- **Security rules are more precise** - SQL needs stronger evidence; constants, credential placeholders, and test PII get safer handling.
-- **`extends-production-class` understands test bases** - `*TestCase` and configured `additionalTestBases` count as scaffolding.
-- **Project rules report scan scope honestly** - Narrow scans add a partial-context caveat; full-root paths stay full-project.
-- **Display filters disclose hidden findings** - Text shows visible and hidden counts; scoring and exit codes still use every finding.
-- **Agent hooks support `--exclude-rule`** - Repeatable or comma-separated exclusions alter one run without editing project config.
-- **PR review fixes improve precision** - Dynamic SQL, warning assertions, tokenizer fallbacks, constants, and protocol references classify correctly.
-- **Maintenance** - Catalog relations moved to `catalog_related.py`; rule docs stamp versions; source prefilters reduce work.
+- Security and test rules report fewer false positives.
+- Narrow scans add a partial-context caveat to project rules.
+- Text output shows how many findings display filters hide.
+- Agent hooks accept `--exclude-rule`.
 
 ## v0.3.1 - 2026-06-09
 
-- **Agent-hook contract v1** - `gruff-py hook` emits `gruff.hook.v1`, supports baselines and changed ranges, and returns structured errors.
-- **Symbol-scoped diffs suppress inherited debt** - File and class findings surface only when their anchor or header is touched.
-- **BREAKING: analysis schema is now `gruff.analysis.v2`** - Replace `gruff-py.analysis.v1` in consumers; other schema IDs are unchanged.
-- **New `static-analysis-redundant-test` rule** - Flags tests that only restate same-file declarations; dynamic and behavioral cases stay quiet.
-- **Text and summary output reshaped** - Adds composite grades and severity totals; non-text formats, identities, and schemas stay unchanged.
-- **Quality hook adds focused summaries and self-tests** - Shows capped, severity-sorted changed-line findings and fails soft without a repo root.
-- **Maintenance** - Hook CLI moved to `gruffpy.cli_hook`, keeping the main CLI under its file-length limit.
+- **BREAKING:** The analysis schema is now `gruff.analysis.v2`; replace `gruff-py.analysis.v1` in consumers.
+- New `gruff-py hook` command emits `gruff.hook.v1`.
+- New `static-analysis-redundant-test` rule reports tests that only restate same-file declarations.
+- Diffs report file and class findings only when you touch their anchor or header.
+- Text and summary output add composite grades and severity totals.
 
 ## v0.3.0 - 2026-06-02
 
-- **BREAKING: `complexity.npath` removed** - Delete it from selections and rule config; pinned configs now fail as unknown.
-- **BREAKING: `design.god-method` retired** - Remove its suppressions and regenerate baselines; correlated scoring remains.
-- **BREAKING: rules use one threshold and severity** - Replace warning/error maps, or rerun `gruff-py init --force`.
-- **Changed-region analysis added** - `analyse` supports ranges, refs, diffs, and scopes; hooks use native filtering without baselines.
-- **New `check-ignore` command** - Reports whether paths are ignored and why, using analysis semantics and git-like exit codes.
-- **JSON adds `ignoredPathDetails`** - Reports each skipped path's source and pattern while retaining `ignoredPaths` and schema IDs.
-- **`paths.ignore` is authoritative** - Config ignores apply to walks, explicit files, and diffs; `--include-ignored` cannot override them.
-- **Supply-chain security rules added** - Checks action pins, workflow permissions, risky PR flows, URLs, VCS refs, and local dependencies.
-- **Sensitive-data rules expanded** - Adds GCP keys, URL credentials, stronger provider tokens, placeholder guards, and reporter leak tests.
-- **Noisy rubrics recalibrated** - Tightens naming, tests, waste, and magic numbers; reweights scoring without identity changes.
+- **BREAKING:** `complexity.npath` and `design.god-method` are removed; delete them from config and suppressions, then regenerate baselines.
+- **BREAKING:** Rules take one threshold and severity instead of warning/error maps; rerun `gruff-py init --force`.
+- `analyse` can scan changed regions by range, ref or diff.
+- New `check-ignore` command reports whether and why a path is ignored.
+- `paths.ignore` applies to walks, explicit files and diffs, and `--include-ignored` can't override it.
+- New supply-chain and sensitive-data checks, with recalibrated naming, test and waste rules.
 
 ## v0.2.0 - 2026-05-28
 
-Cross-port `minimumSeverity:` config dimension under the new `gruff-py.config.v0.1` schema, line-insensitive `stableIdentity` field on JSON findings, triage tooling (`summary --group-by=rule`, `list-rules <rule_id>` explain mode, analyse-text volume hint), `docs.missing-*` message reword, and `naming.parameter-type-name` retirement. Summary payload reshaped under the new `gruff.summary.v2` schema. Catalogue drops to 115 rules across 11 pillars. Four breaking changes drive the minor bump.
-
-- **BREAKING: `--fail-on` now defaults to `advisory`** - Set `minimumSeverity.analyse: error` or pass `--fail-on error` for old behavior.
-- **BREAKING: summary `pillars` is now a row list** - Replace `.items()` loops with row iteration under `gruff.summary.v2`.
-- **BREAKING: configs require `gruff-py.config.v0.1`** - Run `gruff-py init --force` for YAML or add the schema line to TOML.
-- **BREAKING: `naming.parameter-type-name` retired** - Remove it from selections and rule config; the catalogue now has 115 rules.
-- **Per-project severity gates added** - `minimumSeverity` supports analyse, report, and dashboard; CLI flags still win.
-- **Line-insensitive `stableIdentity` added** - JSON findings match across line shifts; fingerprints, SARIF, and schemas are unchanged.
-- **Noisy-run triage added** - Summary groups by rule, list-rules explains one rule, and large text analyses link to guidance.
-- **`docs.missing-*` messages reframed** - Findings say what needs documentation instead of inviting mechanical filler.
-- **Loader errors are visible and format-aware** - Text uses clean stderr; JSON emits diagnostics instead of silent fallback.
-- **`init` scaffolds richer config** - Adds per-rule descriptions, preserves key blocks on force, and seeds shared abbreviations.
-- **Rule grouping uses worst severity** - Mixed-threshold rules appear at their highest emitted severity in grouped summaries.
-- **Dashboard config paths resolve consistently** - Initial thresholds and scans use the same project-relative config path.
-- **Allowlist defaults are preserved** - Unrelated user allowlists no longer clear seeded abbreviations or secret previews.
+- **BREAKING:** `--fail-on` defaults to `advisory`; pass `--fail-on error` for the old behaviour.
+- **BREAKING:** Summary `pillars` is a row list under `gruff.summary.v2`; iterate the rows instead of calling `.items()`.
+- **BREAKING:** Configs need the `gruff-py.config.v0.1` schema; run `gruff-py init --force` for YAML or add the schema line to TOML.
+- **BREAKING:** `naming.parameter-type-name` is removed; delete it from config.
+- `minimumSeverity` sets per-command severity gates.
+- JSON findings add a line-insensitive `stableIdentity`.
+- `summary --group-by=rule` and `list-rules <rule_id>` help triage noisy runs.
 
 ## v0.1.1 - 2026-05-24
 
-Baselines promoted from reserved schema to wired feature. `gruff-py init` for default config scaffolding. Validated manual PyPI publish script. Catalogue still 116 rules across 11 pillars: `modernisation.f-string-candidate` added, `test-quality.testdox-readability` removed. Post-review CLI cleanups. Two breaking changes.
-
-- **BREAKING: `test-quality.testdox-readability` removed** - Delete the rule from YAML or TOML config before upgrading.
-- **BREAKING: baseline flags reject positional paths** - Use `--baseline-path` or `--generate-baseline-path`; dashboard placeholders are removed.
-- **New `gruff-py init` command** - Writes default config, preserves ignored paths, avoids shadowing other config, and prompts safely.
-- **Baseline workflows added** - Read, apply, and atomically generate baselines; legacy schemas work, and partial scans suppress stale warnings.
-- **`modernisation.f-string-candidate` rule** - Flags literal `"...".format(...)` calls that can convert to f-strings.
-- **`multiple-aaa-cycles` over-fires less** - Data unpacking and narrowing no longer advance Act/Assert state like function calls.
-- **Validated PyPI publisher added** - Runs preflight, version, clean-tree, build, verify, and confirmation before PyPI or TestPyPI.
-- **Docs and footguns expanded** - Adds CI/output guides, normalizes names and spelling, fixes totals, and records baseline and CLI traps.
-- **Baseline I/O hardened** - Improves schema/decode errors, default-path detection, broken-config discovery, and write error handling.
-- **Release gates fixed** - Fresh dist cleanup, baseline-free checks, dashboard baseline isolation, and prompt-safe structured output.
+- **BREAKING:** `test-quality.testdox-readability` is removed; delete it from config.
+- **BREAKING:** Baseline flags reject positional paths; use `--baseline-path` or `--generate-baseline-path`.
+- New `gruff-py init` command writes a default config.
+- Baselines can be read, applied and generated.
+- New `modernisation.f-string-candidate` rule.
 
 ## v0.1.0 - 2026-05-23
 
-First public release. Python static analyser modelled on the gruff family, with cross-implementation fingerprint compatibility from day one.
+First public release: a Python analyser in the gruff family, with baseline fingerprints that match gruff-php.
 
-- **116-rule initial catalogue** - Covers size, complexity, maintenance, dead code, naming, docs, security, tests, and design.
-- **Output formats** - Text, JSON, HTML, Markdown, GitHub annotations, hotspot, SARIF 2.1.0.
-- **Configuration and dashboard** - Local dashboard, YAML/TOML config, and PHP-compatible 16-character baseline fingerprints.
-- **Pinned schemas** - `gruff-py.analysis.v1`, `gruff-py.hotspot.v1`, `gruff-py.baseline.v1` (reserved).
-- **Pre-release false-positive sweep** - 9 rules tightened against a 53-file dogfood project: 425 → 335 findings (-21%).
+- 116 rules covering size, complexity, maintenance, dead code, naming, docs, security, tests and design.
+- Text, JSON, HTML, Markdown, GitHub annotation, hotspot and SARIF 2.1.0 output.
+- YAML or TOML config and a local dashboard.

@@ -1,6 +1,6 @@
 # Rules
 
-gruff-py `0.6.0` registers 94 rules across 10 pillars in `RuleRegistry.defaults()`.
+gruff-py `0.7.0` registers 92 rules across 10 pillars in `RuleRegistry.defaults()`.
 
 This file is generated from the first-party built-in rule catalog.
 Run `uv run python -m gruffpy.command.rule_docs --check docs/rules.md` to verify it.
@@ -15,7 +15,7 @@ Run `uv run python -m gruffpy.command.rule_docs --check docs/rules.md` to verify
 | `dead-code` | 4 | Unused and waste-oriented rules |
 | `naming` | 5 | Intent-layer names; PEP 8 case style stays with ruff |
 | `documentation` | 11 | Docstring presence and quality, stale docs, TODO density, README presence |
-| `security` | 32 | Heuristic AST-level dangerous patterns |
+| `security` | 30 | Heuristic AST-level dangerous patterns |
 | `sensitive-data` | 9 | Secret, key, PII, and PHI patterns |
 | `test-quality` | 19 | Pytest-aware test smells and project config checks |
 | `design` | 2 | Project-level abstraction and runtime import-path checks |
@@ -68,44 +68,42 @@ Run `uv run python -m gruffpy.command.rule_docs --check docs/rules.md` to verify
 - `docs.missing-param-doc`
 - `docs.missing-raises-doc`
 - `docs.missing-readme`
-- `docs.missing-return-doc` (default off)
+- `docs.missing-return-doc`
 - `docs.stale-param-doc`
 - `docs.todo-density`
 
 ### Security
 
 - `security.cors-wildcard-with-credentials`
-- `security.dangerous-function-call` (default off)
 - `security.dependency-git-reference`
 - `security.dependency-local-path`
 - `security.dependency-url-reference`
 - `security.disabled-ssl-verification`
-- `security.django-raw-sql` (default off)
 - `security.error-suppression`
 - `security.extract-compact-user-input`
 - `security.flask-debug-enabled`
 - `security.github-actions-broad-permissions`
 - `security.github-actions-pull-request-target`
 - `security.github-actions-remote-shell`
-- `security.github-actions-secrets-in-pr` (default off)
 - `security.github-actions-unpinned-action`
 - `security.hardcoded-bind-all-interfaces`
-- `security.hardcoded-framework-secret-key` (default off)
-- `security.header-injection` (default off)
+- `security.hardcoded-framework-secret-key`
 - `security.insecure-random`
-- `security.insecure-temp-file` (default off)
+- `security.insecure-temp-file`
 - `security.insecure-tls-protocol`
 - `security.jinja2-autoescape-off`
+- `security.jwt-verify-bypass`
 - `security.paramiko-no-host-key-check`
 - `security.path-traversal`
-- `security.shell-injection` (default off)
-- `security.silent-except` (default off)
+- `security.plaintext-transport-literal`
+- `security.shell-injection`
+- `security.silent-except`
 - `security.ssrf`
-- `security.unsafe-pickle` (default off)
-- `security.unsafe-yaml-load` (default off)
-- `security.variable-import` (default off)
-- `security.weak-crypto` (default off)
-- `security.xxe` (default off)
+- `security.timing-safe-comparison`
+- `security.unsafe-pickle`
+- `security.unsafe-yaml-load`
+- `security.weak-crypto`
+- `security.xxe`
 
 ### Sensitive Data
 
@@ -116,7 +114,7 @@ Run `uv run python -m gruffpy.command.rule_docs --check docs/rules.md` to verify
 - `sensitive-data.hardcoded-env-value`
 - `sensitive-data.jwt-token`
 - `sensitive-data.phi-pattern`
-- `sensitive-data.private-key` (default off)
+- `sensitive-data.private-key`
 - `sensitive-data.url-credentials` (default off)
 
 ### Test Quality
@@ -159,7 +157,7 @@ Each rule detail includes the runtime defaults, documentation metadata, and thre
 - Confidence: `medium`
 - Default enabled: yes
 - Rationale: `complexity.cognitive` protects the complexity pillar by flagging cognitive complexity before it becomes costly to review, maintain, or trust.
-- Fix guidance: Address the reported cognitive complexity directly, or tune this rule with an explicit project configuration override when the project has a documented exception.
+- Fix guidance: Address the reported cognitive complexity directly.
 - Confidence rationale: Medium confidence: the rule uses bounded heuristics with known safe escapes.
 - Config threshold: `threshold` = `30`, `severity` = `error`
 - Threshold metadata: `measuredValue`, `threshold`, `thresholdDirection`, `thresholdType`
@@ -181,7 +179,7 @@ Each rule detail includes the runtime defaults, documentation metadata, and thre
 - Confidence: `high`
 - Default enabled: no
 - Rationale: `complexity.cyclomatic` protects the complexity pillar by flagging cyclomatic complexity before it becomes costly to review, maintain, or trust.
-- Fix guidance: Address the reported cyclomatic complexity directly, or tune this rule with an explicit project configuration override when the project has a documented exception.
+- Fix guidance: Address the reported cyclomatic complexity directly.
 - Confidence rationale: High confidence: the rule matches precise AST or source patterns.
 - Default-off reason: Opt-in: 26 of 50 judged upper-band findings were worth acting on, below the 0.60 complexity precision floor.
 - Config threshold: `threshold` = `20`, `severity` = `error`
@@ -200,7 +198,7 @@ Each rule detail includes the runtime defaults, documentation metadata, and thre
 - Confidence: `high`
 - Default enabled: yes
 - Rationale: `complexity.nesting-depth` protects the complexity pillar by flagging nesting depth before it becomes costly to review, maintain, or trust.
-- Fix guidance: Address the reported nesting depth directly, or tune this rule with an explicit project configuration override when the project has a documented exception.
+- Fix guidance: Address the reported nesting depth directly.
 - Confidence rationale: High confidence: the rule matches precise AST or source patterns.
 - Config threshold: `threshold` = `6`, `severity` = `error`
 - Threshold metadata: `measuredValue`, `threshold`, `thresholdDirection`, `thresholdType`
@@ -273,10 +271,10 @@ except ValueError:
 - Confidence: `medium`
 - Default enabled: yes
 - Rationale: `dead-code.unused-private-attribute` protects the dead-code pillar by flagging unused private attribute before it becomes costly to review, maintain, or trust.
-- Fix guidance: Address the reported unused private attribute directly, or tune this rule with an explicit project configuration override when the project has a documented exception.
+- Fix guidance: Address the reported unused private attribute directly.
 - Confidence rationale: Medium confidence: the rule uses bounded heuristics with known safe escapes.
 - Common false-positive shapes:
-  - A private attribute read through `getattr`, serialization, or framework reflection has no parser-visible load.
+  - Reads in another file and accesses through `getattr`, serialization, or reflection may be invisible to the same-file scan.
     Mitigation: Keep an explicit read when practical, or suppress `dead-code.unused-private-attribute` with a reason at the reviewed declaration.
 - Bad example: Code that triggers `dead-code.unused-private-attribute` leaves unused private attribute unaddressed.
 - Good example: Code that satisfies `dead-code.unused-private-attribute` makes unused private attribute explicit or simpler.
@@ -360,7 +358,7 @@ except ValueError:
 - Confidence: `high`
 - Default enabled: yes
 - Rationale: `docs.missing-class-docstring` protects the documentation pillar by flagging missing class docstring before it becomes costly to review, maintain, or trust.
-- Fix guidance: Address the reported missing class docstring directly, or tune this rule with an explicit project configuration override when the project has a documented exception.
+- Fix guidance: Address the reported missing class docstring directly.
 - Confidence rationale: High confidence: the rule matches precise AST or source patterns.
 - Options: `class_dataclass_exempt` = `False`
 - Bad example: Code that triggers `docs.missing-class-docstring` leaves missing class docstring unaddressed.
@@ -375,7 +373,7 @@ except ValueError:
 - Confidence: `high`
 - Default enabled: yes
 - Rationale: `docs.missing-function-docstring` protects the documentation pillar by flagging missing function docstring before it becomes costly to review, maintain, or trust.
-- Fix guidance: Address the reported missing function docstring directly, or tune this rule with an explicit project configuration override when the project has a documented exception.
+- Fix guidance: Address the reported missing function docstring directly.
 - Confidence rationale: High confidence: the rule matches precise AST or source patterns.
 - Options: `everyCallable` = `True`
 - Bad example: Code that triggers `docs.missing-function-docstring` leaves missing function docstring unaddressed.
@@ -390,7 +388,7 @@ except ValueError:
 - Confidence: `high`
 - Default enabled: yes
 - Rationale: `docs.missing-module-docstring` protects the documentation pillar by flagging missing module docstring before it becomes costly to review, maintain, or trust.
-- Fix guidance: Address the reported missing module docstring directly, or tune this rule with an explicit project configuration override when the project has a documented exception.
+- Fix guidance: Address the reported missing module docstring directly.
 - Confidence rationale: High confidence: the rule matches precise AST or source patterns.
 - Common false-positive shapes:
   - A generated or deliberately single-purpose production module can be documented by its package reference instead of a module docstring.
@@ -407,7 +405,7 @@ except ValueError:
 - Confidence: `medium`
 - Default enabled: yes
 - Rationale: `docs.missing-param-doc` protects the documentation pillar by flagging missing parameter documentation before it becomes costly to review, maintain, or trust.
-- Fix guidance: Address the reported missing parameter documentation directly, or tune this rule with an explicit project configuration override when the project has a documented exception.
+- Fix guidance: Address the reported missing parameter documentation directly.
 - Confidence rationale: Medium confidence: the rule uses bounded heuristics with known safe escapes.
 - Options: `everyCallable` = `True`
 - Common false-positive shapes:
@@ -425,7 +423,7 @@ except ValueError:
 - Confidence: `low`
 - Default enabled: yes
 - Rationale: `docs.missing-raises-doc` protects the documentation pillar by flagging missing raises documentation before it becomes costly to review, maintain, or trust.
-- Fix guidance: Address the reported missing raises documentation directly, or tune this rule with an explicit project configuration override when the project has a documented exception.
+- Fix guidance: Address the reported missing raises documentation directly.
 - Confidence rationale: Low confidence: the rule is intentionally conservative and may need tuning.
 - Options: `everyCallable` = `True`
 - Common false-positive shapes:
@@ -443,7 +441,7 @@ except ValueError:
 - Confidence: `medium`
 - Default enabled: yes
 - Rationale: `docs.missing-readme` protects the documentation pillar by flagging missing readme before it becomes costly to review, maintain, or trust.
-- Fix guidance: Address the reported missing readme directly, or tune this rule with an explicit project configuration override when the project has a documented exception.
+- Fix guidance: Address the reported missing readme directly.
 - Confidence rationale: Medium confidence: the rule uses bounded heuristics with known safe escapes.
 - Common false-positive shapes:
   - A package can use `docs/index.md` or another generated landing page as its maintained entry point instead of a root README.
@@ -458,12 +456,11 @@ except ValueError:
 - Tier: `v0.1`
 - Default severity: `advisory`
 - Confidence: `medium`
-- Default enabled: no
+- Default enabled: yes
 - Rationale: `docs.missing-return-doc` protects the documentation pillar by flagging missing return documentation before it becomes costly to review, maintain, or trust.
-- Fix guidance: Address the reported missing return documentation directly, or tune this rule with an explicit project configuration override when the project has a documented exception.
+- Fix guidance: Address the reported missing return documentation directly.
 - Confidence rationale: Medium confidence: the rule uses bounded heuristics with known safe escapes.
-- Default-off reason: Opt-in: 4 of 20 judged findings were worth acting on, below the 0.60 documentation precision floor. The rule accepts recognised result prose, while fresh blind validation is still pending.
-- Options: `everyCallable` = `False`
+- Options: `everyCallable` = `True`
 - Common false-positive shapes:
   - An override can inherit its return contract from a documented Protocol or base class while omitting a local result description.
     Mitigation: Repeat the return contract locally, or suppress the rule on the reviewed override when inherited documentation is authoritative.
@@ -479,7 +476,7 @@ except ValueError:
 - Confidence: `high`
 - Default enabled: yes
 - Rationale: `docs.stale-param-doc` protects the documentation pillar by flagging stale parameter documentation before it becomes costly to review, maintain, or trust.
-- Fix guidance: Address the reported stale parameter documentation directly, or tune this rule with an explicit project configuration override when the project has a documented exception.
+- Fix guidance: Address the reported stale parameter documentation directly.
 - Confidence rationale: High confidence: the rule matches precise AST or source patterns.
 - Bad example: Code that triggers `docs.stale-param-doc` leaves stale parameter documentation unaddressed.
 - Good example: Code that satisfies `docs.stale-param-doc` makes stale parameter documentation explicit or simpler.
@@ -493,7 +490,7 @@ except ValueError:
 - Confidence: `medium`
 - Default enabled: yes
 - Rationale: `docs.todo-density` protects the documentation pillar by flagging todo density before it becomes costly to review, maintain, or trust.
-- Fix guidance: Address the reported todo density directly, or tune this rule with an explicit project configuration override when the project has a documented exception.
+- Fix guidance: Address the reported todo density directly.
 - Confidence rationale: Medium confidence: the rule uses bounded heuristics with known safe escapes.
 - Config threshold: `threshold` = `10`, `severity` = `error`
 - Threshold metadata: `measuredValue`, `threshold`, `thresholdDirection`, `thresholdType`
@@ -530,7 +527,7 @@ except ValueError:
 - Confidence: `medium`
 - Default enabled: no
 - Rationale: `naming.generic-function` protects the naming pillar by flagging generic function name before it becomes costly to review, maintain, or trust.
-- Fix guidance: Address the reported generic function name directly, or tune this rule with an explicit project configuration override when the project has a documented exception.
+- Fix guidance: Address the reported generic function name directly.
 - Confidence rationale: Medium confidence: the rule uses bounded heuristics with known safe escapes.
 - Default-off reason: Opt-in: 28 of 49 judged findings were worth acting on, below the 0.60 naming precision floor. Explicit enablement keeps the required-framework-method exemption; default scans omit this rule's findings.
 - Options: `genericFunctions` = `['process', 'handle', 'do', 'run', 'execute', 'perform', 'apply', 'manage', 'operate']`
@@ -568,7 +565,7 @@ except ValueError:
 - Confidence: `high`
 - Default enabled: yes
 - Rationale: `naming.short-variable` protects the naming pillar by flagging short variable name before it becomes costly to review, maintain, or trust.
-- Fix guidance: Address the reported short variable name directly, or tune this rule with an explicit project configuration override when the project has a documented exception.
+- Fix guidance: Address the reported short variable name directly.
 - Confidence rationale: High confidence: the rule matches precise AST or source patterns.
 - Options: `acceptedShortNames` = `['i', 'j', 'k', 'n', 'm', 'x', 'y', 'z', 'e', '_', 'f']`
 - Common false-positive shapes:
@@ -586,7 +583,7 @@ except ValueError:
 - Confidence: `medium`
 - Default enabled: yes
 - Rationale: `naming.test-naming-consistency` protects the naming pillar by flagging test naming consistency before it becomes costly to review, maintain, or trust.
-- Fix guidance: Address the reported test naming consistency directly, or tune this rule with an explicit project configuration override when the project has a documented exception.
+- Fix guidance: Address the reported test naming consistency directly.
 - Confidence rationale: Medium confidence: the rule uses bounded heuristics with known safe escapes.
 - Common false-positive shapes:
   - A compatibility or migration test file can intentionally preserve both unittest-style camelCase names and pytest-style snake_case names.
@@ -603,26 +600,11 @@ except ValueError:
 - Confidence: `high`
 - Default enabled: yes
 - Rationale: `security.cors-wildcard-with-credentials` protects the security pillar by flagging cors wildcard origin with credentials before it becomes costly to review, maintain, or trust.
-- Fix guidance: Address the reported cors wildcard origin with credentials directly, or tune this rule with an explicit project configuration override when the project has a documented exception.
+- Fix guidance: Address the reported cors wildcard origin with credentials directly.
 - Confidence rationale: High confidence: the rule matches precise AST or source patterns.
 - Security metadata: `cwe` = `['CWE-942', 'CWE-346']`, `owasp` = `['A05:2021-Security Misconfiguration']`, `securitySeverity` = `'high'`
 - Bad example: Code that triggers `security.cors-wildcard-with-credentials` leaves cors wildcard origin with credentials unaddressed.
 - Good example: Code that satisfies `security.cors-wildcard-with-credentials` makes cors wildcard origin with credentials explicit or simpler.
-
-### `security.dangerous-function-call`
-
-- Name: Dangerous function call
-- Pillar: `security`
-- Tier: `v0.1`
-- Default severity: `error`
-- Confidence: `high`
-- Default enabled: no
-- Rationale: `security.dangerous-function-call` protects the security pillar by flagging dangerous function call before it becomes costly to review, maintain, or trust.
-- Fix guidance: Address the reported dangerous function call directly, or tune this rule with an explicit project configuration override when the project has a documented exception.
-- Confidence rationale: High confidence: the rule matches precise AST or source patterns.
-- Default-off reason: Opt-in: blind provenance review left insufficient evidence for default-on status (10 of 15 judged findings were worth acting on, with 10 unresolved).
-- Bad example: Code that triggers `security.dangerous-function-call` leaves dangerous function call unaddressed.
-- Good example: Code that satisfies `security.dangerous-function-call` makes dangerous function call explicit or simpler.
 
 ### `security.dependency-git-reference`
 
@@ -633,7 +615,7 @@ except ValueError:
 - Confidence: `high`
 - Default enabled: yes
 - Rationale: `security.dependency-git-reference` protects the security pillar by flagging dependency installed from git reference before it becomes costly to review, maintain, or trust.
-- Fix guidance: Address the reported dependency installed from git reference directly, or tune this rule with an explicit project configuration override when the project has a documented exception.
+- Fix guidance: Address the reported dependency installed from git reference directly.
 - Confidence rationale: High confidence: the rule matches precise AST or source patterns.
 - Security metadata: `cwe` = `['CWE-829', 'CWE-1357']`, `owasp` = `['A08:2021-Software and Data Integrity Failures']`, `securitySeverity` = `'medium'`
 - Bad example: Code that triggers `security.dependency-git-reference` leaves dependency installed from git reference unaddressed.
@@ -648,9 +630,9 @@ except ValueError:
 - Confidence: `high`
 - Default enabled: yes
 - Rationale: `security.dependency-local-path` protects the security pillar by flagging dependency installed from local path before it becomes costly to review, maintain, or trust.
-- Fix guidance: Address the reported dependency installed from local path directly, or tune this rule with an explicit project configuration override when the project has a documented exception.
+- Fix guidance: Address the reported dependency installed from local path directly.
 - Confidence rationale: High confidence: the rule matches precise AST or source patterns.
-- Security metadata: `cwe` = `['CWE-829']`, `owasp` = `['A08:2021-Software and Data Integrity Failures']`, `securitySeverity` = `'medium'`
+- Security metadata: `cwe` = `['CWE-829']`, `owasp` = `['A08:2025-Software or Data Integrity Failures']`, `securitySeverity` = `'medium'`
 - Bad example: Code that triggers `security.dependency-local-path` leaves dependency installed from local path unaddressed.
 - Good example: Code that satisfies `security.dependency-local-path` makes dependency installed from local path explicit or simpler.
 
@@ -663,9 +645,9 @@ except ValueError:
 - Confidence: `high`
 - Default enabled: yes
 - Rationale: `security.dependency-url-reference` protects the security pillar by flagging dependency installed from direct url before it becomes costly to review, maintain, or trust.
-- Fix guidance: Address the reported dependency installed from direct url directly, or tune this rule with an explicit project configuration override when the project has a documented exception.
+- Fix guidance: Address the reported dependency installed from direct url directly.
 - Confidence rationale: High confidence: the rule matches precise AST or source patterns.
-- Security metadata: `cwe` = `['CWE-494', 'CWE-829']`, `owasp` = `['A08:2021-Software and Data Integrity Failures']`, `securitySeverity` = `'medium'`
+- Security metadata: `cwe` = `['CWE-494', 'CWE-829']`, `owasp` = `['A08:2025-Software or Data Integrity Failures']`, `securitySeverity` = `'medium'`
 - Bad example: Code that triggers `security.dependency-url-reference` leaves dependency installed from direct url unaddressed.
 - Good example: Code that satisfies `security.dependency-url-reference` makes dependency installed from direct url explicit or simpler.
 
@@ -678,26 +660,11 @@ except ValueError:
 - Confidence: `high`
 - Default enabled: yes
 - Rationale: `security.disabled-ssl-verification` protects the security pillar by flagging disabled ssl verification before it becomes costly to review, maintain, or trust.
-- Fix guidance: Address the reported disabled ssl verification directly, or tune this rule with an explicit project configuration override when the project has a documented exception.
+- Fix guidance: Address the reported disabled ssl verification directly.
 - Confidence rationale: High confidence: the rule matches precise AST or source patterns.
-- Security metadata: `cwe` = `['CWE-295']`, `owasp` = `['A02:2021-Cryptographic Failures']`, `securitySeverity` = `'high'`
+- Security metadata: `cwe` = `['CWE-295']`, `owasp` = `['A07:2025-Authentication Failures']`, `securitySeverity` = `'high'`
 - Bad example: Code that triggers `security.disabled-ssl-verification` leaves disabled ssl verification unaddressed.
 - Good example: Code that satisfies `security.disabled-ssl-verification` makes disabled ssl verification explicit or simpler.
-
-### `security.django-raw-sql`
-
-- Name: Django raw SQL with dynamic string
-- Pillar: `security`
-- Tier: `v0.1`
-- Default severity: `warning`
-- Confidence: `high`
-- Default enabled: no
-- Rationale: `security.django-raw-sql` protects the security pillar by flagging django raw sql with dynamic string before it becomes costly to review, maintain, or trust.
-- Fix guidance: Address the reported django raw sql with dynamic string directly, or tune this rule with an explicit project configuration override when the project has a documented exception.
-- Confidence rationale: High confidence: the rule matches precise AST or source patterns.
-- Security metadata: `cwe` = `['CWE-89']`, `owasp` = `['A03:2021-Injection']`, `securitySeverity` = `'high'`
-- Bad example: Code that triggers `security.django-raw-sql` leaves django raw sql with dynamic string unaddressed.
-- Good example: Code that satisfies `security.django-raw-sql` makes django raw sql with dynamic string explicit or simpler.
 
 ### `security.error-suppression`
 
@@ -708,7 +675,7 @@ except ValueError:
 - Confidence: `medium`
 - Default enabled: yes
 - Rationale: `security.error-suppression` protects the security pillar by flagging wide error suppression before it becomes costly to review, maintain, or trust.
-- Fix guidance: Address the reported wide error suppression directly, or tune this rule with an explicit project configuration override when the project has a documented exception.
+- Fix guidance: Address the reported wide error suppression directly.
 - Confidence rationale: Medium confidence: the rule uses bounded heuristics with known safe escapes.
 - Common false-positive shapes:
   - A best-effort cleanup or telemetry path can deliberately suppress every exception because failure must not replace the primary result.
@@ -725,7 +692,7 @@ except ValueError:
 - Confidence: `medium`
 - Default enabled: yes
 - Rationale: `security.extract-compact-user-input` protects the security pillar by flagging splat-unpacked user input before it becomes costly to review, maintain, or trust.
-- Fix guidance: Address the reported splat-unpacked user input directly, or tune this rule with an explicit project configuration override when the project has a documented exception.
+- Fix guidance: Address the reported splat-unpacked user input directly.
 - Confidence rationale: Medium confidence: the rule uses bounded heuristics with known safe escapes.
 - Common false-positive shapes:
   - A request mapping splat can contain only allowlisted keys after validation performed outside the expression this rule sees.
@@ -742,7 +709,7 @@ except ValueError:
 - Confidence: `high`
 - Default enabled: yes
 - Rationale: `security.flask-debug-enabled` protects the security pillar by flagging flask debug enabled before it becomes costly to review, maintain, or trust.
-- Fix guidance: Address the reported flask debug enabled directly, or tune this rule with an explicit project configuration override when the project has a documented exception.
+- Fix guidance: Address the reported flask debug enabled directly.
 - Confidence rationale: High confidence: the rule matches precise AST or source patterns.
 - Security metadata: `cwe` = `['CWE-489', 'CWE-215']`, `owasp` = `['A05:2021-Security Misconfiguration']`, `securitySeverity` = `'high'`
 - Bad example: Code that triggers `security.flask-debug-enabled` leaves flask debug enabled unaddressed.
@@ -757,7 +724,7 @@ except ValueError:
 - Confidence: `high`
 - Default enabled: yes
 - Rationale: `security.github-actions-broad-permissions` protects the security pillar by flagging broad github actions token permissions before it becomes costly to review, maintain, or trust.
-- Fix guidance: Address the reported broad github actions token permissions directly, or tune this rule with an explicit project configuration override when the project has a documented exception.
+- Fix guidance: Address the reported broad github actions token permissions directly.
 - Confidence rationale: High confidence: the rule matches precise AST or source patterns.
 - Security metadata: `cwe` = `['CWE-272', 'CWE-732']`, `owasp` = `['A01:2021-Broken Access Control']`, `securitySeverity` = `'medium'`
 - Bad example: Code that triggers `security.github-actions-broad-permissions` leaves broad github actions token permissions unaddressed.
@@ -772,7 +739,7 @@ except ValueError:
 - Confidence: `high`
 - Default enabled: yes
 - Rationale: `security.github-actions-pull-request-target` protects the security pillar by flagging risky pull_request_target workflow before it becomes costly to review, maintain, or trust.
-- Fix guidance: Address the reported risky pull_request_target workflow directly, or tune this rule with an explicit project configuration override when the project has a documented exception.
+- Fix guidance: Address the reported risky pull_request_target workflow directly.
 - Confidence rationale: High confidence: the rule matches precise AST or source patterns.
 - Security metadata: `cwe` = `['CWE-94', 'CWE-829']`, `owasp` = `['A08:2021-Software and Data Integrity Failures']`, `securitySeverity` = `'high'`
 - Bad example: Code that triggers `security.github-actions-pull-request-target` leaves risky pull_request_target workflow unaddressed.
@@ -787,29 +754,11 @@ except ValueError:
 - Confidence: `high`
 - Default enabled: yes
 - Rationale: `security.github-actions-remote-shell` protects the security pillar by flagging remote script piped into a shell in ci before it becomes costly to review, maintain, or trust.
-- Fix guidance: Address the reported remote script piped into a shell in ci directly, or tune this rule with an explicit project configuration override when the project has a documented exception.
+- Fix guidance: Address the reported remote script piped into a shell in ci directly.
 - Confidence rationale: High confidence: the rule matches precise AST or source patterns.
-- Security metadata: `cwe` = `['CWE-494', 'CWE-829']`, `owasp` = `['A08:2021-Software and Data Integrity Failures']`, `securitySeverity` = `'high'`
+- Security metadata: `cwe` = `['CWE-494', 'CWE-829']`, `owasp` = `['A08:2025-Software or Data Integrity Failures']`, `securitySeverity` = `'high'`
 - Bad example: Code that triggers `security.github-actions-remote-shell` leaves remote script piped into a shell in ci unaddressed.
 - Good example: Code that satisfies `security.github-actions-remote-shell` makes remote script piped into a shell in ci explicit or simpler.
-
-### `security.github-actions-secrets-in-pr`
-
-- Name: Repository secret in a pull_request_target workflow
-- Pillar: `security`
-- Tier: `v0.1`
-- Default severity: `warning`
-- Confidence: `medium`
-- Default enabled: no
-- Rationale: `security.github-actions-secrets-in-pr` protects the security pillar by flagging repository secret in a pull_request_target workflow before it becomes costly to review, maintain, or trust.
-- Fix guidance: Address the reported repository secret in a pull_request_target workflow directly, or tune this rule with an explicit project configuration override when the project has a documented exception.
-- Confidence rationale: Medium confidence: the rule uses bounded heuristics with known safe escapes.
-- Security metadata: `cwe` = `['CWE-200', 'CWE-522']`, `owasp` = `['A05:2021-Security Misconfiguration']`, `securitySeverity` = `'medium'`
-- Common false-positive shapes:
-  - A secret reference can sit behind a trusted-actor gate, an unsupported event condition, or ambiguous YAML ownership that the source scan cannot prove.
-    Mitigation: An own job or step guard with bounded event-name comparisons can prove PR unreachability; otherwise move the secret-bearing job to a trusted workflow or review the unsupported boundary.
-- Bad example: Code that triggers `security.github-actions-secrets-in-pr` leaves repository secret in a pull_request_target workflow unaddressed.
-- Good example: Code that satisfies `security.github-actions-secrets-in-pr` makes repository secret in a pull_request_target workflow explicit or simpler.
 
 ### `security.github-actions-unpinned-action`
 
@@ -820,7 +769,7 @@ except ValueError:
 - Confidence: `high`
 - Default enabled: yes
 - Rationale: `security.github-actions-unpinned-action` protects the security pillar by flagging unpinned github actions reference before it becomes costly to review, maintain, or trust.
-- Fix guidance: Address the reported unpinned github actions reference directly, or tune this rule with an explicit project configuration override when the project has a documented exception.
+- Fix guidance: Address the reported unpinned github actions reference directly.
 - Confidence rationale: High confidence: the rule matches precise AST or source patterns.
 - Security metadata: `cwe` = `['CWE-1357', 'CWE-829']`, `owasp` = `['A08:2021-Software and Data Integrity Failures']`, `securitySeverity` = `'medium'`
 - Bad example: Code that triggers `security.github-actions-unpinned-action` leaves unpinned github actions reference unaddressed.
@@ -835,9 +784,9 @@ except ValueError:
 - Confidence: `medium`
 - Default enabled: yes
 - Rationale: `security.hardcoded-bind-all-interfaces` protects the security pillar by flagging hardcoded bind to all interfaces before it becomes costly to review, maintain, or trust.
-- Fix guidance: Address the reported hardcoded bind to all interfaces directly, or tune this rule with an explicit project configuration override when the project has a documented exception.
+- Fix guidance: Address the reported hardcoded bind to all interfaces directly.
 - Confidence rationale: Medium confidence: the rule uses bounded heuristics with known safe escapes.
-- Security metadata: `cwe` = `['CWE-668']`, `owasp` = `['A05:2021-Security Misconfiguration']`, `securitySeverity` = `'medium'`
+- Security metadata: `cwe` = `['CWE-668']`, `owasp` = `['A01:2025-Broken Access Control']`, `securitySeverity` = `'medium'`
 - Common false-positive shapes:
   - A containerized service can deliberately bind to all interfaces while an external network policy prevents public exposure.
     Mitigation: Read the bind address from deployment configuration, or suppress the reviewed literal with the network-boundary reason.
@@ -851,32 +800,13 @@ except ValueError:
 - Tier: `v0.1`
 - Default severity: `error`
 - Confidence: `high`
-- Default enabled: no
+- Default enabled: yes
 - Rationale: `security.hardcoded-framework-secret-key` protects the security pillar by flagging hardcoded framework secret_key before it becomes costly to review, maintain, or trust.
-- Fix guidance: Address the reported hardcoded framework secret_key directly, or tune this rule with an explicit project configuration override when the project has a documented exception.
+- Fix guidance: Address the reported hardcoded framework secret_key directly.
 - Confidence rationale: High confidence: the rule matches precise AST or source patterns.
-- Default-off reason: Opt-in: only 1 finding remained in the evaluation corpus after the shared test-path exclusion, below the sample minimum of 10 needed to assess the 0.80 security precision floor. Explicit enablement keeps the detector active.
 - Security metadata: `cwe` = `['CWE-798', 'CWE-321']`, `owasp` = `['A02:2021-Cryptographic Failures']`, `securitySeverity` = `'high'`
 - Bad example: Code that triggers `security.hardcoded-framework-secret-key` leaves hardcoded framework secret_key unaddressed.
 - Good example: Code that satisfies `security.hardcoded-framework-secret-key` makes hardcoded framework secret_key explicit or simpler.
-
-### `security.header-injection`
-
-- Name: Header injection
-- Pillar: `security`
-- Tier: `v0.1`
-- Default severity: `warning`
-- Confidence: `medium`
-- Default enabled: no
-- Rationale: `security.header-injection` protects the security pillar by flagging header injection before it becomes costly to review, maintain, or trust.
-- Fix guidance: Address the reported header injection directly, or tune this rule with an explicit project configuration override when the project has a documented exception.
-- Confidence rationale: Medium confidence: the rule uses bounded heuristics with known safe escapes.
-- Default-off reason: Opt-in: blind provenance review left insufficient evidence for default-on status (0 of 2 judged findings were worth acting on, with 1 unresolved).
-- Common false-positive shapes:
-  - A dynamic Flask header name can be selected from an internal allowlist or enum before the assignment, which this local AST check cannot prove.
-    Mitigation: Map the validated choice to literal header assignments, or suppress the reviewed sink with the allowlist evidence.
-- Bad example: Code that triggers `security.header-injection` leaves header injection unaddressed.
-- Good example: Code that satisfies `security.header-injection` makes header injection explicit or simpler.
 
 ### `security.insecure-random`
 
@@ -887,7 +817,7 @@ except ValueError:
 - Confidence: `medium`
 - Default enabled: yes
 - Rationale: `security.insecure-random` protects the security pillar by flagging insecure random source before it becomes costly to review, maintain, or trust.
-- Fix guidance: Address the reported insecure random source directly, or tune this rule with an explicit project configuration override when the project has a documented exception.
+- Fix guidance: Address the reported insecure random source directly.
 - Confidence rationale: Medium confidence: the rule uses bounded heuristics with known safe escapes.
 - Common false-positive shapes:
   - A non-secret simulation value or opaque identifier can use `random` inside a function whose token- or password-like name suggests a security context.
@@ -902,12 +832,11 @@ except ValueError:
 - Tier: `v0.1`
 - Default severity: `warning`
 - Confidence: `medium`
-- Default enabled: no
+- Default enabled: yes
 - Rationale: `security.insecure-temp-file` protects the security pillar by flagging insecure temporary file before it becomes costly to review, maintain, or trust.
-- Fix guidance: Address the reported insecure temporary file directly, or tune this rule with an explicit project configuration override when the project has a documented exception.
+- Fix guidance: Address the reported insecure temporary file directly.
 - Confidence rationale: Medium confidence: the rule uses bounded heuristics with known safe escapes.
-- Default-off reason: Opt-in: no findings remained in the evaluation corpus after the shared test-path exclusion, below the sample minimum of 10 needed to assess the 0.80 security precision floor. Explicit enablement keeps the detector active.
-- Security metadata: `cwe` = `['CWE-377', 'CWE-379']`, `owasp` = `['A05:2021-Security Misconfiguration']`, `securitySeverity` = `'medium'`
+- Security metadata: `cwe` = `['CWE-377', 'CWE-379']`, `owasp` = `['A01:2025-Broken Access Control']`, `securitySeverity` = `'medium'`
 - Common false-positive shapes:
   - A fixed temporary path can be process-private inside an isolated sandbox even though that exclusivity is not visible at the call site.
     Mitigation: Use `mkstemp` or `NamedTemporaryFile`, or suppress the reviewed path with evidence of the containing permission and lifecycle controls.
@@ -923,9 +852,9 @@ except ValueError:
 - Confidence: `high`
 - Default enabled: yes
 - Rationale: `security.insecure-tls-protocol` protects the security pillar by flagging insecure tls protocol before it becomes costly to review, maintain, or trust.
-- Fix guidance: Address the reported insecure tls protocol directly, or tune this rule with an explicit project configuration override when the project has a documented exception.
+- Fix guidance: Address the reported insecure tls protocol directly.
 - Confidence rationale: High confidence: the rule matches precise AST or source patterns.
-- Security metadata: `cwe` = `['CWE-326', 'CWE-327']`, `owasp` = `['A02:2021-Cryptographic Failures']`, `securitySeverity` = `'high'`
+- Security metadata: `cwe` = `['CWE-326', 'CWE-327']`, `owasp` = `['A04:2025-Cryptographic Failures']`, `securitySeverity` = `'high'`
 - Bad example: Code that triggers `security.insecure-tls-protocol` leaves insecure tls protocol unaddressed.
 - Good example: Code that satisfies `security.insecure-tls-protocol` makes insecure tls protocol explicit or simpler.
 
@@ -938,11 +867,28 @@ except ValueError:
 - Confidence: `high`
 - Default enabled: yes
 - Rationale: `security.jinja2-autoescape-off` protects the security pillar by flagging jinja2 autoescape disabled before it becomes costly to review, maintain, or trust.
-- Fix guidance: Address the reported jinja2 autoescape disabled directly, or tune this rule with an explicit project configuration override when the project has a documented exception.
+- Fix guidance: Address the reported jinja2 autoescape disabled directly.
 - Confidence rationale: High confidence: the rule matches precise AST or source patterns.
-- Security metadata: `cwe` = `['CWE-79']`, `owasp` = `['A03:2021-Injection']`, `securitySeverity` = `'high'`
+- Security metadata: `cwe` = `['CWE-79']`, `owasp` = `['A05:2025-Injection']`, `securitySeverity` = `'high'`
 - Bad example: Code that triggers `security.jinja2-autoescape-off` leaves jinja2 autoescape disabled unaddressed.
 - Good example: Code that satisfies `security.jinja2-autoescape-off` makes jinja2 autoescape disabled explicit or simpler.
+
+### `security.jwt-verify-bypass`
+
+- Name: JWT signature not verified
+- Pillar: `security`
+- Tier: `v0.1`
+- Default severity: `warning`
+- Confidence: `medium`
+- Default enabled: yes
+- Rationale: `security.jwt-verify-bypass` protects the security pillar by flagging jwt signature not verified before it becomes costly to review, maintain, or trust.
+- Fix guidance: Address the reported jwt signature not verified directly.
+- Confidence rationale: Medium confidence: the rule uses bounded heuristics with known safe escapes.
+- Common false-positive shapes:
+  - A token decoded without verification in one function and verified in another, such as a helper whose caller checks the signature.
+    Mitigation: The rule reads one scope at a time, so verify the token in the function that decodes it, or suppress the finding with a reason.
+- Bad example: Code that triggers `security.jwt-verify-bypass` leaves jwt signature not verified unaddressed.
+- Good example: Code that satisfies `security.jwt-verify-bypass` makes jwt signature not verified explicit or simpler.
 
 ### `security.paramiko-no-host-key-check`
 
@@ -953,7 +899,7 @@ except ValueError:
 - Confidence: `high`
 - Default enabled: yes
 - Rationale: `security.paramiko-no-host-key-check` protects the security pillar by flagging paramiko accepts unknown host keys before it becomes costly to review, maintain, or trust.
-- Fix guidance: Address the reported paramiko accepts unknown host keys directly, or tune this rule with an explicit project configuration override when the project has a documented exception.
+- Fix guidance: Address the reported paramiko accepts unknown host keys directly.
 - Confidence rationale: High confidence: the rule matches precise AST or source patterns.
 - Security metadata: `cwe` = `['CWE-295', 'CWE-322']`, `owasp` = `['A07:2021-Identification and Authentication Failures']`, `securitySeverity` = `'high'`
 - Bad example: Code that triggers `security.paramiko-no-host-key-check` leaves paramiko accepts unknown host keys unaddressed.
@@ -968,11 +914,28 @@ except ValueError:
 - Confidence: `high`
 - Default enabled: yes
 - Rationale: `security.path-traversal` protects the security pillar by flagging path traversal before it becomes costly to review, maintain, or trust.
-- Fix guidance: Address the reported path traversal directly, or tune this rule with an explicit project configuration override when the project has a documented exception.
+- Fix guidance: Address the reported path traversal directly.
 - Confidence rationale: High confidence: the rule matches precise AST or source patterns.
-- Security metadata: `cwe` = `['CWE-22']`, `owasp` = `['A01:2021-Broken Access Control']`, `securitySeverity` = `'high'`
+- Security metadata: `cwe` = `['CWE-22']`, `owasp` = `['A01:2025-Broken Access Control']`, `securitySeverity` = `'high'`
 - Bad example: Code that triggers `security.path-traversal` leaves path traversal unaddressed.
 - Good example: Code that satisfies `security.path-traversal` makes path traversal explicit or simpler.
+
+### `security.plaintext-transport-literal`
+
+- Name: Plaintext HTTP endpoint
+- Pillar: `security`
+- Tier: `v0.1`
+- Default severity: `warning`
+- Confidence: `medium`
+- Default enabled: yes
+- Rationale: `security.plaintext-transport-literal` protects the security pillar by flagging plaintext http endpoint before it becomes costly to review, maintain, or trust.
+- Fix guidance: Address the reported plaintext http endpoint directly.
+- Confidence rationale: Medium confidence: the rule uses bounded heuristics with known safe escapes.
+- Common false-positive shapes:
+  - An http:// address on a private network the project controls, such as a service name inside a container network.
+    Mitigation: The rule cannot see the network path, so confirm the link is private and trusted, then suppress the finding with a reason.
+- Bad example: Code that triggers `security.plaintext-transport-literal` leaves plaintext http endpoint unaddressed.
+- Good example: Code that satisfies `security.plaintext-transport-literal` makes plaintext http endpoint explicit or simpler.
 
 ### `security.shell-injection`
 
@@ -981,10 +944,11 @@ except ValueError:
 - Tier: `v0.1`
 - Default severity: `error`
 - Confidence: `high`
-- Default enabled: no
+- Default enabled: yes
 - Rationale: `security.shell-injection` protects the security pillar by flagging shell injection before it becomes costly to review, maintain, or trust.
-- Fix guidance: Address the reported shell injection directly, or tune this rule with an explicit project configuration override when the project has a documented exception.
+- Fix guidance: Address the reported shell injection directly.
 - Confidence rationale: High confidence: the rule matches precise AST or source patterns.
+- Behavior: Dynamic shell commands report in production. Prefer passing the executable and its arguments as a list.
 - Bad example: Code that triggers `security.shell-injection` leaves shell injection unaddressed.
 - Good example: Code that satisfies `security.shell-injection` makes shell injection explicit or simpler.
 
@@ -995,11 +959,11 @@ except ValueError:
 - Tier: `v0.1`
 - Default severity: `advisory`
 - Confidence: `high`
-- Default enabled: no
+- Default enabled: yes
 - Rationale: `security.silent-except` protects the security pillar by flagging silent except before it becomes costly to review, maintain, or trust.
-- Fix guidance: Address the reported silent except directly, or tune this rule with an explicit project configuration override when the project has a documented exception.
+- Fix guidance: Address the reported silent except directly.
 - Confidence rationale: High confidence: the rule matches precise AST or source patterns.
-- Default-off reason: Opt-in: 21 of 29 judged findings were worth acting on, below the 0.80 security precision floor. Default scans omit these findings until the rule is explicitly enabled.
+- Behavior: A pass-only broad exception handler produces an advisory unless a comment explains why it swallows the exception.
 - Bad example: Code that triggers `security.silent-except` leaves silent except unaddressed.
 - Good example: Code that satisfies `security.silent-except` makes silent except explicit or simpler.
 
@@ -1012,11 +976,29 @@ except ValueError:
 - Confidence: `high`
 - Default enabled: yes
 - Rationale: `security.ssrf` protects the security pillar by flagging server-side request forgery (ssrf) before it becomes costly to review, maintain, or trust.
-- Fix guidance: Address the reported server-side request forgery (ssrf) directly, or tune this rule with an explicit project configuration override when the project has a documented exception.
+- Fix guidance: Address the reported server-side request forgery (ssrf) directly.
 - Confidence rationale: High confidence: the rule matches precise AST or source patterns.
-- Security metadata: `cwe` = `['CWE-918']`, `owasp` = `['A10:2021-Server-Side Request Forgery']`, `securitySeverity` = `'high'`
+- Security metadata: `cwe` = `['CWE-918']`, `owasp` = `['A01:2025-Broken Access Control']`, `securitySeverity` = `'high'`
 - Bad example: Code that triggers `security.ssrf` leaves server-side request forgery (ssrf) unaddressed.
 - Good example: Code that satisfies `security.ssrf` makes server-side request forgery (ssrf) explicit or simpler.
+
+### `security.timing-safe-comparison`
+
+- Name: Digest compared without constant time
+- Pillar: `security`
+- Tier: `v0.1`
+- Default severity: `warning`
+- Confidence: `medium`
+- Default enabled: yes
+- Rationale: `security.timing-safe-comparison` protects the security pillar by flagging digest compared without constant time before it becomes costly to review, maintain, or trust.
+- Fix guidance: Address the reported digest compared without constant time directly.
+- Confidence rationale: Medium confidence: the rule uses bounded heuristics with known safe escapes.
+- Behavior: A session value read under the literal key `text_hash` can be a plain text fingerprint. Other credential names in the comparison keep the warning visible.
+- Common false-positive shapes:
+  - A plain hash of public content can report beside a name containing a secret word. A literal `session.get()` key ending in `text_hash` counts as a content fingerprint when the key has no secret words.
+    Mitigation: Use a name that identifies the public content being compared. Use `hmac.compare_digest()` for secret digests.
+- Bad example: Code that triggers `security.timing-safe-comparison` leaves digest compared without constant time unaddressed.
+- Good example: Code that satisfies `security.timing-safe-comparison` makes digest compared without constant time explicit or simpler.
 
 ### `security.unsafe-pickle`
 
@@ -1025,11 +1007,11 @@ except ValueError:
 - Tier: `v0.1`
 - Default severity: `error`
 - Confidence: `high`
-- Default enabled: no
+- Default enabled: yes
 - Rationale: `security.unsafe-pickle` protects the security pillar by flagging unsafe pickle deserialisation before it becomes costly to review, maintain, or trust.
-- Fix guidance: Address the reported unsafe pickle deserialisation directly, or tune this rule with an explicit project configuration override when the project has a documented exception.
+- Fix guidance: Address the reported unsafe pickle deserialisation directly.
 - Confidence rationale: High confidence: the rule matches precise AST or source patterns.
-- Default-off reason: Opt-in while its 0.80 security precision floor remains unestablished. The local detector cannot infer whether a non-literal payload comes from a trusted internal cache. Explicit enablement keeps the existing checks.
+- Behavior: Reports only when web request data reaches the loader in the same function, including the raw request body, cookies, uploaded files and base64 decoding of request text. Loads of caches, files on disk, sockets and library arguments stay quiet.
 - Bad example: Code that triggers `security.unsafe-pickle` leaves unsafe pickle deserialisation unaddressed.
 - Good example: Code that satisfies `security.unsafe-pickle` makes unsafe pickle deserialisation explicit or simpler.
 
@@ -1040,32 +1022,14 @@ except ValueError:
 - Tier: `v0.1`
 - Default severity: `error`
 - Confidence: `high`
-- Default enabled: no
+- Default enabled: yes
 - Rationale: `security.unsafe-yaml-load` protects the security pillar by flagging unsafe yaml load before it becomes costly to review, maintain, or trust.
-- Fix guidance: Address the reported unsafe yaml load directly, or tune this rule with an explicit project configuration override when the project has a documented exception.
+- Fix guidance: Address the reported unsafe yaml load directly.
 - Confidence rationale: High confidence: the rule matches precise AST or source patterns.
-- Default-off reason: Opt-in: blind provenance review left insufficient evidence for default-on status (2 of 3 judged findings were worth acting on, with 1 unresolved).
-- Security metadata: `cwe` = `['CWE-502']`, `owasp` = `['A08:2021-Software and Data Integrity Failures']`, `securitySeverity` = `'high'`
+- Behavior: A `yaml.load` call with no Loader always reports. `yaml.unsafe_load` and any other loader not proven safe report only when web request data, including the raw body or an uploaded file, reaches the stream in the same function. Explicit unsafe loads of repository files, caches and function arguments stay quiet. A fixed choice between SafeLoader and CSafeLoader stays quiet, including through a local optional importer that returns PyYAML on success and raises on failure.
+- Security metadata: `cwe` = `['CWE-502']`, `owasp` = `['A08:2025-Software or Data Integrity Failures']`, `securitySeverity` = `'high'`
 - Bad example: Code that triggers `security.unsafe-yaml-load` leaves unsafe yaml load unaddressed.
 - Good example: Code that satisfies `security.unsafe-yaml-load` makes unsafe yaml load explicit or simpler.
-
-### `security.variable-import`
-
-- Name: Variable import
-- Pillar: `security`
-- Tier: `v0.1`
-- Default severity: `warning`
-- Confidence: `medium`
-- Default enabled: no
-- Rationale: `security.variable-import` protects the security pillar by flagging variable import before it becomes costly to review, maintain, or trust.
-- Fix guidance: Address the reported variable import directly, or tune this rule with an explicit project configuration override when the project has a documented exception.
-- Confidence rationale: Medium confidence: the rule uses bounded heuristics with known safe escapes.
-- Default-off reason: Opt-in: blind provenance review left insufficient evidence for default-on status (3 of 11 judged findings were worth acting on, with 8 unresolved).
-- Common false-positive shapes:
-  - A dynamic module name can come from a closed plugin registry or internal allowlist that the import expression does not expose.
-    Mitigation: Map allowed names to explicit imports, or suppress the reviewed import with the registry boundary that prevents user control.
-- Bad example: Code that triggers `security.variable-import` leaves variable import unaddressed.
-- Good example: Code that satisfies `security.variable-import` makes variable import explicit or simpler.
 
 ### `security.weak-crypto`
 
@@ -1074,12 +1038,12 @@ except ValueError:
 - Tier: `v0.1`
 - Default severity: `warning`
 - Confidence: `high`
-- Default enabled: no
+- Default enabled: yes
 - Rationale: MD5 and SHA1 are broken for signatures, tokens, and password material, but they remain valid for cache keys and content digests. The rule reports them only where surrounding names or arguments imply security-sensitive material, so non-security digests stay quiet without configuration.
 - Fix guidance: Use a KDF (argon2, bcrypt, scrypt, pbkdf2) for passwords and SHA-256 or better for signatures and tokens. When the digest is genuinely non-security, pass the standard-library keyword `usedforsecurity=False` rather than suppressing the rule.
 - Confidence rationale: High confidence: the call target must resolve to a literal weak algorithm, and a security-context smell in the surrounding names or arguments is required before reporting.
-- Default-off reason: Opt-in: fewer than 10 findings remained in the explicitly enabled evaluation corpus, below the sample minimum needed to assess the 0.80 security precision floor. Explicit enablement keeps the detector active.
-- Security metadata: `cwe` = `['CWE-327', 'CWE-916']`, `owasp` = `['A02:2021-Cryptographic Failures']`, `securitySeverity` = `'medium'`
+- Behavior: MD5 and SHA-1 report in a security context, including passphrase arguments. MD5 or SHA-1 over fresh random bytes without password material, such as an HTTP Digest client nonce, stays quiet. A full MD5 digest can already satisfy a fixed local key length, so hashes inside the extension loop stay quiet when its first length check is false. The separate fast SHA-256 and SHA-512 password check looks for password-specific names.
+- Security metadata: `cwe` = `['CWE-327', 'CWE-916']`, `owasp` = `['A04:2025-Cryptographic Failures']`, `securitySeverity` = `'medium'`
 - Common false-positive shapes:
   - Reading `sha1().digest_size` to choose a random salt length queries a size rather than hashing security material.
     Mitigation: No setting is needed for a no-argument MD5 or SHA1 constructor used directly for `digest_size`. Empty constructors retained for incremental password hashing still report when enabled.
@@ -1097,12 +1061,11 @@ except ValueError:
 - Tier: `v0.1`
 - Default severity: `error`
 - Confidence: `high`
-- Default enabled: no
+- Default enabled: yes
 - Rationale: `security.xxe` protects the security pillar by flagging xml external entity (xxe) before it becomes costly to review, maintain, or trust.
-- Fix guidance: Address the reported xml external entity (xxe) directly, or tune this rule with an explicit project configuration override when the project has a documented exception.
+- Fix guidance: Address the reported xml external entity (xxe) directly.
 - Confidence rationale: High confidence: the rule matches precise AST or source patterns.
-- Default-off reason: Opt-in: only 3 findings appeared in evaluation (2 worth acting on and 1 unresolved), leaving too little evidence to establish the precision floor.
-- Security metadata: `cwe` = `['CWE-611', 'CWE-776']`, `owasp` = `['A05:2021-Security Misconfiguration']`, `securitySeverity` = `'high'`
+- Security metadata: `cwe` = `['CWE-611', 'CWE-776']`, `owasp` = `['A02:2025-Security Misconfiguration']`, `securitySeverity` = `'high'`
 - Bad example: Code that triggers `security.xxe` leaves xml external entity (xxe) unaddressed.
 - Good example: Code that satisfies `security.xxe` makes xml external entity (xxe) explicit or simpler.
 
@@ -1129,7 +1092,7 @@ except ValueError:
 - Confidence: `high`
 - Default enabled: yes
 - Rationale: `sensitive-data.aws-access-key` protects the sensitive-data pillar by flagging aws access key before it becomes costly to review, maintain, or trust.
-- Fix guidance: Address the reported aws access key directly, or tune this rule with an explicit project configuration override when the project has a documented exception.
+- Fix guidance: Address the reported aws access key directly.
 - Confidence rationale: High confidence: the rule matches precise AST or source patterns.
 - Bad example: Code that triggers `sensitive-data.aws-access-key` leaves aws access key unaddressed.
 - Good example: Code that satisfies `sensitive-data.aws-access-key` makes aws access key explicit or simpler.
@@ -1172,7 +1135,7 @@ except ValueError:
 - Confidence: `medium`
 - Default enabled: yes
 - Rationale: `sensitive-data.hardcoded-env-value` protects the sensitive-data pillar by flagging hardcoded env-file secret before it becomes costly to review, maintain, or trust.
-- Fix guidance: Address the reported hardcoded env-file secret directly, or tune this rule with an explicit project configuration override when the project has a documented exception.
+- Fix guidance: Address the reported hardcoded env-file secret directly.
 - Confidence rationale: Medium confidence: the rule uses bounded heuristics with known safe escapes.
 - Common false-positive shapes:
   - A non-secret value can use a key containing PASS, TOKEN, or SECRET while its length and entropy resemble a credential.
@@ -1189,7 +1152,7 @@ except ValueError:
 - Confidence: `high`
 - Default enabled: yes
 - Rationale: `sensitive-data.jwt-token` protects the sensitive-data pillar by flagging jwt token before it becomes costly to review, maintain, or trust.
-- Fix guidance: Address the reported jwt token directly, or tune this rule with an explicit project configuration override when the project has a documented exception.
+- Fix guidance: Address the reported jwt token directly.
 - Confidence rationale: High confidence: the rule matches precise AST or source patterns.
 - Bad example: Code that triggers `sensitive-data.jwt-token` leaves jwt token unaddressed.
 - Good example: Code that satisfies `sensitive-data.jwt-token` makes jwt token explicit or simpler.
@@ -1203,7 +1166,7 @@ except ValueError:
 - Confidence: `medium`
 - Default enabled: yes
 - Rationale: `sensitive-data.phi-pattern` protects the sensitive-data pillar by flagging phi pattern before it becomes costly to review, maintain, or trust.
-- Fix guidance: Address the reported phi pattern directly, or tune this rule with an explicit project configuration override when the project has a documented exception.
+- Fix guidance: Address the reported phi pattern directly.
 - Confidence rationale: Medium confidence: the rule uses bounded heuristics with known safe escapes.
 - Common false-positive shapes:
   - A structurally valid synthetic SSN or labelled MRN outside the placeholder set can look like real health data.
@@ -1218,11 +1181,10 @@ except ValueError:
 - Tier: `v0.1`
 - Default severity: `warning`
 - Confidence: `high`
-- Default enabled: no
+- Default enabled: yes
 - Rationale: Private-key headers can identify committed credentials, including incomplete or escaped key material. Two adjacent uppercase parser constants containing only matching BEGIN/END marker literals carry no key body.
 - Fix guidance: Move the private key out of the repository. Rotate the key, store the new one in a secret manager, and reference it at runtime.
 - Confidence rationale: High confidence in the presence of a private-key header. Complete placeholder blocks and exact marker-only assignment pairs are excluded; bare headers and short opaque bodies still require review.
-- Default-off reason: Opt-in: fewer than 10 findings remained in the explicitly enabled evaluation corpus, below the sample minimum needed to assess the 0.80 sensitive-data precision floor. Explicit enablement keeps the detector active.
 - Common false-positive shapes:
   - Two consecutive uppercase constant assignments containing only matching private-key BEGIN/END markers.
     Mitigation: The marker-only pair is excluded; opaque content between the assignments and unmatched markers still report.
@@ -1252,7 +1214,7 @@ except ValueError:
 - Confidence: `high`
 - Default enabled: yes
 - Rationale: `size.attribute-count` protects the size pillar by flagging attribute count before it becomes costly to review, maintain, or trust.
-- Fix guidance: Address the reported attribute count directly, or tune this rule with an explicit project configuration override when the project has a documented exception.
+- Fix guidance: Address the reported attribute count directly.
 - Confidence rationale: High confidence: the rule matches precise AST or source patterns.
 - Config threshold: `threshold` = `15`, `severity` = `error`
 - Threshold metadata: `measuredValue`, `threshold`, `thresholdDirection`, `thresholdType`
@@ -1269,7 +1231,7 @@ except ValueError:
 - Confidence: `high`
 - Default enabled: yes
 - Rationale: `size.average-function-length` protects the size pillar by flagging average function length per class before it becomes costly to review, maintain, or trust.
-- Fix guidance: Address the reported average function length per class directly, or tune this rule with an explicit project configuration override when the project has a documented exception.
+- Fix guidance: Address the reported average function length per class directly.
 - Confidence rationale: High confidence: the rule matches precise AST or source patterns.
 - Config threshold: `threshold` = `100`, `severity` = `error`
 - Threshold metadata: `measuredValue`, `threshold`, `thresholdDirection`, `thresholdType`
@@ -1286,7 +1248,7 @@ except ValueError:
 - Confidence: `high`
 - Default enabled: yes
 - Rationale: `size.class-length` protects the size pillar by flagging class length before it becomes costly to review, maintain, or trust.
-- Fix guidance: Address the reported class length directly, or tune this rule with an explicit project configuration override when the project has a documented exception.
+- Fix guidance: Address the reported class length directly.
 - Confidence rationale: High confidence: the rule matches precise AST or source patterns.
 - Config threshold: `threshold` = `1000`, `severity` = `error`
 - Threshold metadata: `measuredValue`, `threshold`, `thresholdDirection`, `thresholdType`
@@ -1303,7 +1265,7 @@ except ValueError:
 - Confidence: `high`
 - Default enabled: yes
 - Rationale: `size.file-length` protects the size pillar by flagging file length before it becomes costly to review, maintain, or trust.
-- Fix guidance: Address the reported file length directly, or tune this rule with an explicit project configuration override when the project has a documented exception.
+- Fix guidance: Address the reported file length directly.
 - Confidence rationale: High confidence: the rule matches precise AST or source patterns.
 - Config threshold: `threshold` = `1000`, `severity` = `error`
 - Threshold metadata: `measuredValue`, `threshold`, `thresholdDirection`, `thresholdType`
@@ -1320,7 +1282,7 @@ except ValueError:
 - Confidence: `high`
 - Default enabled: yes
 - Rationale: `size.function-length` protects the size pillar by flagging function length before it becomes costly to review, maintain, or trust.
-- Fix guidance: Address the reported function length directly, or tune this rule with an explicit project configuration override when the project has a documented exception.
+- Fix guidance: Address the reported function length directly.
 - Confidence rationale: High confidence: the rule matches precise AST or source patterns.
 - Config threshold: `threshold` = `100`, `severity` = `error`
 - Threshold metadata: `measuredValue`, `threshold`, `thresholdDirection`, `thresholdType`
@@ -1337,7 +1299,7 @@ except ValueError:
 - Confidence: `high`
 - Default enabled: yes
 - Rationale: `size.parameter-count` protects the size pillar by flagging parameter count before it becomes costly to review, maintain, or trust.
-- Fix guidance: Address the reported parameter count directly, or tune this rule with an explicit project configuration override when the project has a documented exception.
+- Fix guidance: Address the reported parameter count directly.
 - Confidence rationale: High confidence: the rule matches precise AST or source patterns.
 - Config threshold: `threshold` = `10`, `severity` = `error`
 - Threshold metadata: `measuredValue`, `threshold`, `thresholdDirection`, `thresholdType`
@@ -1354,7 +1316,7 @@ except ValueError:
 - Confidence: `high`
 - Default enabled: yes
 - Rationale: `size.public-method-count` protects the size pillar by flagging public method count before it becomes costly to review, maintain, or trust.
-- Fix guidance: Address the reported public method count directly, or tune this rule with an explicit project configuration override when the project has a documented exception.
+- Fix guidance: Address the reported public method count directly.
 - Confidence rationale: High confidence: the rule matches precise AST or source patterns.
 - Config threshold: `threshold` = `10`, `severity` = `error`
 - Threshold metadata: `measuredValue`, `threshold`, `thresholdDirection`, `thresholdType`
@@ -1371,7 +1333,7 @@ except ValueError:
 - Confidence: `high`
 - Default enabled: yes
 - Rationale: `test-quality.empty-parametrize` protects the test-quality pillar by flagging empty parametrize before it becomes costly to review, maintain, or trust.
-- Fix guidance: Address the reported empty parametrize directly, or tune this rule with an explicit project configuration override when the project has a documented exception.
+- Fix guidance: Address the reported empty parametrize directly.
 - Confidence rationale: High confidence: the rule matches precise AST or source patterns.
 - Bad example: Code that triggers `test-quality.empty-parametrize` leaves empty parametrize unaddressed.
 - Good example: Code that satisfies `test-quality.empty-parametrize` makes empty parametrize explicit or simpler.
@@ -1385,7 +1347,7 @@ except ValueError:
 - Confidence: `medium`
 - Default enabled: yes
 - Rationale: `test-quality.excessive-mocking` protects the test-quality pillar by flagging excessive mocking before it becomes costly to review, maintain, or trust.
-- Fix guidance: Address the reported excessive mocking directly, or tune this rule with an explicit project configuration override when the project has a documented exception.
+- Fix guidance: Address the reported excessive mocking directly.
 - Confidence rationale: Medium confidence: the rule uses bounded heuristics with known safe escapes.
 - Named thresholds: `maxMocks` = `4`
 - Common false-positive shapes:
@@ -1403,7 +1365,7 @@ except ValueError:
 - Confidence: `medium`
 - Default enabled: yes
 - Rationale: `test-quality.global-state-mutation` protects the test-quality pillar by flagging global state mutation in test before it becomes costly to review, maintain, or trust.
-- Fix guidance: Address the reported global state mutation in test directly, or tune this rule with an explicit project configuration override when the project has a documented exception.
+- Fix guidance: Address the reported global state mutation in test directly.
 - Confidence rationale: Medium confidence: the rule uses bounded heuristics with known safe escapes.
 - Common false-positive shapes:
   - A test can restore a `global` binding in a fixture or `finally` block, but this rule reports the declaration without evaluating cleanup.
@@ -1420,7 +1382,7 @@ except ValueError:
 - Confidence: `medium`
 - Default enabled: no
 - Rationale: `test-quality.loop-assertion-without-message` protects the test-quality pillar by flagging loop assertion without message before it becomes costly to review, maintain, or trust.
-- Fix guidance: Address the reported loop assertion without message directly, or tune this rule with an explicit project configuration override when the project has a documented exception.
+- Fix guidance: Address the reported loop assertion without message directly.
 - Confidence rationale: Medium confidence: the rule uses bounded heuristics with known safe escapes.
 - Common false-positive shapes:
   - The compared item can already have a stable, descriptive repr that identifies the failing iteration without a custom assertion message.
@@ -1437,7 +1399,7 @@ except ValueError:
 - Confidence: `medium`
 - Default enabled: yes
 - Rationale: `test-quality.mock-only-test` protects the test-quality pillar by flagging mock-only test before it becomes costly to review, maintain, or trust.
-- Fix guidance: Address the reported mock-only test directly, or tune this rule with an explicit project configuration override when the project has a documented exception.
+- Fix guidance: Address the reported mock-only test directly.
 - Confidence rationale: Medium confidence: the rule uses bounded heuristics with known safe escapes.
 - Common false-positive shapes:
   - An interaction can be the complete contract, such as proving an event was dispatched or a boundary received a mapped payload.
@@ -1454,7 +1416,7 @@ except ValueError:
 - Confidence: `medium`
 - Default enabled: yes
 - Rationale: `test-quality.mocking-domain-object` protects the test-quality pillar by flagging mocking domain object before it becomes costly to review, maintain, or trust.
-- Fix guidance: Address the reported mocking domain object directly, or tune this rule with an explicit project configuration override when the project has a documented exception.
+- Fix guidance: Address the reported mocking domain object directly.
 - Confidence rationale: Medium confidence: the rule uses bounded heuristics with known safe escapes.
 - Options: `domain_namespaces` = `[]`
 - Common false-positive shapes:
@@ -1472,7 +1434,7 @@ except ValueError:
 - Confidence: `medium`
 - Default enabled: yes
 - Rationale: `test-quality.naming-consistency` protects the test-quality pillar by flagging test-naming consistency before it becomes costly to review, maintain, or trust.
-- Fix guidance: Address the reported test-naming consistency directly, or tune this rule with an explicit project configuration override when the project has a documented exception.
+- Fix guidance: Address the reported test-naming consistency directly.
 - Confidence rationale: Medium confidence: the rule uses bounded heuristics with known safe escapes.
 - Common false-positive shapes:
   - A compatibility or staged migration suite can intentionally mix pytest function names with unittest-style function or class names.
@@ -1509,7 +1471,7 @@ except ValueError:
 - Confidence: `medium`
 - Default enabled: yes
 - Rationale: `test-quality.pytest-coverage-source-missing` protects the test-quality pillar by flagging coverage source missing before it becomes costly to review, maintain, or trust.
-- Fix guidance: Address the reported coverage source missing directly, or tune this rule with an explicit project configuration override when the project has a documented exception.
+- Fix guidance: Address the reported coverage source missing directly.
 - Confidence rationale: Medium confidence: the rule uses bounded heuristics with known safe escapes.
 - Common false-positive shapes:
   - Coverage source can be supplied by CI arguments, `.coveragerc`, or environment settings that the pyproject-only check does not read.
@@ -1526,7 +1488,7 @@ except ValueError:
 - Confidence: `medium`
 - Default enabled: yes
 - Rationale: `test-quality.pytest-deprecations-not-fatal` protects the test-quality pillar by flagging pytest deprecations not fatal before it becomes costly to review, maintain, or trust.
-- Fix guidance: Address the reported pytest deprecations not fatal directly, or tune this rule with an explicit project configuration override when the project has a documented exception.
+- Fix guidance: Address the reported pytest deprecations not fatal directly.
 - Confidence rationale: Medium confidence: the rule uses bounded heuristics with known safe escapes.
 - Common false-positive shapes:
   - CI can turn deprecations into errors through command-line warning flags or environment settings that the pyproject-only check does not read.
@@ -1543,7 +1505,7 @@ except ValueError:
 - Confidence: `medium`
 - Default enabled: yes
 - Rationale: `test-quality.pytest-strict-config-missing` protects the test-quality pillar by flagging pytest strict-config missing before it becomes costly to review, maintain, or trust.
-- Fix guidance: Address the reported pytest strict-config missing directly, or tune this rule with an explicit project configuration override when the project has a documented exception.
+- Fix guidance: Address the reported pytest strict-config missing directly.
 - Confidence rationale: Medium confidence: the rule uses bounded heuristics with known safe escapes.
 - Common false-positive shapes:
   - CI can pass pytest strict flags on the command line while pyproject omits them, or a plugin compatibility shim can require permissive markers.
@@ -1560,7 +1522,7 @@ except ValueError:
 - Confidence: `medium`
 - Default enabled: yes
 - Rationale: With `groupFindings`, three or more matching tests produce one consolidation candidate. Declarations anywhere in a body retain their literal values, documentation and decorators; ordinary values still normalize by kind. Group mode is enabled by default; set groupFindings to false for legacy per-test findings.
-- Fix guidance: Address the reported repeated structure without parametrize directly, or tune this rule with an explicit project configuration override when the project has a documented exception.
+- Fix guidance: Address the reported repeated structure without parametrize directly.
 - Confidence rationale: Medium confidence: the rule uses bounded heuristics with known safe escapes.
 - Named thresholds: `minGroupSize` = `3`
 - Options: `groupFindings` = `True`
@@ -1579,7 +1541,7 @@ except ValueError:
 - Confidence: `medium`
 - Default enabled: no
 - Rationale: `test-quality.setup-bloat` protects the test-quality pillar by flagging setup bloat before it becomes costly to review, maintain, or trust.
-- Fix guidance: Address the reported setup bloat directly, or tune this rule with an explicit project configuration override when the project has a documented exception.
+- Fix guidance: Address the reported setup bloat directly.
 - Confidence rationale: Medium confidence: the rule uses bounded heuristics with known safe escapes.
 - Default-off reason: Opt-in: 7 of 16 judged findings were worth acting on, below the 0.70 test-quality precision floor. Explicit enablement keeps the production-hook exemption; default scans omit this rule's findings.
 - Named thresholds: `maxSetupLines` = `30`
@@ -1615,7 +1577,7 @@ except ValueError:
 - Confidence: `medium`
 - Default enabled: no
 - Rationale: `test-quality.sut-not-called` protects the test-quality pillar by flagging system under test never called before it becomes costly to review, maintain, or trust.
-- Fix guidance: Address the reported system under test never called directly, or tune this rule with an explicit project configuration override when the project has a documented exception.
+- Fix guidance: Address the reported system under test never called directly.
 - Confidence rationale: Medium confidence: the rule uses bounded heuristics with known safe escapes.
 - Default-off reason: Opt-in: 9 of 28 judged findings were worth acting on, below the 0.70 test-quality precision floor.
 - Common false-positive shapes:
@@ -1633,7 +1595,7 @@ except ValueError:
 - Confidence: `high`
 - Default enabled: no
 - Rationale: `test-quality.test-function-too-long` protects the test-quality pillar by flagging test function too long before it becomes costly to review, maintain, or trust.
-- Fix guidance: Address the reported test function too long directly, or tune this rule with an explicit project configuration override when the project has a documented exception.
+- Fix guidance: Address the reported test function too long directly.
 - Confidence rationale: High confidence: the rule matches precise AST or source patterns.
 - Default-off reason: Opt-in: 9 of 25 judged findings were worth acting on, below the 0.70 test-quality precision floor. Explicit enablement keeps the literal response-snapshot exemption; default scans omit this rule's findings.
 - Config threshold: `threshold` = `100`, `severity` = `error`
@@ -1651,7 +1613,7 @@ except ValueError:
 - Confidence: `medium`
 - Default enabled: yes
 - Rationale: `test-quality.test-longer-than-sut` protects the test-quality pillar by flagging test longer than sut before it becomes costly to review, maintain, or trust.
-- Fix guidance: Address the reported test longer than sut directly, or tune this rule with an explicit project configuration override when the project has a documented exception.
+- Fix guidance: Address the reported test longer than sut directly.
 - Confidence rationale: Medium confidence: the rule uses bounded heuristics with known safe escapes.
 - Options: `ratio` = `2.0`
 - Common false-positive shapes:
@@ -1669,7 +1631,7 @@ except ValueError:
 - Confidence: `high`
 - Default enabled: no
 - Rationale: `test-quality.trivial-assertion` protects the test-quality pillar by flagging trivial assertion before it becomes costly to review, maintain, or trust.
-- Fix guidance: Address the reported trivial assertion directly, or tune this rule with an explicit project configuration override when the project has a documented exception.
+- Fix guidance: Address the reported trivial assertion directly.
 - Confidence rationale: High confidence: the rule matches precise AST or source patterns.
 - Bad example: Code that triggers `test-quality.trivial-assertion` leaves trivial assertion unaddressed.
 - Good example: Code that satisfies `test-quality.trivial-assertion` makes trivial assertion explicit or simpler.
@@ -1683,7 +1645,7 @@ except ValueError:
 - Confidence: `high`
 - Default enabled: yes
 - Rationale: `test-quality.unused-mock` protects the test-quality pillar by flagging unused mock before it becomes costly to review, maintain, or trust.
-- Fix guidance: Address the reported unused mock directly, or tune this rule with an explicit project configuration override when the project has a documented exception.
+- Fix guidance: Address the reported unused mock directly.
 - Confidence rationale: High confidence: the rule matches precise AST or source patterns.
 - Bad example: Code that triggers `test-quality.unused-mock` leaves unused mock unaddressed.
 - Good example: Code that satisfies `test-quality.unused-mock` makes unused mock explicit or simpler.
@@ -1697,7 +1659,7 @@ except ValueError:
 - Confidence: `medium`
 - Default enabled: yes
 - Rationale: `waste.empty-function` protects the dead-code pillar by flagging empty function before it becomes costly to review, maintain, or trust.
-- Fix guidance: Address the reported empty function directly, or tune this rule with an explicit project configuration override when the project has a documented exception.
+- Fix guidance: Address the reported empty function directly.
 - Confidence rationale: Medium confidence: the rule uses bounded heuristics with known safe escapes.
 - Common false-positive shapes:
   - The rule counts a lone docstring or a docstring followed by `pass` or `...` as empty, even when the docstring gives the empty body a purpose.
@@ -1716,7 +1678,7 @@ except ValueError:
 - Confidence: `high`
 - Default enabled: yes
 - Rationale: `waste.unreachable-code` protects the dead-code pillar by flagging unreachable code before it becomes costly to review, maintain, or trust.
-- Fix guidance: Address the reported unreachable code directly, or tune this rule with an explicit project configuration override when the project has a documented exception.
+- Fix guidance: Address the reported unreachable code directly.
 - Confidence rationale: High confidence: the rule matches precise AST or source patterns.
 - Bad example: Code that triggers `waste.unreachable-code` leaves unreachable code unaddressed.
 - Good example: Code that satisfies `waste.unreachable-code` makes unreachable code explicit or simpler.
@@ -1789,8 +1751,8 @@ app.run(host="0.0.0.0")  # gruff: disable=security.hardcoded-bind-all-interfaces
 Suppress one or more rules on the next physical line:
 
 ```python
-# gruff: disable-next=security.dangerous-function-call,security.variable-import
-eval(payload)
+# gruff: disable-next=security.weak-crypto,security.timing-safe-comparison
+return hashlib.md5(token).hexdigest() == expected_signature
 ```
 
 Suppress one or more rules for the current file:

@@ -8,6 +8,7 @@ from gruffpy.finding.pillar import Pillar
 from gruffpy.finding.rule_tier import RuleTier
 from gruffpy.finding.severity import Severity
 from gruffpy.parser.analysis_unit import AnalysisUnit
+from gruffpy.parser.node_index import walk_nodes
 from gruffpy.rule._python_dynamism import (
     has_dataclass_decorator,
     has_framework_base,
@@ -62,7 +63,7 @@ class PublicMethodCountRule(Rule):
         settings = context.settings_for(definition)
 
         findings: list[Finding] = []
-        for node in ast.walk(unit.tree):
+        for node in walk_nodes(unit.tree):
             if not isinstance(node, ast.ClassDef):
                 continue
             if _is_exempt_from_method_count(node):

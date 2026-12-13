@@ -23,7 +23,8 @@ into a gate:
 - **Exit `1`** — an explicit gate tripped: `--fail-on <severity>` (at or above
   that severity and `--min-confidence`), `--fail-on-new` (any unreviewed finding
   under `--baseline`, including `new`, `collision`, and `notEligible` secrets,
-  or any survivor of `--diff`), or `--fail-on-diagnostics` (any diagnostic).
+  or any finding beyond the base count in a Git comparison), or
+  `--fail-on-diagnostics` (any diagnostic).
 - **Exit `2`** — the analysis could not run.
 
 Every hook finding carries `scope`, normalized threshold metadata (`measured`,
@@ -54,13 +55,37 @@ symbol` does, so a finding on an untouched line inside an edited symbol is
 counted in `suppressed.count` rather than returned. Use `analyse --changed-scope
 symbol` when you want whole-symbol attribution instead.
 
-Use `--baseline <path>` with a `gruff.baseline.v3` file written by
-`analyse --generate-baseline`, or use `--diff <ref|working-tree>` to compare
-against a Git tree. A Git comparison keeps findings beyond the base occurrence
-count (with `baselineStatus: null`). With `--baseline`, `--fail-on-new` gates on
-unreviewed findings (`new`, `collision`, and `notEligible` such as secrets; use
-`sensitiveExclusions` for reviewed secrets). With `--diff`, `--fail-on-new`
-gates on every published survivor of the base comparison.
+Use `--baseline <path>` with a `gruff.baseline.v3` file from
+`analyse --generate-baseline`. To compare against Git, use `--diff <ref>` for
+a named base, `--diff working-tree` or `--diff staged` for `HEAD`, or
+`--diff unstaged` for the index. A staged run refuses a file that also has
+unstaged edits, including a file recreated after its deletion was staged. Before the first commit, a staged scan treats all findings in
+staged files as new. Keep the checkout and index stable until the hook exits
+so the changed lines, source files, and comparison base describe the same edit.
+Git comparisons apply the working tree's `.gitignore` rules to both scans,
+including rules above a nested package. They keep findings beyond the base occurrence count
+and publish them with `baselineStatus: null`.
+
+`--diff -` reads a unified patch from stdin and reports findings on changed
+lines. In a nested package, use `git diff --no-relative -- .` to limit the
+patch to that directory and keep repository-relative names. This works even
+with `diff.relative=true`. With `git diff --relative`, `pkg/app.py` appears as
+`app.py`. Gruff treats that as a file at the repository root and can report
+zero files checked.
+
+If your Git config sets `diff.mnemonicPrefix`, add `--src-prefix=a/ --dst-prefix=b/` before `-- .`.
+A patch with Git's `i/` and `w/` style prefixes exits `2`.
+Plain unified patches without `diff --git` headers use project-relative paths. A valid empty patch selects no lines. Only added lines count as changed. A change that only deletes lines marks the line above it, and a file Git shows as binary counts in full. When piping a patch, check the
+producer's exit status (for example, with Bash `set -o pipefail`) and analyze
+the checkout used to generate it. With a piped patch, use
+`--fail-on <severity>` to gate the reported findings. `--fail-on-new` with
+`--diff -` exits 2 because that gate needs a comparison base. For new-only
+gating, run the hook with a Git comparison or with `--baseline`. A baseline
+gates on `new`, `collision`, and `notEligible` findings, and secrets are
+`notEligible`. Record a reviewed secret in `sensitiveExclusions` with a reason.
+
+A valid suppression comment with an unknown rule ID produces a
+`suppression-unknown-rule` warning. Use `--fail-on-diagnostics` to block on it.
 
 Consumers can discover the supported flag names and ordering once:
 
@@ -93,8 +118,8 @@ uv run gruff-py analyse . \
   --no-baseline \
   --fail-on warning
 
-# Piped unified diff.
-git diff | uv run gruff-py analyse . \
+# Piped unified diff, limited to the current directory.
+git diff --no-relative -- . | uv run gruff-py analyse . \
   --diff - \
   --changed-scope symbol \
   --no-baseline \

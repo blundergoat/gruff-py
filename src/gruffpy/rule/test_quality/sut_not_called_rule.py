@@ -18,6 +18,7 @@ from gruffpy.finding.pillar import Pillar
 from gruffpy.finding.rule_tier import RuleTier
 from gruffpy.finding.severity import Severity
 from gruffpy.parser.analysis_unit import AnalysisUnit
+from gruffpy.parser.node_index import walk_nodes
 from gruffpy.rule.context import RuleContext
 from gruffpy.rule.definition import RuleDefinition
 from gruffpy.rule.rule import Rule
@@ -284,7 +285,7 @@ def _collect_module_level_names(tree: ast.AST) -> frozenset[str]:
         _collect_from_module_statement(stmt, names)
     # Also pick up ``if TYPE_CHECKING:`` imports - they participate in name
     # binding even when guarded.
-    for walked in ast.walk(tree):
+    for walked in walk_nodes(tree):
         if isinstance(walked, ast.If):
             for sub in walked.body:
                 _collect_from_module_statement(sub, names)

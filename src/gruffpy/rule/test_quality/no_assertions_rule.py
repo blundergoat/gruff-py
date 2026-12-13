@@ -19,6 +19,7 @@ from gruffpy.finding.pillar import Pillar
 from gruffpy.finding.rule_tier import RuleTier
 from gruffpy.finding.severity import Severity
 from gruffpy.parser.analysis_unit import AnalysisUnit
+from gruffpy.parser.node_index import walk_nodes
 from gruffpy.rule._python_dynamism import _decorator_name
 from gruffpy.rule.context import RuleContext
 from gruffpy.rule.definition import RuleDefinition
@@ -323,7 +324,7 @@ def _imported_pytest_assertion_callees(tree: ast.AST) -> frozenset[str]:
         Helper spellings from pytest module aliases and from-imports whose module field is pytest. Empty means no extra spellings were found.
     """
     assertion_callees: set[str] = set()
-    for node in ast.walk(tree):
+    for node in walk_nodes(tree):
         # A module alias gives the rule another spelling for each supported helper.
         if isinstance(node, ast.Import):
             for imported_module in node.names:
@@ -452,7 +453,7 @@ def _imported_task_runner_decorators(tree: ast.AST) -> frozenset[str]:
     """
     decorator_names = {f"{module}.{decorator}" for module, decorator in _TASK_RUNNER_DECORATORS.items()}
     # Imports are collected once per file rather than rediscovered for every candidate function.
-    for node in ast.walk(tree):
+    for node in walk_nodes(tree):
         # Importing nox as n gives the decorator spelling n.session.
         if isinstance(node, ast.Import):
             decorator_names.update(

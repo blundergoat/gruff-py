@@ -1,3 +1,9 @@
+"""Unit tests for GenericFunctionRule, the naming rule that reports vague function and method names such as ``process`` or ``handle``.
+
+The rule is off by default; once a user enables it, each finding asks for a more specific name such as ``process_<noun>``.
+These tests pin which names are reported, how a method's class bases affect that, and the remediation text users see.
+"""
+
 import ast
 
 import pytest
@@ -245,3 +251,16 @@ def test_default_off_and_explicit_enable_use_the_same_detector():
     enabled = [finding for finding in registry.analyse([unit], context) if finding.rule_id == GenericFunctionRule.ID]
     assert len(enabled) == 1
     assert enabled[0].remediation == "Rename 'process' to ``process_<noun>``."
+
+
+def test_base_too_deep_to_unparse_is_not_an_imported_base():
+    """Report a vague method name whose class base nests too deeply for ``ast.unparse``, as for any unrecognized base.
+
+    Returns:
+        None after the assertion succeeds.
+    """
+    # Shallow enough for ast.parse but too deep for ast.unparse to rebuild as text.
+    base = "{1: " * 190 + "1" + "}" * 190
+    src = f"class C({base}):\n    def handle(self, data):\n        return data\n"
+    findings = GenericFunctionRule().analyse(_unit(src), _ctx())
+    assert [finding.metadata["identifier"] for finding in findings] == ["handle"]

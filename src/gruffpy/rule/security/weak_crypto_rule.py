@@ -3,10 +3,13 @@
 Users see MD5/SHA1 warnings when arguments or surrounding names suggest
 passwords, tokens, signatures, or similar material. A literal
 ``usedforsecurity=False`` marks only those weak-hash calls as non-security use.
+A weak hash over fresh random bytes, such as an HTTP Digest client nonce, stays
+quiet unless password material reaches it.
 Fast SHA-256/SHA-512 password storage remains visible and requires a KDF.
 """
 
 import ast
+from collections.abc import Callable
 
 from gruffpy.finding.confidence import Confidence
 from gruffpy.finding.finding import Finding
@@ -14,9 +17,11 @@ from gruffpy.finding.pillar import Pillar
 from gruffpy.finding.rule_tier import RuleTier
 from gruffpy.finding.severity import Severity
 from gruffpy.parser.analysis_unit import AnalysisUnit
+from gruffpy.parser.node_index import walk_nodes
 from gruffpy.rule.context import RuleContext
 from gruffpy.rule.definition import RuleDefinition
 from gruffpy.rule.rule import Rule
+from gruffpy.rule.security._digest_extension import skipped_digest_calls
 from gruffpy.rule.security._security_metadata import finding_security_metadata
 from gruffpy.rule.security._security_node_helper import (
     call_keyword,
@@ -27,20 +32,8 @@ from gruffpy.rule.security._security_node_helper import (
 _WEAK_ALGORITHMS: frozenset[str] = frozenset({"md5", "sha1"})
 _FAST_PASSWORD_HASH_ALGORITHMS: frozenset[str] = frozenset({"sha256", "sha512"})
 _SOURCE_NEEDLES: tuple[str, ...] = ("hashlib", "md5", "sha1", "sha256", "sha512")
-_PASSWORD_HASH_TOKENS: frozenset[str] = frozenset(
-    {
-        "password",
-        "passwd",
-        "passphrase",
-        "secret",
-        "token",
-        "credential",
-        "credentials",
-        "api_key",
-        "apikey",
-        "private_key",
-    }
-)
+_PASSWORD_HASH_TOKENS: frozenset[str] = frozenset({"password", "passwd", "passphrase"})
+_FRESH_RANDOM_BYTE_SOURCES: frozenset[str] = frozenset({"os.urandom", "secrets.token_bytes", "secrets.token_hex", "secrets.token_urlsafe"})
 
 
 class WeakCryptoRule(Rule):
@@ -67,7 +60,6 @@ class WeakCryptoRule(Rule):
             tier=RuleTier.V01,
             default_severity=Severity.WARNING,
             confidence=Confidence.HIGH,
-            default_enabled=False,
         )
 
     def analyse(self, unit: AnalysisUnit, context: RuleContext) -> list[Finding]:
@@ -86,11 +78,14 @@ class WeakCryptoRule(Rule):
             return []
         definition = self.definition()
         findings: list[Finding] = []
-        for node in ast.walk(unit.tree):
+        skipped_calls = skipped_digest_calls(unit.tree)
+        for node in walk_nodes(unit.tree):
             candidate = _weak_crypto_call(node)
             if candidate is None:
                 continue
             call, algorithm, source_label = candidate
+            if call in skipped_calls:
+                continue
             findings.append(_finding_for_call(definition, unit.file.display_path, call, algorithm, source_label))
         return findings
 
@@ -122,6 +117,9 @@ def _weak_crypto_call(node: ast.AST) -> tuple[ast.Call, str, str] | None:
             return None
         if not _has_security_context_smell(node):
             return None
+        # Another digest adds no entropy to a nonce whose unpredictability comes from fresh random bytes.
+        if _hashes_fresh_random_bytes(node) and not _has_password_hashing_context_smell(node):
+            return None
         return node, weak_algorithm, "security-sensitive-material"
     fast_password_algorithm = _fast_password_hash_algorithm(call_target)
     if fast_password_algorithm is None or not _has_password_hashing_context_smell(node):
@@ -143,6 +141,146 @@ def _has_literal_usedforsecurity_opt_out(hash_call: ast.Call) -> bool:
     if non_security_value is None:
         return False
     return isinstance(non_security_value, ast.Constant) and non_security_value.value is False
+
+
+def _hashes_fresh_random_bytes(hash_call: ast.Call) -> bool:
+    """Decide whether fresh random bytes reach a weak hash's positional input without password material.
+
+    Names count when an earlier assignment or augmented assignment in the same function binds them to random bytes;
+    a later plain assignment replaces that state.
+
+    Args:
+        hash_call: MD5/SHA1 call whose positional arguments are inspected.
+
+    Returns:
+        True when a recognized random-byte call or random-bound name reaches the arguments and no password-bound name does.
+    """
+    random_names, password_names = _random_and_password_bindings(hash_call)
+    reaches_random_bytes = False
+    for arg in hash_call.args:
+        for node in ast.walk(arg):
+            if isinstance(node, ast.Name) and node.id in password_names:
+                return False
+            if _is_fresh_random_byte_call(node) or (isinstance(node, ast.Name) and node.id in random_names):
+                reaches_random_bytes = True
+    return reaches_random_bytes
+
+
+def _random_and_password_bindings(hash_call: ast.Call) -> tuple[set[str], set[str]]:
+    """Follow preceding name bindings and require a straight-line assignment to prove randomness.
+
+    Args:
+        hash_call: Call whose enclosing function or module supplies the bindings.
+
+    Returns:
+        Names bound to fresh random bytes, and names bound to password material, just before the call.
+    """
+    scope: ast.AST | None = getattr(hash_call, "parent", None)
+    while scope is not None and not isinstance(scope, ast.FunctionDef | ast.AsyncFunctionDef | ast.Module):
+        scope = getattr(scope, "parent", None)
+    random_names: set[str] = set()
+    password_names: set[str] = set()
+    if scope is None:
+        return random_names, password_names
+    for statement in _bindings_before(scope, hash_call):
+        value = statement.value
+        if value is None:
+            continue
+        names = _target_names(statement.targets if isinstance(statement, ast.Assign) else [statement.target])
+        has_password = _value_reaches(value, password_names, _is_password_material_node)
+        # A nested write may replace random bytes or introduce a password on another path.
+        if getattr(statement, "parent", None) is not scope:
+            random_names.difference_update(names)
+            if has_password:
+                password_names.update(names)
+            continue
+        has_random = _value_reaches(value, random_names, _is_fresh_random_byte_call)
+        for name in names:
+            # A direct assignment replaces the earlier value. An augmented assignment keeps it.
+            if not isinstance(statement, ast.AugAssign):
+                random_names.discard(name)
+                password_names.discard(name)
+            if has_random:
+                random_names.add(name)
+            if has_password:
+                password_names.add(name)
+    return random_names, password_names
+
+
+def _bindings_before(scope: ast.AST, hash_call: ast.Call) -> list[ast.Assign | ast.AnnAssign | ast.AugAssign]:
+    """Collect the scope's assignments that end before the hash call starts.
+
+    Args:
+        scope: Function or module whose statements are searched; nested functions, lambdas and classes are skipped.
+        hash_call: Call whose start position bounds the search.
+
+    Returns:
+        Assignments in source order.
+    """
+    found: list[ast.Assign | ast.AnnAssign | ast.AugAssign] = []
+    pending = list(ast.iter_child_nodes(scope))
+    while pending:
+        node = pending.pop()
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef | ast.Lambda):
+            continue
+        if isinstance(node, ast.Assign | ast.AnnAssign | ast.AugAssign) and (node.end_lineno or node.lineno, node.end_col_offset or 0) <= (
+            hash_call.lineno,
+            hash_call.col_offset,
+        ):
+            found.append(node)
+        pending.extend(ast.iter_child_nodes(node))
+    return sorted(found, key=lambda statement: (statement.lineno, statement.col_offset))
+
+
+def _target_names(targets: list[ast.expr]) -> list[str]:
+    """List plain names assigned by direct targets, without unpacking tuples or reading attributes.
+
+    Args:
+        targets: Assignment targets to inspect.
+
+    Returns:
+        Identifiers of the direct name targets.
+    """
+    return [target.id for target in targets if isinstance(target, ast.Name)]
+
+
+def _value_reaches(value: ast.expr, bound_names: set[str], matches_node: Callable[[ast.AST], bool]) -> bool:
+    """Check whether an assigned value contains a matching node or a name already bound to one.
+
+    Args:
+        value: Assigned expression to walk.
+        bound_names: Names that already carry the property.
+        matches_node: Test for a node that introduces the property directly.
+
+    Returns:
+        True when any node in the value matches or names a bound variable.
+    """
+    return any(matches_node(node) or (isinstance(node, ast.Name) and node.id in bound_names) for node in ast.walk(value))
+
+
+def _is_fresh_random_byte_call(node: ast.AST) -> bool:
+    """Recognize qualified standard-library calls that return fresh random bytes or text.
+
+    Args:
+        node: Expression node to test.
+
+    Returns:
+        True for ``os.urandom`` and the ``secrets.token_*`` helpers.
+    """
+    return isinstance(node, ast.Call) and call_target_name(node) in _FRESH_RANDOM_BYTE_SOURCES
+
+
+def _is_password_material_node(node: ast.AST) -> bool:
+    """Recognize a name or attribute leaf that contains a password-material token.
+
+    Args:
+        node: Expression node to test.
+
+    Returns:
+        True when the node's name contains a configured password-material token.
+    """
+    name = _security_name(node)
+    return name is not None and _has_password_hashing_smell(name)
 
 
 def _finding_for_call(
@@ -250,7 +388,7 @@ def _has_security_smelling_argument(call: ast.Call) -> bool:
     """
     for arg in call.args:
         for node in ast.walk(arg):
-            if isinstance(node, ast.Name) and has_security_smell(node.id):
+            if isinstance(node, ast.Name) and (has_security_smell(node.id) or _has_password_hashing_smell(node.id)):
                 return True
     return False
 

@@ -5,10 +5,14 @@ counter before/after invoking the full registry on a single unit and asserts
 the delta is 1, not N - proving every test-quality rule shares the cached scope.
 """
 
+import gc
+import weakref
+
 from gruffpy.rule.registry import RuleRegistry
 from gruffpy.rule.test_quality._test_quality_node_helper import (
     compute_count,
     reset_compute_count,
+    scopes_for_unit,
 )
 from tests.unit.rule.test_quality._helpers import default_ctx, make_unit
 
@@ -61,3 +65,18 @@ def test_scope_cache_persists_across_calls_for_same_tree():
     registry.analyse([unit], default_ctx())
     second = compute_count()
     assert second == first, f"Cache miss across analyse calls: {first} -> {second}"
+
+
+def test_scope_cache_releases_a_discarded_tree():
+    """Let the test AST and its parent links be collected after its analysis unit is discarded.
+
+    Returns:
+        None. Checks a weak reference to the parsed module after collection.
+    """
+    unit = make_unit("def test_total(): pass")
+    assert unit.tree is not None
+    tree_ref = weakref.ref(unit.tree)
+    assert scopes_for_unit(unit)
+    del unit
+    gc.collect()
+    assert tree_ref() is None

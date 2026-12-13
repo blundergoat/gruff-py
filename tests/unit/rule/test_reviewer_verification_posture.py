@@ -1,4 +1,8 @@
-"""Regression tests for the reviewer-verification rule posture."""
+"""Regression tests for the reviewer-verification rule posture.
+
+Each table pins a rule ID to its expected posture: whether it is enabled, its severity, and its confidence.
+A failure means a rule's posture changed, which changes which findings a run reports and how they are labelled.
+"""
 
 import pytest
 
@@ -15,42 +19,40 @@ _DOCS_MISSING_POSTURE: dict[str, Posture] = {
     "docs.missing-param-doc": (True, "advisory", "medium"),
     "docs.missing-raises-doc": (True, "advisory", "low"),
     "docs.missing-readme": (True, "advisory", "medium"),
-    "docs.missing-return-doc": (False, "advisory", "medium"),
+    "docs.missing-return-doc": (True, "advisory", "medium"),
 }
 
 _SECURITY_POSTURE: dict[str, Posture] = {
     "security.cors-wildcard-with-credentials": (True, "error", "high"),
-    "security.dangerous-function-call": (False, "error", "high"),
     "security.dependency-git-reference": (True, "warning", "high"),
     "security.dependency-local-path": (True, "warning", "high"),
     "security.dependency-url-reference": (True, "warning", "high"),
     "security.disabled-ssl-verification": (True, "error", "high"),
-    "security.django-raw-sql": (False, "warning", "high"),
     "security.error-suppression": (True, "advisory", "medium"),
     "security.extract-compact-user-input": (True, "warning", "medium"),
     "security.flask-debug-enabled": (True, "error", "high"),
     "security.github-actions-broad-permissions": (True, "warning", "high"),
     "security.github-actions-pull-request-target": (True, "error", "high"),
     "security.github-actions-remote-shell": (True, "warning", "high"),
-    "security.github-actions-secrets-in-pr": (False, "warning", "medium"),
     "security.github-actions-unpinned-action": (True, "warning", "high"),
     "security.hardcoded-bind-all-interfaces": (True, "warning", "medium"),
-    "security.hardcoded-framework-secret-key": (False, "error", "high"),
-    "security.header-injection": (False, "warning", "medium"),
+    "security.hardcoded-framework-secret-key": (True, "error", "high"),
     "security.insecure-random": (True, "warning", "medium"),
-    "security.insecure-temp-file": (False, "warning", "medium"),
+    "security.insecure-temp-file": (True, "warning", "medium"),
     "security.insecure-tls-protocol": (True, "error", "high"),
     "security.jinja2-autoescape-off": (True, "error", "high"),
+    "security.jwt-verify-bypass": (True, "warning", "medium"),
     "security.paramiko-no-host-key-check": (True, "error", "high"),
     "security.path-traversal": (True, "error", "high"),
-    "security.shell-injection": (False, "error", "high"),
-    "security.silent-except": (False, "advisory", "high"),
+    "security.plaintext-transport-literal": (True, "warning", "medium"),
+    "security.shell-injection": (True, "error", "high"),
+    "security.silent-except": (True, "advisory", "high"),
     "security.ssrf": (True, "error", "high"),
-    "security.unsafe-pickle": (False, "error", "high"),
-    "security.unsafe-yaml-load": (False, "error", "high"),
-    "security.variable-import": (False, "warning", "medium"),
-    "security.weak-crypto": (False, "warning", "high"),
-    "security.xxe": (False, "error", "high"),
+    "security.timing-safe-comparison": (True, "warning", "medium"),
+    "security.unsafe-pickle": (True, "error", "high"),
+    "security.unsafe-yaml-load": (True, "error", "high"),
+    "security.weak-crypto": (True, "warning", "high"),
+    "security.xxe": (True, "error", "high"),
 }
 
 _SENSITIVE_DATA_POSTURE: dict[str, Posture] = {
@@ -61,7 +63,7 @@ _SENSITIVE_DATA_POSTURE: dict[str, Posture] = {
     "sensitive-data.hardcoded-env-value": (True, "warning", "medium"),
     "sensitive-data.jwt-token": (True, "warning", "high"),
     "sensitive-data.phi-pattern": (True, "warning", "medium"),
-    "sensitive-data.private-key": (False, "warning", "high"),
+    "sensitive-data.private-key": (True, "warning", "high"),
     "sensitive-data.url-credentials": (False, "warning", "high"),
 }
 

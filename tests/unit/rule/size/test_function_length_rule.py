@@ -1,3 +1,9 @@
+"""Unit tests for FunctionLengthRule, which reports functions and lambdas with more code lines than the configured threshold.
+
+Each finding names the function, records its line count in metadata and starts at the decorator line when there is one.
+These tests pin which lines count toward that total, including decorators, documentation and lambdas.
+"""
+
 import ast
 
 from gruffpy.config.analysis_config import AnalysisConfig
@@ -143,6 +149,19 @@ def test_decorator_lines_are_free_but_still_mark_the_start():
     f = findings[0]
     assert f.metadata["lines"] == 2
     assert f.line == 1  # the finding still starts at the decorator line
+
+
+def test_decorator_lambda_keeps_its_one_line_minimum() -> None:
+    """Measure a lambda written in a decorator at one line, so a zero threshold still reports it.
+
+    Decorator lines do not count toward the function below them, but the lambda written there keeps its own one-line minimum.
+
+    Returns:
+        None. Checks lengths for the decorated function and the separately reported lambda.
+    """
+    source = "@decorate(lambda: 1)\ndef f():\n    return 1\n"
+    findings = FunctionLengthRule().analyse(_make_unit(source), _ctx(threshold=0))
+    assert [(finding.symbol, finding.metadata["lines"]) for finding in findings] == [("f", 2), ("f.<lambda:1>", 1)]
 
 
 def test_function_with_101_code_lines_is_reported_whatever_its_documentation():

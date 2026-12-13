@@ -1,6 +1,6 @@
 ---
 category: rules
-last_reviewed: 2026-11-25
+last_reviewed: 2026-12-10
 ---
 
 ## Footgun: `RuleDefinition.description` is a short label, not sentence-level prose
@@ -131,7 +131,7 @@ treating the ancestor as exempting; `_main_guard_branch` returns `"body"` or
 ## Footgun: exemption / safe-guard matchers recognize only the canonical spelling and miss equivalent variants
 
 **Status:** active | **Created:** 2026-06-14 | **Evidence:** ACTUAL_MEASURED
-**Incident count:** 6 | **Latest occurrence:** 2026-08-11
+**Incident count:** 7 | **Latest occurrence:** 2026-12-10
 **Decision changed:** Resolve import aliases and equivalent syntax at the file
 boundary before classifying individual nodes.
 
@@ -160,6 +160,14 @@ findings from the direct-import form.
 `src/gruffpy/rule/test_quality/no_assertions_rule.py` (search:
 `_imported_pytest_assertion_callees`) now resolves supported helper bindings
 once per source file before it inspects test functions.
+
+The seventh incident was found in review on 2026-12-10. The shared taint helper
+kept request data through `base64.b64decode` but not through
+`from base64 import b64decode` or `import base64 as b`, so
+`pickle.loads(b64decode(request.form[...]))` stopped reporting. This time the
+miss was a false negative on an unsafe load.
+`src/gruffpy/rule/security/_security_taint_helper.py` (search:
+`_base64_decoder_bindings`) now resolves those bindings once per file.
 
 When matching a shape for an exemption or safe guard, enumerate equivalent
 spellings up front: aliases and direct imports, Boolean conjunctions,
@@ -298,7 +306,59 @@ Measured on 2026-11-25 against the external Python corpus: `pytest` stores its s
 
 `src/gruffpy/suppression/parser.py` (search: `_GRUFF_COMMENT_RE`) matches `\bgruff\s*:\s*(?P<body>.*)` anywhere inside a Python `#` comment token, not only at the start of the comment. Mentioning `` `gruff: disable` `` inside an explanatory comment in `src/gruffpy/rule/docs/ignore_directive_reason_rule.py` triggered `[SUPPRESSION-PARSE-ERROR] Malformed gruff suppression comment.` and exited `2` during dogfood verification on 2026-11-25.
 
+## Footgun: A Visitor That Spends More Frames Per Tree Level Lowers The Safe Parse Depth
+
+**Status:** active | **Created:** 2026-12-03 | **Evidence:** ACTUAL_MEASURED
+**Decision changed:** After adding or changing a recursive rule visitor or walker, run `uv run gruff-py analyse` on `x = a` followed by 316 `.b` attributes (tree depth 320) and confirm it reports without a traceback.
+**Trigger phase:** ACT
+**Caught at:** VERIFY
+
+`PythonFileParser.parse` in `src/gruffpy/parser/python_parser.py` (search: `MAX_SYNTAX_TREE_DEPTH = 320`) hands rules no tree deeper than 320 levels. The number is measured, not derived. Rule visitors recurse against Python's default 1,000-frame limit: `ast.NodeVisitor` spends two frames per level, and `visit_Attribute` in `src/gruffpy/rule/design/single_implementor_protocol_rule.py` adds a third.
+
+On 2026-12-03, attribute chains overflowed at depth 329 on Python 3.11 and 330 on 3.12, through both `analyse` and `hook`; method chains overflowed at 394, and every other shape tried at 491 or deeper. A visitor that spends four frames per level would overflow near depth 245, below the limit, and an uncaught `RecursionError` would end the whole scan again.
+
+`ast.parse` itself raises `RecursionError` or `MemoryError`, not `SyntaxError`, on very deep input (from a 3,000-term `+` chain on 3.11), so the parser catches both. A rule that calls `ast.parse` on text it extracts, such as a comment or a quoted annotation, must catch them too, as `_has_explanatory_comment` in `src/gruffpy/rule/security/silent_except_rule.py` (search: `except (SyntaxError, RecursionError, MemoryError)`) does.
+
+The depth limit does not protect `ast.unparse`, which spends 5-7 frames per bracket level. The tokenizer allows 200 nested brackets, so a 190-deep dict, only about 195 tree levels, overflowed `ast.unparse` in three rules on 2026-12-03. Wrap every new `ast.unparse` of user code in `except RecursionError`, as `_finding` in `src/gruffpy/rule/test_quality/static_analysis_redundant_test_rule.py` (search: `assertion = ast.get_source_segment`) does.
+
+Regression coverage: `tests/unit/parser/test_python_parser.py` (search: `def test_long_chain_within_the_depth_limit_still_parses`) checks parsing only, not the rules, which is why the manual check above is the decision this entry changes.
+
+## Footgun: `docs.ignore-directive-reason` judges only the first pattern that matches a comment
+
+**Status:** active | **Created:** 2026-12-06 | **Evidence:** ACTUAL_MEASURED
+**Decision changed:** Add a new ignore-comment pattern at the end of `_DIRECTIVE_PATTERNS`, then compare the rule with and without it on comments that mix the new comment with each existing one before trusting the rule's own tests.
+**Trigger phase:** ACT
+**Caught at:** VERIFY
+
+`_unexplained_directive` in `src/gruffpy/rule/docs/ignore_directive_reason_rule.py` (search: `for pattern in _DIRECTIVE_PATTERNS`) tries the patterns in tuple order and returns on the first one that matches the comment. It judges that comment's reason and never tries a later pattern, so a pattern's position decides which comment is judged.
+
+On 2026-12-06 a pattern for ty's ignore comment was first placed after the pyright pattern, ahead of the `pragma: no cover` pattern and the pattern for gruff's own disable comment. A line with an explained ty comment followed by an unexplained `# pragma: no cover` reported the pragma at commit `3b8eaf0` and reported nothing with the new pattern in place. The ty comment matched first, its reason was accepted, and the pragma was never judged. The rule's 24 tests and the full gate passed. Only a run of the rule with and without the pattern on mixed comments showed the lost finding.
+
+With the pattern last, a grid of 5,168 mixed comments lost or changed no existing finding. `tests/unit/rule/docs/test_ignore_directive_reason_rule.py` (search: `def test_unexplained_pragma_after_an_explained_ty_ignore_still_emits`) pins the pragma case.
+
+## Footgun: a rule that parses text can decide differently in a forked worker on Python 3.12
+
+**Status:** active | **Created:** 2026-12-06 | **Evidence:** ACTUAL_MEASURED
+
+On Linux, `RuleRegistry.analyse` runs per-file rules in forked workers (`src/gruffpy/rule/registry.py`, search: `def _analyse_batch`).
+The workers raise their recursion limit until a rule has the serial path's Python recursion headroom (search: `def _recursion_headroom`).
+CPython 3.12 bounds recursion in C code, such as `ast.parse` building a tree, with a fixed counter that `sys.setrecursionlimit` cannot move.
+A worker's stack holds more C-level calls from `multiprocessing`, so it reaches that bound sooner: three nesting levels in the measurements below.
+`security.silent-except` parses comment text (`src/gruffpy/rule/security/silent_except_rule.py`, search: `ast.parse(candidate)`) and treats a RecursionError as prose.
+A comment of about 9,984 to 9,986 `+a` terms was reported serially and not with workers (measured from the console script: serial 9986, pooled 9983).
+The serial bound itself moves with the caller: 9989 under Click's test runner. On Python 3.11 the parse counts against the Python limit, and workers matched exactly.
+
+Do not add a rule that parses unbounded text from a file, such as comments, strings or docstrings, without bounding that text first.
+Text inside the parsed tree is safe: the parser's 320-level guard (`src/gruffpy/parser/python_parser.py`, search: `MAX_SYNTAX_TREE_DEPTH = 320`) keeps it far below the bound.
+
 ## Resolved Entries
+
+## Footgun: a weak-key scope cache kept discarded syntax trees alive
+
+**Status:** resolved | **Created:** 2026-12-05 | **Resolved:** 2026-12-05 | **Evidence:** ACTUAL_MEASURED
+**Decision changed:** When caching nodes with parent links, verify that the parsed module can be collected after its analysis unit is discarded.
+
+The shared test scope map held function nodes whose parent links reached the module used as its weak key. Running the return-documentation rule alone on one test kept the module alive after garbage collection. Storing the map on the module keeps lookups shared within a scan and lets the cycle be collected. See `scopes_for_unit` in [the scope helper](../../../src/gruffpy/rule/test_quality/_test_quality_node_helper.py) and `test_scope_cache_releases_a_discarded_tree` in [the cache checks](../../../tests/unit/rule/test_quality/test_memoisation_gate.py).
 
 ## Footgun: fixed sentinels collide with decoded user literals
 

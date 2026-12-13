@@ -140,6 +140,32 @@ class Payload:
     assert findings[0].metadata["missingFields"] == ["value", "status"]
 
 
+def test_adjacent_field_docstrings_combine_with_class_docs():
+    """Returns no value. Verify strict coverage counts only a field's immediate nonblank string."""
+    src = '''
+from dataclasses import dataclass
+
+@dataclass
+class Payload:
+    """Record.
+
+    Attributes:
+        name: Display name.
+    """
+    name: str
+    value: int
+    """Stored value."""
+    enabled: bool
+    marker = 1
+    """Marker value."""
+'''
+    rule = DataclassAttributesRule()
+    ctx = RuleContext(project_root="/", config=AnalysisConfig(rules={rule.ID: RuleSettings(options={"require_all_fields": True})}))
+    findings = rule.analyse(make_unit(src), ctx)
+    assert len(findings) == 1
+    assert findings[0].metadata["missingFields"] == ["enabled"]
+
+
 def test_private_dataclass_is_skipped():
     """Report nothing for an undocumented private dataclass.
 

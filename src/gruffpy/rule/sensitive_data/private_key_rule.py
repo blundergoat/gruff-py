@@ -36,7 +36,7 @@ _MARKER_ASSIGNMENT_PAIR_RE = re.compile(
 
 
 class PrivateKeyRule(SourceTextRule):
-    """Report private-key headers when a developer explicitly enables the check.
+    """Report private-key headers written in source text.
 
     Use the raw-text stage so incomplete or escaped key material still raises a warning.
     Findings show the header's source line and rotation guidance, with a redacted preview.
@@ -45,7 +45,7 @@ class PrivateKeyRule(SourceTextRule):
     ID = "sensitive-data.private-key"
 
     def definition(self) -> RuleDefinition:
-        """Supply the opt-in warning metadata for a possible committed private key.
+        """Supply the warning metadata for a possible committed private key.
 
         Returns:
             Definition for a high-confidence warning in the sensitive-data pillar.
@@ -57,7 +57,6 @@ class PrivateKeyRule(SourceTextRule):
             tier=RuleTier.V01,
             default_severity=Severity.WARNING,
             confidence=Confidence.HIGH,
-            default_enabled=False,
         )
 
     def analyse(self, unit: AnalysisUnit, context: RuleContext) -> list[Finding]:

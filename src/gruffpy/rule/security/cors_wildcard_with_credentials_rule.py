@@ -30,6 +30,7 @@ from gruffpy.finding.pillar import Pillar
 from gruffpy.finding.rule_tier import RuleTier
 from gruffpy.finding.severity import Severity
 from gruffpy.parser.analysis_unit import AnalysisUnit
+from gruffpy.parser.node_index import walk_nodes
 from gruffpy.rule.context import RuleContext
 from gruffpy.rule.definition import RuleDefinition
 from gruffpy.rule.rule import Rule
@@ -84,7 +85,7 @@ class CorsWildcardWithCredentialsRule(Rule):
             return []
         definition = self.definition()
         findings: list[Finding] = []
-        for node in ast.walk(unit.tree):
+        for node in walk_nodes(unit.tree):
             if not isinstance(node, ast.Call):
                 continue
             if not _is_cors_call(node):

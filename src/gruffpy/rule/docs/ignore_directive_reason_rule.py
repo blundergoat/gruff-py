@@ -3,6 +3,7 @@
 A finding points to a directive the reviewer cannot yet assess. A tracker reference can supply that reason.
 Files identified by a generated-file header are skipped because the lasting edit belongs in the generator.
 The rule keeps `noqa` codes separate from neighbouring directives such as `isort:skip`.
+Ignore comments that directly follow another one on the same line are not its reason.
 """
 
 import re
@@ -40,6 +41,10 @@ _DIRECTIVE_PATTERNS: tuple[re.Pattern[str], ...] = (
         r"(?:\s*,\s*[A-Za-z0-9_.-]+)*)(?=\s*(?:#|--|-|:|$))",
         re.IGNORECASE,
     ),
+    # Kept last on purpose: when an earlier pattern also matches the comment, that pattern decides the outcome.
+    # ty reads its comment only directly after a ``#`` and in lower case, so the pattern does too.
+    # A sentence that names the comment, or a word ending in "ty", therefore stays quiet.
+    re.compile(r"(?:^|#)\s*(?P<directive>ty:\s*ignore(?:\[[^\]]+\])?)(?=\s*(?:#|--|-|:|$))"),
 )
 _GENERIC_REASONS = frozenset(
     {
@@ -169,14 +174,15 @@ def _extract_reason(body: str, directive_end: int) -> str:
     """Extract the developer's rationale after a matched directive, stripping leading separators or foreign directives.
 
     Handles second inline comments (`# ...`) and common separators (`,`, `--`, `-`, `:`), while refusing to treat a neighbouring tool directive
-    such as `, isort:skip` as an explanation.
+    such as `, isort:skip` as an explanation. Further ignore comments that directly follow the directive explain nothing about it.
 
     Args:
         body: Full comment body containing the matched suppression directive.
         directive_end: Character offset immediately after the matched directive token.
 
     Returns:
-        Stripped rationale text; an empty string when nothing follows or only another tool directive follows after a comma.
+        Stripped rationale text; an empty string when nothing follows, when only another tool directive follows after a comma, or when a second
+        `#` directly follows and leads to nothing but further ignore comments. Text after such further ignore comments is the rationale.
     """
     tail = body[directive_end:].strip()
     # Nothing after the directive means the developer left a bare suppression with no rationale.
@@ -185,7 +191,21 @@ def _extract_reason(body: str, directive_end: int) -> str:
     second_comment = _SECOND_COMMENT.search(tail)
     # A trailing `# ...` (for example `# type: ignore[arg-type]  # urllib3#3072`) carries the rationale after `#`.
     if second_comment is not None:
-        return tail[second_comment.end() :].strip()
+        rationale = tail[second_comment.end() :].strip()
+        # With no text between the directive and that `#`, ignore comments at the start of the second comment explain nothing.
+        return _reason_after_ignore_comments(rationale) if second_comment.start() == 0 else rationale
+    return _without_separator(tail)
+
+
+def _without_separator(tail: str) -> str:
+    """Drop the separator developers place between a directive and its explanation.
+
+    Args:
+        tail: Stripped, non-empty text that follows a directive in the same comment.
+
+    Returns:
+        The text after a leading `,`, `--`, `-` or `:`; empty when a comma leads only to another tool's directive.
+    """
     # A comma may introduce another tool directive (`# noqa:F401, isort:skip`), which must not count as a reason.
     if tail.startswith(","):
         remainder = tail[1:].strip()
@@ -198,6 +218,34 @@ def _extract_reason(body: str, directive_end: int) -> str:
     if tail.startswith(":"):
         return tail[1:].strip()
     return tail
+
+
+def _reason_after_ignore_comments(second_comment_text: str) -> str:
+    """Return what a second comment says once the ignore comments it starts with are set aside.
+
+    Two ignore comments on one line, such as a mypy comment followed by a ty comment, explain nothing about each other. Only the text after
+    them can be a reason, so `# ty: ignore[invalid-assignment] -- fix` leaves `fix`.
+
+    Args:
+        second_comment_text: Stripped text that follows the second `#` of a comment.
+
+    Returns:
+        The text unchanged when it does not start with an ignore comment matched by `_DIRECTIVE_PATTERNS`. Otherwise the text after the
+        leading ignore comments and any separator, which is empty when nothing else follows.
+    """
+    remaining = second_comment_text
+    # Each pass consumes one ignore comment and the `#` after it, so a long run of them costs no call depth.
+    while remaining:
+        matches = (pattern.match(remaining) for pattern in _DIRECTIVE_PATTERNS)
+        match = next((found for found in matches if found is not None), None)
+        if match is None:
+            break
+        remaining = remaining[match.end() :].strip()
+        # Text that follows an ignore comment without a new `#` is the reason given for the whole run.
+        if remaining and not remaining.startswith("#"):
+            return _without_separator(remaining)
+        remaining = remaining.removeprefix("#").strip()
+    return remaining
 
 
 def _is_substantive_reason(reason: str) -> bool:

@@ -24,6 +24,10 @@ ClickDecorator = Callable[[Callable[..., Any]], Callable[..., Any]]
 _command_root: click.Group | None = None
 
 
+# Click context key set when --generate-baseline was given without a destination.
+_BARE_GENERATE_BASELINE = "gruffpy.bare_generate_baseline"
+
+
 class _AnalyseCommand(click.Command):
     """Teach Click how to read an optional baseline destination.
 
@@ -58,7 +62,20 @@ class _AnalyseCommand(click.Command):
                 continue
             # A scan target such as `target.py`, another option, or nothing at all follows, so use the standard destination.
             args[index] = f"--generate-baseline={DEFAULT_BASELINE_FILENAME}"
+            ctx.meta[_BARE_GENERATE_BASELINE] = True
         return super().parse_args(ctx, args)
+
+
+def was_generate_baseline_bare() -> bool:
+    """Return True when ``--generate-baseline`` was given without a destination.
+
+    The default baseline then belongs in the project root, where later scans look for it.
+
+    Returns:
+        True when the analyse command filled in the default filename. False for a typed destination or when there is no active Click context.
+    """
+    ctx = click.get_current_context(silent=True)
+    return ctx is not None and bool(ctx.meta.get(_BARE_GENERATE_BASELINE))
 
 
 def was_fail_on_set_on_cli() -> bool:

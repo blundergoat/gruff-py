@@ -2,11 +2,40 @@
 
 How to move a project between `gruff-py` release lines, what each minor bump breaks, and how to go back. Every breaking change below matches `CHANGELOG.md`.
 
+## Refresh your config after upgrading
+
+After upgrading `gruff-py`, save a copy of `.gruff-py.yaml` and run `gruff-py init --force` from the project root. This refreshes the generated rule list and keeps supported rule overrides and ignored paths. Review the config diff before committing it.
+
+`init --force` refuses a config that still names a rule the new version no longer ships, and leaves the file unchanged. Delete those IDs first; each release's section below lists them, and `migrate-config` does not remove them. If you configure Gruff in `pyproject.toml`, edit your Gruff table there by hand. For legacy YAML or a config the new version rejects, follow the migration steps below first.
+
 ## What is stable inside a release line
 
 - Rule identifiers keep their meaning and are never renamed or repurposed within a `0.x` patch series.
 - Configuration filenames, documented keys, and severity-gate exit codes stay stable across patch releases.
 - Machine-output schema versions change only on a minor release (`0.5.x` → `0.6.0`).
+
+## What changes in `0.7.0`
+
+1. **Five security rules are removed.** The retired IDs are `security.dangerous-function-call`, `security.django-raw-sql`, `security.github-actions-secrets-in-pr`, `security.header-injection` and `security.variable-import`. A config written by `gruff-py init` in `0.6.0` names all five under `rules:`. On `0.7.0` those blocks warn and are ignored, but `init --force` and `--strict-config` refuse the file. A `selection` list, a `sensitiveExclusions` entry, or an `--include-rule`, `--exclude-rule`, `--show-rule` or `--hide-rule` flag that names one exits `2`. `migrate-config` leaves them in place, so delete them by hand.
+2. **Unknown or retired rule IDs in `# gruff:` comments warn instead of exiting `2`.** The run continues with a `suppression-unknown-rule` warning, which reverses `0.6.0`. To keep blocking on them, run `hook --fail-on-diagnostics`, which exits `1` on the warning.
+3. **Scans use the project root wherever you run them.** `analyse`, `report`, `summary`, `hook` and `check-ignore` read the config of the nearest directory at or above the scanned files that holds `pyproject.toml`, `.git`, `.gruff-py.yaml` or `.gruff.yaml`, and report paths from it. Running `analyse sample.py` from `src` now reports `src/sample.py`, and a package with its own `pyproject.toml` is its own root. A baseline generated with `0.6.0` from a subdirectory may report reviewed findings as new; regenerate it from the project root after reviewing them. A bare `--generate-baseline` writes `gruff-baseline.json` to that root. Paths given to `--config`, `--baseline` and `--generate-baseline` still resolve from the launch directory.
+
+## Upgrade workflow (`0.6.x` → `0.7.0`)
+
+1. Upgrade the package:
+
+   ```bash
+   uv add --dev 'gruff-py>=0.7,<0.8'
+   ```
+
+2. Delete the five removed rule IDs from your config: their blocks under `rules:`, and any `selection` or `sensitiveExclusions` entries, in `.gruff-py.yaml` or your Gruff tables in `pyproject.toml`. Delete them from inline `# gruff:` comments too; those only warn, but the warning stays until the ID is gone.
+3. For `.gruff-py.yaml`, save a copy and run `gruff-py init --force` from the project root, then review the config diff. The refresh adds the rules new in `0.7.0`, such as `security.timing-safe-comparison`. It keeps every setting already in the file, so a config written by `init` in `0.6.0` still has `enabled: false` for the ten rules that `0.7.0` turns on: `docs.missing-return-doc`, `security.hardcoded-framework-secret-key`, `security.insecure-temp-file`, `security.shell-injection`, `security.silent-except`, `security.unsafe-pickle`, `security.unsafe-yaml-load`, `security.weak-crypto`, `security.xxe` and `sensitive-data.private-key`. Set `enabled: true` on each one you want. For the `0.7.0` default of `docs.missing-return-doc`, also set its `everyCallable` option to `true`.
+4. Run `gruff-py analyse .` from the project root and review the findings. Several security and documentation rules now report by default, so a scan can report new findings in unchanged code. `CHANGELOG.md` lists each default change.
+5. Once the findings are reviewed, refresh the baseline from the project root:
+
+   ```bash
+   gruff-py analyse . --generate-baseline=gruff-baseline.json
+   ```
 
 ## What changes in `0.6.0`
 
@@ -70,13 +99,13 @@ How to move a project between `gruff-py` release lines, what each minor bump bre
 
 ## Retreat
 
-If the upgrade costs more than it is worth today, pin the previous line and come back later:
+If the upgrade costs more than it is worth today, pin the previous line and come back later. From `0.7.0`, that is:
 
 ```bash
-uv add --dev 'gruff-py>=0.5,<0.6'
+uv add --dev 'gruff-py>=0.6,<0.7'
 ```
 
-Keep your pre-upgrade config and baseline files. `0.5.x` still reads them, and `--migrate-baseline` remains available whenever you return.
+From `0.6.0`, pin `'gruff-py>=0.5,<0.6'` instead. Keep your pre-upgrade config and baseline files, because the pinned version still reads them. After a retreat to `0.5.x`, `--migrate-baseline` remains available whenever you return.
 
 ## Reporting an upgrade regression
 

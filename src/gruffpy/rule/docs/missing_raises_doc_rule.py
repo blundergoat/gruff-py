@@ -14,6 +14,7 @@ from gruffpy.finding.pillar import Pillar
 from gruffpy.finding.rule_tier import RuleTier
 from gruffpy.finding.severity import Severity
 from gruffpy.parser.analysis_unit import AnalysisUnit
+from gruffpy.parser.node_index import walk_nodes
 from gruffpy.rule._python_dynamism import is_overload_stub
 from gruffpy.rule.context import RuleContext
 from gruffpy.rule.definition import RuleDefinition
@@ -91,7 +92,7 @@ def _missing_raises_doc_nodes(tree: ast.AST, *, every_callable: bool) -> list[tu
         Pairs of flagged function definition and its docstring style, in ast.walk order; an empty list when no function is flagged.
     """
     candidates: list[tuple[FunctionNode, DocstringStyle]] = []
-    for node in ast.walk(tree):
+    for node in walk_nodes(tree):
         if not isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
             continue
         style = _missing_raises_doc_style(node, every_callable=every_callable)

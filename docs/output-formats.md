@@ -82,7 +82,7 @@ Every analysis and summary document includes `suppressions`, with one
 is empty when no exclusion is configured and no built-in skip applied. See
 [Sensitive Data Exclusions](configuration.md#sensitive-data-exclusions).
 
-After the configured rows, `suppressions` appends three audited skip categories,
+After the configured rows, `suppressions` appends two audited skip categories,
 each numbered continuously from `0` and tagged with a `source` field (which
 configured rows never carry):
 
@@ -99,12 +99,8 @@ configured rows never carry):
   names this check, so the finding is suppressed where it was written."` Text
   output labels these `inline[<path>]`, and SARIF preserves each entry with
   `"suppressions": [{"kind": "inSource", "justification": <reason>}]`.
-- **`source: "duplicate"`** — dynamic `__import__` calls matched by both
-  `security.dangerous-function-call` and `security.variable-import` are merged
-  into one `security.dangerous-function-call` finding. Reason: `"Another rule
-  reports the same claim on this line, so the line reports it once."` Text output
-  labels these `duplicate[<path>]`, and SARIF marks the merged entry as
-  suppressed with the same justification.
+
+gruff-py has no repeated-claim pair, so it writes no `source: "duplicate"` row.
 
 ## Changed-Region Scoping (native diff mode)
 

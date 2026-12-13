@@ -18,7 +18,7 @@ from click.shell_completion import get_completion_class
 
 import gruffpy.cli_dashboard as dashboard_cli
 from gruffpy.analysis.analysis_run_request import AnalysisRunRequest
-from gruffpy.analysis.baseline import BaselineOptions
+from gruffpy.analysis.baseline import DEFAULT_BASELINE_FILENAME, BaselineOptions
 from gruffpy.analysis.report import AnalysisReport, MachineReportContext
 from gruffpy.analysis.run_diagnostic import RunDiagnostic
 from gruffpy.analysis.runner import run_analysis
@@ -43,12 +43,14 @@ from gruffpy.cli_options import (
     report_command as _report_command,
     summary_command as _summary_command,
     was_fail_on_set_on_cli,
+    was_generate_baseline_bare,
 )
 from gruffpy.cli_state import CliState, state as _state
 from gruffpy.cli_summary import summary_text
 from gruffpy.command.check_ignore_verdict import (
     check_ignore_exit_code,
     classify_paths,
+    launch_exclusions,
     render_check_ignore_json,
     render_check_ignore_text,
 )
@@ -64,6 +66,7 @@ from gruffpy.command.metric_calibration import (
     render_metric_calibration_text,
 )
 from gruffpy.config.exceptions import ConfigError
+from gruffpy.config.loader import DEFAULT_YAML_CONFIG_NAME, LEGACY_YAML_CONFIG_NAME
 from gruffpy.finding.confidence import Confidence
 from gruffpy.finding.fail_threshold import FailThreshold
 from gruffpy.finding.output_format import OutputFormat
@@ -198,6 +201,7 @@ class _AnalysisCliRequest:
     exclude_rule: tuple[str, ...]
     baseline_path: Path | None
     generate_baseline_path: Path | None
+    is_generate_baseline_bare: bool
     migrate_baseline_path: Path | None
     force_baseline_overwrite: bool
     should_skip_baseline: bool
@@ -269,6 +273,11 @@ def main(ctx: click.Context, **kwargs: Any) -> None:
     Args:
         ctx: Active Click context.
         kwargs: Click-supplied root options.
+
+    \f
+
+    Returns:
+        None.
     """
     ansi = cast(bool | None, kwargs["ansi"])
     if ansi is not None:
@@ -300,6 +309,11 @@ def analyse(**kwargs: Any) -> None:
 
     Args:
         kwargs: Click-supplied arguments and options.
+
+    \f
+
+    Returns:
+        None.
     """
     request = _analysis_request(kwargs, output_key="output_format", command_name="analyse")
     report = _run_analysis_for_cli(request)
@@ -326,6 +340,11 @@ def dashboard(**kwargs: Any) -> None:
 
     Raises:
         click.ClickException: The project, port, or remote-bind choice is invalid.
+
+    \f
+
+    Returns:
+        None.
     """
     request = _dashboard_request(kwargs)
     dashboard_project_root = (request.project_root or Path.cwd()).resolve()
@@ -394,6 +413,11 @@ def init(force: bool) -> None:
     Raises:
         click.ClickException: The user has an invalid target, an alternate
             config source, or a file that cannot be safely replaced.
+
+    \f
+
+    Returns:
+        None.
     """
     try:
         target = initialise_project_config(Path.cwd(), force=force)
@@ -412,6 +436,11 @@ def list_rules(rule_format: str, rule_id: str | None) -> None:
             / ``text`` for the human-readable table. Ignored for single-rule mode
             where ``table`` coerces to ``text`` since one record has no table.
         rule_id: Optional rule id to render the detail/explain view for.
+
+    \f
+
+    Returns:
+        None.
     """
     registry = RuleRegistry.defaults()
     if rule_id is not None:
@@ -447,6 +476,11 @@ def report(**kwargs: Any) -> None:
 
     Args:
         kwargs: Click-supplied arguments and options.
+
+    \f
+
+    Returns:
+        None.
     """
     request = _analysis_request(kwargs, output_key="report_format", command_name="report")
     output_path = cast(Path | None, kwargs["output_path"])
@@ -477,6 +511,11 @@ def summary(**kwargs: Any) -> None:
 
     Raises:
         click.ClickException: If ``--top`` is less than 1.
+
+    \f
+
+    Returns:
+        None.
     """
     top = cast(int, kwargs["top"])
     summary_format = cast(str, kwargs["summary_format"])
@@ -505,6 +544,11 @@ def metric_calibration(**kwargs: Any) -> None:
 
     Raises:
         click.ClickException: If ``--top`` is less than 1.
+
+    \f
+
+    Returns:
+        None.
     """
     top = cast(int, kwargs["top"])
     calibration_format = cast(str, kwargs["calibration_format"])
@@ -541,6 +585,11 @@ def list_commands(
         raw: Whether to print only command names.
         list_format: Output format.
         short: Whether to omit descriptions where supported.
+
+    \f
+
+    Returns:
+        None.
     """
     rows = _command_rows(_root_group(ctx), namespace)
     _write_stdout(_render_command_rows(rows, raw=raw, list_format=list_format, short=short))
@@ -556,6 +605,11 @@ def help_command(ctx: click.Context, command_name: str | None) -> None:
 
     Raises:
         click.ClickException: If the requested command is unknown.
+
+    \f
+
+    Returns:
+        None.
     """
     root = _root_group(ctx)
     if command_name is None:
@@ -579,6 +633,11 @@ def completion(ctx: click.Context, shell: str | None, debug: bool) -> None:
 
     Raises:
         click.ClickException: If the shell is unsupported or debug mode is requested.
+
+    \f
+
+    Returns:
+        None.
     """
     if debug:
         raise click.ClickException("Completion debug logs are not implemented in gruff-py.")
@@ -598,6 +657,11 @@ def check_ignore(**kwargs: Any) -> None:
 
     Args:
         kwargs: Click-supplied arguments and options.
+
+    \f
+
+    Returns:
+        None.
     """
     paths = cast(tuple[str, ...], kwargs["paths"])
     config_path = cast(Path | None, kwargs["config_path"])
@@ -609,10 +673,13 @@ def check_ignore(**kwargs: Any) -> None:
     if no_config and config_path is not None:
         click.echo("--no-config cannot be combined with an explicit --config path.", err=True)
         sys.exit(2)
+    # Use the root and operands analyse would use, so a launch from a subdirectory reads the same config and ignore rules.
+    project_root = _project_root_from_targets(paths)
     try:
         verdicts = classify_paths(
-            project_root=Path.cwd(),
+            project_root=project_root,
             paths=paths,
+            targets=_targets_for_root(project_root, paths),
             config_path=config_path,
             no_config=no_config,
         )
@@ -669,6 +736,7 @@ def _analysis_request(
         fail_on_new=bool(kwargs.get("fail_on_new", False)),
         baseline_path=_first_present_path(kwargs, ("baseline", "baseline_path")),
         generate_baseline_path=_resolve_generate_baseline_path(kwargs),
+        is_generate_baseline_bare=was_generate_baseline_bare(),
         migrate_baseline_path=cast(Path | None, kwargs.get("migrate_baseline_path")),
         force_baseline_overwrite=cast(bool, kwargs.get("force_baseline_overwrite", False)),
         should_skip_baseline=cast(bool, kwargs.get("no_baseline", False)),
@@ -794,6 +862,7 @@ def _summary_analysis_request(
         exclude_rule=(),
         baseline_path=None,
         generate_baseline_path=None,
+        is_generate_baseline_bare=False,
         migrate_baseline_path=None,
         force_baseline_overwrite=False,
         should_skip_baseline=True,
@@ -941,10 +1010,10 @@ def _target_outside_launch_directory(paths: Sequence[str]) -> str | None:
 def _project_root_from_targets(paths: Sequence[str]) -> Path:
     """Pick the directory that every reported path is written relative to.
 
-    Targets outside the launch directory use a containing root; targets inside it keep that directory as the reporting base.
+    Use the nearest marker above the common directory. Launch exclusions are checked separately during discovery.
 
     Args:
-        paths: Scan targets as typed on the command line; empty means no target was named, so the launch directory is the project.
+        paths: Scan targets as typed on the command line. An empty sequence scans the launch directory.
 
     Returns:
         Directory to treat as the project root; never empty.
@@ -953,10 +1022,6 @@ def _project_root_from_targets(paths: Sequence[str]) -> Path:
         click.ClickException: Targets have no shared path root, such as paths on different Windows drives.
     """
     working_directory = Path.cwd()
-
-    # No target was named, so the directory the command ran from is the project.
-    if not paths:
-        return working_directory
 
     common: Path | None = None
     # A shared reporting base must contain every target directory.
@@ -980,9 +1045,15 @@ def _project_root_from_targets(paths: Sequence[str]) -> Path:
                 raise click.ClickException("scan targets do not share a filesystem root")
             common = parent
 
-    # Targets sit inside the launch directory, so it stays the root.
-    # Moving the root down to a target's own folder would re-anchor config discovery, ignore patterns, and baseline paths.
-    if common is None or _is_same_or_descendant(common, working_directory):
+    if common is None:
+        common = working_directory
+    # Git uses a .git file for linked worktrees and a HEAD file for repositories with their own metadata.
+    markers = (DEFAULT_YAML_CONFIG_NAME, LEGACY_YAML_CONFIG_NAME, "pyproject.toml", ".git", ".git/HEAD")
+    for directory in (common, *common.parents):
+        if any((directory / marker).is_file() for marker in markers):
+            return directory
+    # Unmarked trees retain the launch directory for local targets and the common directory for external targets.
+    if _is_same_or_descendant(common, working_directory):
         return working_directory
     return common
 
@@ -994,7 +1065,7 @@ def _targets_for_root(project_root: Path, paths: tuple[str, ...]) -> tuple[str, 
 
     Args:
         project_root: Root from which discovery resolves scan targets.
-        paths: Scan targets as typed on the command line. An empty tuple leaves discovery to start at the project root.
+        paths: Scan targets as typed on the command line. An empty tuple selects the launch directory.
 
     Returns:
         The targets unchanged when the root is the launch directory, otherwise each relative target anchored to the launch directory.
@@ -1003,7 +1074,25 @@ def _targets_for_root(project_root: Path, paths: tuple[str, ...]) -> tuple[str, 
     # When the launch directory is the project root, discovery already resolves relative targets from the caller's directory.
     if project_root == working_directory:
         return paths
+    if not paths:
+        return (str(working_directory),)
     return tuple(raw_path if Path(raw_path).is_absolute() else str(working_directory / raw_path) for raw_path in paths)
+
+
+def _generate_baseline_path_for_root(project_root: Path, request: _AnalysisCliRequest) -> Path | None:
+    """Choose where a generated baseline is written, as a path read against the project root.
+
+    Args:
+        project_root: Root chosen by ``_project_root_from_targets``.
+        request: Settings holding the destination and whether the user typed one.
+
+    Returns:
+        The default filename in the project root for the bare flag, where later scans apply it automatically.
+        A typed destination names the same file it names from the launch directory. None when no baseline was requested.
+    """
+    if request.is_generate_baseline_bare and request.generate_baseline_path == Path(DEFAULT_BASELINE_FILENAME):
+        return request.generate_baseline_path
+    return _path_for_root(project_root, request.generate_baseline_path)
 
 
 def _path_for_root(project_root: Path, path: Path | None) -> Path | None:
@@ -1069,6 +1158,7 @@ def _run_analysis_for_cli(request: _AnalysisCliRequest) -> AnalysisReport:
         report = run_analysis(
             AnalysisRunRequest(
                 paths=_targets_for_root(project_root, request.paths),
+                launch_exclusions=launch_exclusions(project_root, request.config_path, request.should_skip_config),
                 config_path=request.config_path,
                 no_config=request.should_skip_config,
                 output=request.output,
@@ -1079,7 +1169,7 @@ def _run_analysis_for_cli(request: _AnalysisCliRequest) -> AnalysisReport:
                 display_filter=display_filter,
                 baseline=BaselineOptions(
                     apply_path=_path_for_root(project_root, request.baseline_path),
-                    generate_path=_path_for_root(project_root, request.generate_baseline_path),
+                    generate_path=_generate_baseline_path_for_root(project_root, request),
                     disabled=request.should_skip_baseline,
                     migrate_path=_path_for_root(project_root, request.migrate_baseline_path),
                     force_overwrite=request.force_baseline_overwrite,

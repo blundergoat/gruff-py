@@ -1,7 +1,18 @@
 ---
 category: workflow
-last_reviewed: 2026-10-03
+last_reviewed: 2026-12-13
 ---
+
+## Lesson: name test files for the contract they exercise
+
+**Created:** 2026-12-06
+**Decision changed:** Choose a test filename from its assertions and a fixture name from the input its consumer needs.
+**Trigger phase:** SCOPE
+**Caught at:** VERIFY
+
+A collected scoring module used a plan number in its filename. Its tests cover the family scoring contract, including monotonicity. See `tests/unit/scoring/test_scoring_contract.py` (search: `test_adding_a_finding_worsens_its_own_pillar`).
+
+**Prevention:** Inspect tracked and untracked filenames for plan numbers, including names followed by a capital letter. Trace each rename through test discovery and workspace citations. Check fixture inputs with `git ls-files --error-unmatch` and `git check-ignore -v` before claiming a clean-checkout pass.
 
 ## Lesson: Separate static contract defects from behavioral pressure failures
 
@@ -18,10 +29,6 @@ Track the evidence separately. A contradictory instruction is a
 results describe observed behavior only: use `RED no-repro` when the baseline
 complies and `stay-GREEN smoke` for a later passing rerun. Do not claim
 bulletproofing without three consecutive max-pressure passes after a real RED.
-
-TDD evidence:
-`.goat-flow/logs/sessions/2026-08-06-goat-plan-tdd.md` and
-`.goat-flow/logs/sessions/2026-08-06-goat-critique-tdd.md`.
 
 ## Lesson: Always run `git status` before suggesting a commit message
 
@@ -306,7 +313,7 @@ refutation. This is the imported-module case of the executable-path lesson in
 **Incident count:** 1
 **Latest occurrence:** 2026-08-14
 
-During a `goat-plan` update, `rg --files .goat-flow/plans/claude-harness-repair` returned no paths because `.goat-flow/plans/.gitignore` ignores milestone contents. The directory still contained M01 and M02. Treating the empty output as an empty directory created a second M01, and `goat-flow plans check .goat-flow/plans/claude-harness-repair --strict` failed with `duplicate milestone ID M01 conflicts with M01`.
+During a `goat-plan` update, `rg --files` on the claude-harness-repair plan directory returned no paths because `.goat-flow/plans/.gitignore` ignores milestone contents. The directory still contained M01 and M02. Treating the empty output as an empty directory created a second M01, and `goat-flow plans check --strict` on that plan failed with `duplicate milestone ID M01 conflicts with M01`.
 
 Plan state is intentionally ignored, so default repository-aware discovery is the wrong probe. List the selected directory without ignore filtering before writing, read every existing status, and run the strict plan check before presenting the checkpoint.
 
@@ -326,3 +333,26 @@ checkboxes, proof, and regression note. The replacement milestone can then
 enter human review without creating two active boundaries. Run strict plan
 validation after every status transition, not only when the plan is first
 written.
+
+## Lesson: Compare each shortened claim with its source before reporting a prose cut
+
+**Created:** 2026-12-13
+**Decision changed:** After merging bullets or dropping clauses to shorten prose, read every revised claim against the claim it came from before reporting the cut; word, heading and marker counts are not proof that meaning survived.
+**Trigger phase:** ACT
+**Caught at:** VERIFY
+**Incident count:** 1
+**Latest occurrence:** 2026-12-13
+
+**Prevention:** When a rewrite merges entries or drops clauses, check each revised claim against its source. Merged items must share the consequence the new sentence states. Exact identifiers stay exact. An instruction with alternatives keeps every alternative. A range keeps both bounds. Scope and severity qualifiers stay unless dropping them is a deliberate omission. "No longer reports X" must not become "reports only Y". A diff of backticked identifiers that are new to the revision is a cheap partial check, but it misses drift in plain words.
+
+**Incident:** A `/goat-clarity` request asked for `CHANGELOG.md` to be about 70% shorter. The second pass cut 70.8% of the words (measured 2026-12-13) and kept all 10 release headings and 28 of the 29 `BREAKING:` bullets (two `0.3.0` removals now share one bullet). Reading it bullet by bullet against the original still turned up meaning changes:
+
+- A NUL-byte fix, which added a missing diagnostic above the scan budget, was merged into a line saying such files get a `parse-error` diagnostic "instead of crashing". They never crashed.
+- zizmor's `ignore[unpinned-uses]` and `ignore[dangerous-triggers]` became `ignore[...]`, implying that any zizmor ignore suppresses findings.
+- "run `gruff-py init --force` for YAML or add the schema line to TOML" lost its TOML branch, so it told TOML users to run the YAML fix.
+- "over the limit but under `1.5x`" became "under 1.5 times their limit", which takes in values that never report.
+- "no longer reports file- or project-level findings in files outside the selected changes" became "reports only findings in the selected changes".
+
+The identifier diff flagged only the `ignore[...]` change; the rest surfaced only in the side-by-side read. All were corrected before delivery.
+
+**Evidence:** `CHANGELOG.md` (search: "Python source with a NUL byte gets a `parse-error` diagnostic") holds the separated NUL-byte line. The comparison method is `.goat-flow/skill-docs/playbooks/writing-fidelity-audit.md` (search: "## Compare in Both Directions").

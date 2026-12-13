@@ -12,7 +12,7 @@ from gruffpy.finding.severity import Severity
 _RULE_ID_PATTERN = re.compile(r"^[a-z][a-z0-9]*(?:[.-][a-z0-9]+)*$")
 
 # Knob names gruff-go already publishes for a single-threshold rubric, keyed by rule id. The
-# family listing shape (M09, ratified 2026-09-09) carries every threshold as a named map; a rubric
+# family listing shape (ratified 2026-09-09) carries every threshold as a named map; a rubric
 # whose id has no knob name anywhere in the family publishes the one-key map ``{"threshold": N}``
 # so no new permanent public identifier is invented.
 _LISTING_THRESHOLD_KNOB_NAMES: dict[str, str] = {

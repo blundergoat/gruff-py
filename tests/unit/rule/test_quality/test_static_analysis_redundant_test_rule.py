@@ -1,3 +1,9 @@
+"""Unit tests for StaticAnalysisRedundantTestRule, the default-on advisory rule ``test-quality.static-analysis-redundant-test``.
+
+It reports test assertions that only re-check facts already visible in the code, such as ``hasattr`` on a method the class defines.
+Each test appends test code to the ShapeService fixture module and checks which assertions are reported and the metadata they carry.
+"""
+
 from gruffpy.finding.confidence import Confidence
 from gruffpy.finding.severity import Severity
 from gruffpy.rule.registry import RuleRegistry
@@ -684,3 +690,16 @@ def test_registry_exposes_rule_with_advisory_high_defaults():
     assert definition.default_severity is Severity.ADVISORY
     assert definition.confidence is Confidence.HIGH
     assert definition.default_enabled is True
+
+
+def test_assertion_too_deep_to_unparse_reports_its_source_text():
+    """Keep the finding for a redundant assertion whose message nests too deeply for ``ast.unparse``, quoting its source text.
+
+    Returns:
+        None. Checks that the finding's assertion metadata is the assertion exactly as written.
+    """
+    # Shallow enough for ast.parse but too deep for ast.unparse to rebuild as text.
+    message = "{1: " * 190 + "1" + "}" * 190
+    assertion = f"assert hasattr(ShapeService, 'render'), {message}"
+    finding = _only(f"def test_decl():\n    {assertion}\n")
+    assert finding.metadata["assertion"] == assertion

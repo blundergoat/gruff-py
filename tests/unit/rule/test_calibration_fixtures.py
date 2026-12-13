@@ -14,6 +14,18 @@ _FIXTURE_ROOT = Path(__file__).parents[2] / "fixtures" / "calibration"
 _EXPECTATIONS = ("positive", "negative")
 
 
+def _fixture_files(directory: Path) -> list[Path]:
+    """Collect Python source files under an expectation directory.
+
+    Args:
+        directory: Positive or negative example directory.
+
+    Returns:
+        Fixture files in stable path order.
+    """
+    return sorted(path for path in directory.rglob("*.py") if path.is_file())
+
+
 def _fixture_cases(expectation: str) -> list[object]:
     """Collect one pytest case per calibration fixture under an expectation folder, named by rule and fixture path.
 
@@ -28,9 +40,7 @@ def _fixture_cases(expectation: str) -> list[object]:
         return cases
     for rule_dir in sorted(path for path in _FIXTURE_ROOT.iterdir() if path.is_dir()):
         expectation_dir = rule_dir / expectation
-        if not expectation_dir.exists():
-            continue
-        for fixture_path in sorted(expectation_dir.rglob("*.py")):
+        for fixture_path in _fixture_files(expectation_dir):
             fixture_name = fixture_path.relative_to(expectation_dir).as_posix()
             cases.append(
                 pytest.param(
@@ -40,6 +50,55 @@ def _fixture_cases(expectation: str) -> list[object]:
                 )
             )
     return cases
+
+
+def _incomplete_rule_folders(root: Path) -> list[str]:
+    """Find rule folders missing a positive or negative Python fixture.
+
+    Args:
+        root: Calibration fixture directory.
+
+    Returns:
+        Names of incomplete rule folders in sorted order.
+    """
+    return sorted(folder.name for folder in root.iterdir() if folder.is_dir() and any(not _fixture_files(folder / side) for side in _EXPECTATIONS))
+
+
+def test_calibration_rule_folders_have_both_expectations() -> None:
+    """Require a calibration root with at least one rule and Python fixtures on both sides.
+
+    Returns:
+        None. Reports missing rules or incomplete fixture pairs.
+    """
+    assert _FIXTURE_ROOT.is_dir(), f"Missing calibration directory: {_FIXTURE_ROOT}"
+    assert any(folder.is_dir() for folder in _FIXTURE_ROOT.iterdir()), f"No rule folders in {_FIXTURE_ROOT}"
+    incomplete = _incomplete_rule_folders(_FIXTURE_ROOT)
+    assert not incomplete, f"Missing positive or negative Python fixtures: {incomplete}"
+
+
+def test_incomplete_rule_folders_names_only_the_one_sided_rule(tmp_path: Path) -> None:
+    """Identify a rule whose quiet directory lacks a Python fixture.
+
+    Args:
+        tmp_path: Temporary calibration root.
+
+    Returns:
+        None. Checks the names reported for the temporary tree.
+    """
+    for name in ("complete", "one-sided"):
+        for side in _EXPECTATIONS:
+            directory = tmp_path / name / side
+            directory.mkdir(parents=True)
+            if name == "complete" or side == "positive":
+                (directory / "example.py").touch()
+    quiet = tmp_path / "one-sided" / "negative"
+    nested = quiet / "package.py"
+    nested.mkdir()
+    assert _incomplete_rule_folders(tmp_path) == ["one-sided"]
+    source = nested / "example.py"
+    source.touch()
+    assert _fixture_files(quiet) == [source]
+    assert _incomplete_rule_folders(tmp_path) == []
 
 
 def _matching_findings(rule_id: str, fixture_path: Path) -> list:

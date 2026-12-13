@@ -1,13 +1,14 @@
-"""``self._x`` assigned in a class but never read anywhere in the class body.
+"""``self._x`` assigned in a class with no attribute read of that name in the same file.
 
 Skip:
 
 - dataclass field declarations (``@dataclass`` class with annotated fields);
 - ``@property`` backing fields (``self._x`` paired with ``@property`` getter
   named ``x``);
-- classes extending ABC/Protocol (framework hooks);
-- name-mangled attributes that the body accesses with the mangled form
-  (``self.__x`` → ``self._Cls__x`` at runtime - out of scope for v0.1).
+- classes extending ABC/Protocol (framework hooks).
+
+Names are compared as written, so reading the same name on any receiver in the file keeps the attribute in use.
+Reads in other files are outside the rule's scope.
 """
 
 import ast
@@ -18,6 +19,7 @@ from gruffpy.finding.pillar import Pillar
 from gruffpy.finding.rule_tier import RuleTier
 from gruffpy.finding.severity import Severity
 from gruffpy.parser.analysis_unit import AnalysisUnit
+from gruffpy.parser.node_index import walk_nodes
 from gruffpy.rule._python_dynamism import (
     has_dataclass_decorator,
     has_framework_base,
@@ -29,7 +31,7 @@ from gruffpy.rule.size._lines import parent_chain, qualified_symbol
 
 
 class UnusedPrivateAttributeRule(Rule):
-    """Detect `self._x` attributes assigned in a class but never read within it."""
+    """Detect private self assignments without a read of that name in the file."""
 
     ID = "dead-code.unused-private-attribute"
 
@@ -49,10 +51,11 @@ class UnusedPrivateAttributeRule(Rule):
             tier=RuleTier.V01,
             default_severity=Severity.WARNING,
             confidence=Confidence.MEDIUM,
+            description="Flags private self attributes assigned without a matching attribute read in the same file.",
         )
 
     def analyse(self, unit: AnalysisUnit, context: RuleContext) -> list[Finding]:
-        """Flag self._x-style assignments that have no read or deletion anywhere under a candidate class, including in nested scopes.
+        """Flag self._x-style assignments with no matching attribute read or deletion in the file.
 
         Classes with dataclass-style decorators or framework bases are excluded as candidates.
         A direct property, getter or setter exempts an attribute with the same name after its leading underscores are stripped.
@@ -70,11 +73,12 @@ class UnusedPrivateAttributeRule(Rule):
         allowlist = context.config.dead_code_allowlist
         if allowlist.matches_path(unit.file.display_path):
             return []
+        read_names = _file_attribute_reads(unit.tree)
         findings: list[Finding] = []
         for cls in _candidate_classes(unit.tree):
             if allowlist.matches_decorator(_decorator_names(cls.decorator_list)):
                 continue
-            for finding in _unused_attribute_findings(unit, definition, cls):
+            for finding in _unused_attribute_findings(unit, definition, cls, read_names):
                 if allowlist.matches_symbol(finding.symbol):
                     continue
                 findings.append(finding)
@@ -112,35 +116,39 @@ def _candidate_classes(tree: ast.AST) -> list[ast.ClassDef]:
     Returns:
         Class nodes in ast.walk order; empty when the tree has no class or every class is excluded.
     """
-    return [node for node in ast.walk(tree) if isinstance(node, ast.ClassDef) and not has_framework_base(node) and not has_dataclass_decorator(node)]
+    return [
+        node for node in walk_nodes(tree) if isinstance(node, ast.ClassDef) and not has_framework_base(node) and not has_dataclass_decorator(node)
+    ]
 
 
 def _unused_attribute_findings(
     unit: AnalysisUnit,
     definition: RuleDefinition,
     cls: ast.ClassDef,
+    read_names: set[str],
 ) -> list[Finding]:
-    """Build a finding for each underscore-prefixed self attribute the class assigns but never reads or deletes.
+    """Build a finding for each private self assignment with no matching read or deletion in the file.
 
-    Assignments and reads come from _scan_class_self_attrs and property names from _collect_property_names; _is_unused_private_attribute makes the
-    per-name decision, which also skips property backing fields. The dead-code allowlist symbol match is left to the caller.
+    Assignments come from _scan_class_self_attrs and property names from _collect_property_names.
+    _is_unused_private_attribute decides each name and skips property backing fields; the caller applies the dead-code allowlist symbol match.
 
     Args:
         unit: Analysis unit whose display path the findings report.
         definition: Rule definition supplying the rule id, default severity, pillar, tier, confidence and secondary pillars copied into each finding.
         cls: Candidate class whose subtree is scanned and whose qualified symbol prefixes each finding symbol.
+        read_names: Attribute names read, deleted or updated by augmented assignment on any receiver anywhere in the same file.
 
     Returns:
         One finding per qualifying attribute name, in the order the class walk first meets each assignment; empty when no name qualifies.
     """
-    assigned, read = _scan_class_self_attrs(cls)
+    assigned = _scan_class_self_attrs(cls)
     property_names = _collect_property_names(cls)
     parents = parent_chain(cls)
     class_symbol = qualified_symbol(cls, parents)
     return [
         _unused_attribute_finding(unit, definition, class_symbol, name, attr)
-        for name, (_target, attr) in assigned.items()
-        if _is_unused_private_attribute(name, read, property_names)
+        for name, attr in assigned.items()
+        if _is_unused_private_attribute(name, read_names, property_names)
     ]
 
 
@@ -155,7 +163,7 @@ def _is_unused_private_attribute(
 
     Args:
         name: Attribute name assigned on self somewhere in the class.
-        read: Attribute names the class reads or deletes on self.
+        read: Attribute names read or deleted anywhere in the file.
         property_names: Method names collected from decorators rendered as property or ending in .setter or .getter.
 
     Returns:
@@ -203,36 +211,46 @@ def _unused_attribute_finding(
         confidence=definition.confidence,
         end_line=attribute.end_lineno,
         symbol=f"{class_symbol}.{name}",
-        remediation=("Remove the assignment or read the attribute somewhere in the class body."),
+        remediation="Remove the assignment or verify where the attribute is read.",
         secondary_pillars=definition.secondary_pillars,
         metadata={"attribute": name},
     )
 
 
-def _scan_class_self_attrs(
-    cls: ast.ClassDef,
-) -> tuple[dict[str, tuple[ast.AST, ast.Attribute]], set[str]]:
-    """Collect the attribute names assigned to, and read or deleted from, a bare self name anywhere in the class.
+def _scan_class_self_attrs(class_node: ast.ClassDef) -> dict[str, ast.Attribute]:
+    """Collect assignments on bare self receivers in the class subtree.
 
-    The walk covers the whole class subtree, nested functions and classes included, and ignores attributes on any receiver other than the bare name
-    self. A Store context counts as an assignment, so an augmented assignment such as ``self._x += 1`` records only an assignment; Load and Del
-    contexts count as reads. For each assigned name only the first assignment the breadth-first walk meets is kept.
+    Args:
+        class_node: Class whose subtree is searched for assignments.
 
     Returns:
-        A pair of a dict mapping each assigned name to a tuple holding its first assignment's attribute node twice, and the set of names read or
-        deleted on self.
+        The first assignment node for each attribute name in breadth-first order.
     """
-    assigned: dict[str, tuple[ast.AST, ast.Attribute]] = {}
-    read: set[str] = set()
-    for node in ast.walk(cls):
-        if isinstance(node, ast.Attribute):
-            if not (isinstance(node.value, ast.Name) and node.value.id == "self"):
-                continue
-            if isinstance(node.ctx, ast.Store):
-                assigned.setdefault(node.attr, (node, node))
-            elif isinstance(node.ctx, ast.Load | ast.Del):
-                read.add(node.attr)
-    return assigned, read
+    assigned: dict[str, ast.Attribute] = {}
+    for node in ast.walk(class_node):
+        if isinstance(node, ast.Attribute) and isinstance(node.ctx, ast.Store) and isinstance(node.value, ast.Name) and node.value.id == "self":
+            assigned.setdefault(node.attr, node)
+    return assigned
+
+
+def _file_attribute_reads(tree: ast.AST) -> set[str]:
+    """Collect attribute names read or deleted on any receiver in the file.
+
+    Augmented assignment also reads the previous value of its target.
+
+    Args:
+        tree: Parsed module for the current analysis unit.
+
+    Returns:
+        Attribute names with at least one read, deletion or augmented assignment.
+    """
+    reads: set[str] = set()
+    for node in walk_nodes(tree):
+        if isinstance(node, ast.Attribute) and isinstance(node.ctx, ast.Load | ast.Del):
+            reads.add(node.attr)
+        elif isinstance(node, ast.AugAssign) and isinstance(node.target, ast.Attribute):
+            reads.add(node.target.attr)
+    return reads
 
 
 def _collect_property_names(cls: ast.ClassDef) -> set[str]:

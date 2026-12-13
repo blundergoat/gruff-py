@@ -9,6 +9,7 @@ from gruffpy.finding.pillar import Pillar
 from gruffpy.finding.rule_tier import RuleTier
 from gruffpy.finding.severity import Severity
 from gruffpy.parser.analysis_unit import AnalysisUnit
+from gruffpy.parser.node_index import walk_nodes
 from gruffpy.rule.context import RuleContext
 from gruffpy.rule.definition import RuleDefinition
 from gruffpy.rule.rule import Rule
@@ -71,7 +72,7 @@ def _long_classes(tree: ast.AST, code_lines: frozenset[int], warning_threshold: 
     Returns:
         Classes over the threshold in ast.walk order; empty when no class exceeds it.
     """
-    return [node for node in ast.walk(tree) if isinstance(node, ast.ClassDef) and lines_for_size(node, code_lines) > warning_threshold]
+    return [node for node in walk_nodes(tree) if isinstance(node, ast.ClassDef) and lines_for_size(node, code_lines) > warning_threshold]
 
 
 def _class_length_finding(

@@ -83,13 +83,37 @@ def test_default_options_check_private_functions():
     assert [f.symbol for f in MissingFunctionDocstringRule().analyse(make_unit(src), default_ctx())] == ["_helper"]
 
 
-def test_dunder_method_skipped():
-    """Report nothing for an undocumented __init__ method.
+def test_constructor_parameters_can_be_described_on_class_or_method():
+    """Returns no value. Only the parameter missing from both descriptions receives a finding."""
+    src = '''
+class Client:
+    """Connect to a service.
+
+    Args:
+        host: Host address.
+    """
+
+    def __init__(self, host, port, timeout):
+        """Build a connection.
+
+        Args:
+            port: Network port.
+        """
+        pass
+'''
+    findings = MissingFunctionDocstringRule().analyse(make_unit(src), default_ctx())
+    assert len(findings) == 1 and findings[0].symbol == "Client.__init__"
+    assert "'timeout'" in findings[0].message
+    assert "'host'" not in findings[0].message and "'port'" not in findings[0].message
+
+
+def test_parameterless_constructor_and_other_dunders_stay_exempt():
+    """Keep a parameterless constructor and an ordinary dunder outside the documentation check.
 
     Returns:
         None. Asserts that the constructor fixture produces no docstring findings.
     """
-    src = "class C:\n    def __init__(self): pass\n"
+    src = "class C:\n    def __init__(self): pass\n    def __eq__(self, other): return self is other\n"
     assert MissingFunctionDocstringRule().analyse(make_unit(src), default_ctx()) == []
 
 

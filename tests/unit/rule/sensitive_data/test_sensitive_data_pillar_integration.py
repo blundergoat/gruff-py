@@ -92,12 +92,12 @@ def test_aws_key_fires_on_json_file_via_text_seam():
 
 
 def test_parse_broken_python_still_runs_source_text_rules():
-    """Report the AWS finding from broken Python and no dangerous-function-call finding under the default configuration.
+    """Report the AWS finding from broken Python and no syntax-tree TLS-verification finding under the default configuration.
 
     Returns:
-        None after checking AWS-rule presence and dangerous-function-call absence.
+        None after checking AWS-rule presence and disabled-ssl-verification absence.
     """
-    source = f"AWS_KEY = {_AWS_KEY!r}\neval('payload')\ndef broken(:\n"
+    source = f"AWS_KEY = {_AWS_KEY!r}\nrequests.get('https://example.com', verify=False)\ndef broken(:\n"
     broken_unit = replace(
         make_unit(source),
         diagnostics=(ParseDiagnostic(message="invalid syntax", line=3),),
@@ -107,7 +107,7 @@ def test_parse_broken_python_still_runs_source_text_rules():
     rule_ids = {finding.rule_id for finding in findings}
 
     assert "sensitive-data.aws-access-key" in rule_ids
-    assert "security.dangerous-function-call" not in rule_ids
+    assert "security.disabled-ssl-verification" not in rule_ids
 
 
 def test_redaction_in_json_output_never_leaks_raw_secret():

@@ -1,3 +1,9 @@
+"""Unit tests for SilentExceptRule, which reports exception handlers that silently swallow errors with only ``pass``.
+
+The rule checks every except handler in each analysed file and emits one finding per silent handler at its except line.
+These tests pin which handlers are reported and when a comment inside the handler explaining the silence exempts it.
+"""
+
 import pytest
 
 from gruffpy.rule.security.silent_except_rule import SilentExceptRule
@@ -135,3 +141,15 @@ def test_explanation_does_not_belong_to_later_handler():
     findings = SilentExceptRule().analyse(make_unit(source), default_ctx())
     assert len(findings) == 1
     assert findings[0].line == 8
+
+
+def test_comment_too_deep_for_the_parser_is_read_as_prose():
+    """Report a pass-only handler whose comment is too deeply nested for Python's parser, judging it by its wording.
+
+    Returns:
+        None; assertion failures report mismatches to the test runner.
+    """
+    # The comment is 100,000 minus signs before a 1: it looks like code but is too deep for Python's parser to read.
+    src = "try:\n    x = 1\nexcept Exception:\n    pass  # " + "-" * 100_000 + "1\n"
+    findings = SilentExceptRule().analyse(make_unit(src), default_ctx())
+    assert len(findings) == 1

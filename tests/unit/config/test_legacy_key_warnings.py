@@ -246,6 +246,27 @@ def test_unknown_rule_id_warns_and_section_is_skipped(tmp_path: Path):
     assert config.rules == _defaults().rules
 
 
+def test_retired_rule_section_warns_without_the_migration_hint(tmp_path: Path):
+    """Tell the user to delete a retired rule's section, because migrate-config leaves it in place.
+
+    Args:
+        tmp_path: Project root whose config still sets a rule that 0.7.0 retired.
+
+    Returns:
+        None. Checks that the one warning names the release and does not recommend migrate-config as the fix.
+    """
+    _write_yaml(
+        tmp_path,
+        "schemaVersion: gruff-py.config.v0.1\nrules:\n  security.header-injection:\n    enabled: false\n",
+    )
+    loader = ConfigLoader(tmp_path, _defaults())
+    loader.load()
+    assert loader.warnings == (
+        'Rule "security.header-injection" in rules config was retired in 0.7.0. Section ignored. '
+        "Delete its section by hand; migrate-config leaves it in place.",
+    )
+
+
 def test_unknown_rule_section_key_warns_and_rest_applies(tmp_path: Path):
     """Warn once for an unknown key in a rule section while still applying that section's enabled flag.
 

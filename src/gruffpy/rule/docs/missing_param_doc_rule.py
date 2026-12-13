@@ -19,6 +19,7 @@ from gruffpy.finding.pillar import Pillar
 from gruffpy.finding.rule_tier import RuleTier
 from gruffpy.finding.severity import Severity
 from gruffpy.parser.analysis_unit import AnalysisUnit
+from gruffpy.parser.node_index import walk_nodes
 from gruffpy.rule._python_dynamism import is_overload_stub
 from gruffpy.rule.context import RuleContext
 from gruffpy.rule.definition import RuleDefinition
@@ -103,7 +104,7 @@ def _param_doc_candidates(tree: ast.AST, *, every_callable: bool) -> list[_Param
         One candidate per function that _param_doc_candidate reports as missing parameter entries; empty when it reports none.
     """
     candidates: list[_ParamDocCandidate] = []
-    for node in ast.walk(tree):
+    for node in walk_nodes(tree):
         if not isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
             continue
         candidate = _param_doc_candidate(node, every_callable=every_callable)

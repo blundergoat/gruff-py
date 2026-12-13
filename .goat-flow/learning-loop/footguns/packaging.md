@@ -15,7 +15,7 @@ them explicitly. Evidence anchors: `pyproject.toml` (search:
 `Confirm screenshots or dashboard artifacts are not accidentally committed`).
 
 The observed failure mode was `uv build` producing
-`dist/gruff_py-0.1.0.tar.gz` with `.goat-flow/scratchpad/` analysis JSON,
+a 0.1.0 source distribution with scratchpad analysis JSON,
 dashboard screenshots, session logs, agent configuration, and npm metadata.
 The wheel stayed clean, so checking only the wheel would miss the publish risk.
 

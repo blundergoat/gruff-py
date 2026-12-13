@@ -8,31 +8,31 @@
 gruff-py summary --group-by=rule --top 5 tests/
 ```
 
-Output from a real project's test suite, with the pillar list shortened:
+This excerpt from the Requests test suite shows three pillars and the five most common rules.
 
 ```
-gruff-py 0.6.0 summary
-Composite: B (89.73 / 100)
-Findings: 617 total · 0 error · 131 warning · 486 advisory
+gruff-py 0.7.0 summary
+Composite: B (81.21 / 100)
+Findings: 734 total · 2 error · 66 warning · 666 advisory
 Path: tests/
-Files: 38 discovered, 38 parsed, 0 ignored, 0 missing, 0 parse errors
-Elapsed: 0.987s
+Files: 15 discovered, 15 parsed, 0 ignored, 0 missing, 0 parse errors
+Elapsed: 0.502s
 
 Pillars
-  documentation   F  50.19 findings=603   advisory=476   warning=127   error=0
-  test-quality    D  63.03 findings=11    advisory=10    warning=1     error=0
-  dead-code       D  63.50 findings=3     advisory=0     warning=3     error=0
+  documentation   F  50.10 findings=714   advisory=659   warning=55    error=0
+  naming          F  54.84 findings=7     advisory=0     warning=7     error=0
+  test-quality    D  61.11 findings=7     advisory=7     warning=0     error=0
   ...
 
-Grouped by rule (showing 5 of 11):
-   540  docs.missing-function-docstring                      68 warning, 472 advisory  high
-    53  docs.ignore-directive-reason                         warning                   high
-     7  test-quality.repeated-structure-missing-parametrize  advisory                  medium
-     6  docs.missing-class-docstring                         warning                   high
-     4  docs.missing-param-doc                               advisory                  medium
+Grouped by rule (showing 5 of 16):
+   345  docs.missing-return-doc          advisory                  medium
+   304  docs.missing-function-docstring  33 warning, 271 advisory  high
+    41  docs.missing-param-doc           advisory                  medium
+    21  docs.missing-class-docstring     warning                   high
+     7  naming.identifier-quality        warning                   low
 ```
 
-Columns are count, rule id, severity, and confidence. A rule that reports at more than one severity shows a breakdown, such as `68 warning, 472 advisory` above, instead of only its worst severity. Rows sort by count descending, then rule id. `--top N` caps the rows (default 10).
+Columns are count, rule id, severity, and confidence. When a rule reports at more than one severity, the table shows a breakdown such as `33 warning, 271 advisory`. Rows sort by count descending, then rule id. `--top N` caps the rows (default 10).
 
 `--group-by=rule` changes the text summary only. `summary --format json` emits the
 `gruff.summary.v3` document — the analysis envelope with only its top-level `findings` array

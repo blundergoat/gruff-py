@@ -15,6 +15,7 @@ from gruffpy.finding.pillar import Pillar
 from gruffpy.finding.rule_tier import RuleTier
 from gruffpy.finding.severity import Severity
 from gruffpy.parser.analysis_unit import AnalysisUnit
+from gruffpy.parser.node_index import walk_nodes
 from gruffpy.rule.context import RuleContext
 from gruffpy.rule.definition import RuleDefinition
 from gruffpy.rule.rule import Rule
@@ -133,7 +134,7 @@ def _assigned_names(tree: ast.AST) -> list[tuple[str, int]]:
     """
     names: list[tuple[str, int]] = []
     # Walk every AST node so locals inside functions, methods, and class bodies are all checked.
-    for node in ast.walk(tree):
+    for node in walk_nodes(tree):
         names.extend(_assignment_names(node))
     return names
 

@@ -13,6 +13,7 @@ from gruffpy.finding.pillar import Pillar
 from gruffpy.finding.rule_tier import RuleTier
 from gruffpy.finding.severity import Severity
 from gruffpy.parser.analysis_unit import AnalysisUnit
+from gruffpy.parser.node_index import walk_nodes
 from gruffpy.rule.context import RuleContext
 from gruffpy.rule.definition import RuleDefinition
 from gruffpy.rule.naming._identifier_tokenizer import lower_tokens
@@ -62,7 +63,7 @@ class IdentifierQualityRule(Rule):
         user_findings: list[Finding] = []
         reported_identifiers: set[tuple[str, int]] = set()
 
-        for candidate_node in ast.walk(unit.tree):
+        for candidate_node in walk_nodes(unit.tree):
             for identifier_name, identifier_line in _identifiers_in(candidate_node):
                 # Duplicate AST routes must not repeat the same finding.
                 if (identifier_name, identifier_line) in reported_identifiers:

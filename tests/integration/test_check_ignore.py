@@ -1,4 +1,8 @@
-"""End-to-end tests: ``paths.ignore`` authority across modes, plus the ``check-ignore`` command."""
+"""Check which paths the CLI excludes from analysis.
+
+Compare the check-ignore verdict with the files analyse scans in the test project.
+The fixtures also check the exit codes callers receive for an ignored path, a path they can scan, and a missing operand.
+"""
 
 import json
 from pathlib import Path
@@ -9,7 +13,7 @@ from click.testing import CliRunner
 from gruffpy.cli import main
 
 _FLAGGABLE_MODULE = "import os\n\n\ndef process(a, b, c, d, e, f, g, h):\n    result = a + b\n    return result\n"
-_DIFF_TOUCHING_IGNORED = "diff --git a/skipme/bad.py b/skipme/bad.py\n--- a/skipme/bad.py\n+++ b/skipme/bad.py\n@@ -1 +1,2 @@\n+import sys\n"
+_DIFF_TOUCHING_IGNORED = "diff --git a/skipme/bad.py b/skipme/bad.py\n--- a/skipme/bad.py\n+++ b/skipme/bad.py\n@@ -0,0 +1 @@\n+import sys\n"
 
 
 def _write(path: Path, text: str = "") -> None:
@@ -255,3 +259,26 @@ def test_check_ignore_text_format_is_git_style_for_ignored_paths() -> None:
 
     assert result.exit_code == 0, result.output
     assert result.output == "skipme/bad.py\tconfig:skipme/**\n"
+
+
+def test_check_ignore_from_a_subdirectory_reads_the_project_config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Agree with analyse when launched from ``src``: both read the parent config, which ignores ``src/skip.py``.
+
+    Args:
+        tmp_path: Temporary project root holding the config and the ignored module.
+        monkeypatch: Used to ``chdir`` into the project's ``src`` directory.
+
+    Returns:
+        None; the assertions check that check-ignore reports the file ignored and analyse scans nothing.
+    """
+    _write(tmp_path / ".gruff-py.yaml", 'schemaVersion: gruff-py.config.v0.1\npaths:\n  ignore:\n    - "src/skip.py"\n')
+    _write(tmp_path / "src" / "skip.py", _FLAGGABLE_MODULE)
+    monkeypatch.chdir(tmp_path / "src")
+
+    verdict = CliRunner().invoke(main, ["check-ignore", "--format", "text", "skip.py"])
+    scan = CliRunner().invoke(main, ["analyse", "--format", "json", "--fail-on", "none", "--no-baseline", "skip.py"])
+
+    assert verdict.exit_code == 0, verdict.output
+    assert verdict.output == "skip.py\tconfig:src/skip.py\n"
+    assert scan.exit_code == 0, scan.output
+    assert json.loads(scan.output)["findings"] == []

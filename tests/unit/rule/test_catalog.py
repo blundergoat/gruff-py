@@ -47,21 +47,6 @@ _ALL_DEFINITIONS = catalog_definitions()
 
 _M02_OPT_IN_CASES = (
     ("complexity.cyclomatic", "def f(x):\n" + "\n".join(f"    if x == {i}: return {i}" for i in range(25)) + "\n", "x.py"),
-    ("security.dangerous-function-call", "eval(user_input)\n", "x.py"),
-    (
-        "security.header-injection",
-        "from flask import Flask, request\n"
-        "app = Flask(__name__)\n"
-        "@app.route('/x')\n"
-        "def view():\n"
-        "    response = make_response('hi')\n"
-        "    response.headers[request.args['name']] = 'value'\n"
-        "    return response\n",
-        "x.py",
-    ),
-    ("security.unsafe-yaml-load", "import yaml\nyaml.unsafe_load(data)\n", "x.py"),
-    ("security.variable-import", "import importlib\nname = request.args['mod']\nimportlib.import_module(name)\n", "x.py"),
-    ("security.xxe", "import xml.etree.ElementTree as ET\ntree = ET.parse('x.xml')\n", "x.py"),
     ("sensitive-data.database-url-password", "DATABASE_URL = 'postgresql://admin:" + "s3cret!" + "@db.example.com/myapp'\n", "x.py"),
     ("test-quality.no-assertions", "def test_foo():\n    x = 1\n", "test_x.py"),
     ("test-quality.sut-not-called", "def test_foo():\n    assert True\n", "test_x.py"),
@@ -220,6 +205,7 @@ def test_generated_rule_docs_omit_internal_milestone_labels() -> None:
     """
     rendered = render_rules_markdown()
     assert re.findall(r"\bM[0-9]{2}\b", rendered) == []
+    assert "explicit project configuration override" not in rendered
 
 
 def test_medium_and_low_confidence_rules_publish_false_positive_guidance() -> None:
@@ -300,13 +286,13 @@ def test_size_and_complexity_threshold_docs_publish_standard_metadata_contract(
 
 
 def test_selected_security_rules_publish_taxonomy_metadata() -> None:
-    """Publish a CWE and high security severity for the Django raw SQL rule, and a CWE for the unsafe YAML load rule.
+    """Publish a CWE and high security severity for disabled TLS verification, and a CWE for unsafe YAML loading.
 
     Returns:
-        None. Checks CWE-89 and high payload severity for raw SQL, and CWE-502 for unsafe YAML loading.
+        None. Checks CWE-295 and high payload severity for disabled TLS verification, and CWE-502 for unsafe YAML loading.
     """
-    docs = documentation_for_rule("security.django-raw-sql")
-    assert docs.security_metadata["cwe"] == ["CWE-89"]
+    docs = documentation_for_rule("security.disabled-ssl-verification")
+    assert docs.security_metadata["cwe"] == ["CWE-295"]
     assert docs.to_payload()["security"]["securitySeverity"] == "high"
 
     yaml_docs = documentation_for_rule("security.unsafe-yaml-load")

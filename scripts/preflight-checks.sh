@@ -402,7 +402,7 @@ package_build_check() {
 }
 
 # ---------------------------------------------------------------------------
-# Documentation drift (M09 task 14). The owned documentation must agree with the
+# Documentation drift. The owned documentation must agree with the
 # live rule catalogue, name only rules that ship, cite only decisions this port
 # carries, and link only to pages that exist. Every extraction fails closed: a
 # document that states no catalogue size or names no rule is a defect, not a pass.
@@ -606,9 +606,8 @@ expect_docs_drift_rejection() {
   fi
 }
 
-# Prove the drift gate rejects each mutation class without touching the real documentation
-# (M09 task 16): false-empty, phantom rule, decision number and borrowed slug, source-revision, and
-# dead or escaping links.
+# Mutate a temporary copy to check empty and phantom rules, decision numbers and borrowed slugs,
+# source revisions, and dead or escaping links.
 docs_drift_fixture_check() {
   local facts status harness valid root count prefix_not_pillar first_decision
   local backtick='`'

@@ -2,25 +2,27 @@
 
 from typing import Any
 
+# OWASP values name a Top 10:2025 category when every recorded CWE is listed in that one 2025 category. A rule whose CWEs
+# span several 2025 categories, or include one no 2025 category lists, keeps its Top 10:2021 value rather than a guess.
 _RULE_SECURITY_METADATA: dict[str, dict[str, Any]] = {
     "security.disabled-ssl-verification": {
         "cwe": ["CWE-295"],
-        "owasp": ["A02:2021-Cryptographic Failures"],
+        "owasp": ["A07:2025-Authentication Failures"],
         "securitySeverity": "high",
     },
     "security.unsafe-yaml-load": {
         "cwe": ["CWE-502"],
-        "owasp": ["A08:2021-Software and Data Integrity Failures"],
+        "owasp": ["A08:2025-Software or Data Integrity Failures"],
         "securitySeverity": "high",
     },
     "security.weak-crypto": {
         "cwe": ["CWE-327", "CWE-916"],
-        "owasp": ["A02:2021-Cryptographic Failures"],
+        "owasp": ["A04:2025-Cryptographic Failures"],
         "securitySeverity": "medium",
     },
     "security.insecure-tls-protocol": {
         "cwe": ["CWE-326", "CWE-327"],
-        "owasp": ["A02:2021-Cryptographic Failures"],
+        "owasp": ["A04:2025-Cryptographic Failures"],
         "securitySeverity": "high",
     },
     "security.flask-debug-enabled": {
@@ -40,13 +42,8 @@ _RULE_SECURITY_METADATA: dict[str, dict[str, Any]] = {
     },
     "security.github-actions-remote-shell": {
         "cwe": ["CWE-494", "CWE-829"],
-        "owasp": ["A08:2021-Software and Data Integrity Failures"],
+        "owasp": ["A08:2025-Software or Data Integrity Failures"],
         "securitySeverity": "high",
-    },
-    "security.github-actions-secrets-in-pr": {
-        "cwe": ["CWE-200", "CWE-522"],
-        "owasp": ["A05:2021-Security Misconfiguration"],
-        "securitySeverity": "medium",
     },
     "security.github-actions-unpinned-action": {
         "cwe": ["CWE-1357", "CWE-829"],
@@ -60,27 +57,22 @@ _RULE_SECURITY_METADATA: dict[str, dict[str, Any]] = {
     },
     "security.dependency-local-path": {
         "cwe": ["CWE-829"],
-        "owasp": ["A08:2021-Software and Data Integrity Failures"],
+        "owasp": ["A08:2025-Software or Data Integrity Failures"],
         "securitySeverity": "medium",
     },
     "security.dependency-url-reference": {
         "cwe": ["CWE-494", "CWE-829"],
-        "owasp": ["A08:2021-Software and Data Integrity Failures"],
+        "owasp": ["A08:2025-Software or Data Integrity Failures"],
         "securitySeverity": "medium",
     },
     "security.xxe": {
         "cwe": ["CWE-611", "CWE-776"],
-        "owasp": ["A05:2021-Security Misconfiguration"],
+        "owasp": ["A02:2025-Security Misconfiguration"],
         "securitySeverity": "high",
     },
     "security.jinja2-autoescape-off": {
         "cwe": ["CWE-79"],
-        "owasp": ["A03:2021-Injection"],
-        "securitySeverity": "high",
-    },
-    "security.django-raw-sql": {
-        "cwe": ["CWE-89"],
-        "owasp": ["A03:2021-Injection"],
+        "owasp": ["A05:2025-Injection"],
         "securitySeverity": "high",
     },
     "security.paramiko-no-host-key-check": {
@@ -90,12 +82,12 @@ _RULE_SECURITY_METADATA: dict[str, dict[str, Any]] = {
     },
     "security.hardcoded-bind-all-interfaces": {
         "cwe": ["CWE-668"],
-        "owasp": ["A05:2021-Security Misconfiguration"],
+        "owasp": ["A01:2025-Broken Access Control"],
         "securitySeverity": "medium",
     },
     "security.insecure-temp-file": {
         "cwe": ["CWE-377", "CWE-379"],
-        "owasp": ["A05:2021-Security Misconfiguration"],
+        "owasp": ["A01:2025-Broken Access Control"],
         "securitySeverity": "medium",
     },
     "security.cors-wildcard-with-credentials": {
@@ -110,12 +102,12 @@ _RULE_SECURITY_METADATA: dict[str, dict[str, Any]] = {
     },
     "security.ssrf": {
         "cwe": ["CWE-918"],
-        "owasp": ["A10:2021-Server-Side Request Forgery"],
+        "owasp": ["A01:2025-Broken Access Control"],
         "securitySeverity": "high",
     },
     "security.path-traversal": {
         "cwe": ["CWE-22"],
-        "owasp": ["A01:2021-Broken Access Control"],
+        "owasp": ["A01:2025-Broken Access Control"],
         "securitySeverity": "high",
     },
 }

@@ -18,20 +18,24 @@ def test_gruff_disable_suppresses_only_matching_rule_on_same_line(
     tmp_path: Path,
     monkeypatch,
 ) -> None:
-    """Suppress only the rule a same-line gruff: disable comment names, so the dangerous call on that unreachable line still reports.
+    """Suppress only the rule a same-line gruff: disable comment names, so the unverified request on that unreachable line still reports.
 
     Args:
-        tmp_path: Project root holding a config that enables dangerous-call findings and a module with an unreachable eval call.
+        tmp_path: Project root holding a rule config and a module with an unreachable unverified request.
         monkeypatch: Changes into the project so the src operand and the config path resolve.
 
     Returns:
-        None. Checks that the dangerous-call finding is the only finding left after same-line suppression.
+        None. Checks that the TLS-verification finding is the only finding left after same-line suppression.
     """
     monkeypatch.chdir(tmp_path)
-    (tmp_path / ".gruff-py.yaml").write_text("schemaVersion: gruff-py.config.v0.1\nrules:\n  security.dangerous-function-call:\n    enabled: true\n")
+    (tmp_path / ".gruff-py.yaml").write_text(
+        "schemaVersion: gruff-py.config.v0.1\nrules:\n  security.disabled-ssl-verification:\n    enabled: true\n"
+    )
     src = tmp_path / "src"
     src.mkdir()
-    (src / "sample.py").write_text("def f():\n    return\n    eval('payload')  # gruff: disable=waste.unreachable-code\n")
+    (src / "sample.py").write_text(
+        "def f():\n    return\n    requests.get('https://example.com', verify=False)  # gruff: disable=waste.unreachable-code\n"
+    )
 
     result = CliRunner().invoke(
         main,
@@ -44,31 +48,37 @@ def test_gruff_disable_suppresses_only_matching_rule_on_same_line(
             "--config",
             ".gruff-py.yaml",
             "--include-rule",
-            "waste.unreachable-code,security.dangerous-function-call",
+            "waste.unreachable-code,security.disabled-ssl-verification",
             "src",
         ],
     )
 
     assert result.exit_code == 0, result.output
     payload = json.loads(result.output)
-    assert [finding["ruleId"] for finding in payload["findings"]] == ["security.dangerous-function-call"]
+    assert [finding["ruleId"] for finding in payload["findings"]] == ["security.disabled-ssl-verification"]
 
 
 def test_gruff_disable_next_targets_next_physical_line(tmp_path: Path, monkeypatch) -> None:
-    """Apply a gruff: disable-next comment to the next physical line only, so the second eval call still reports.
+    """Apply a gruff: disable-next comment to the next physical line only, so the second request still reports.
 
     Args:
-        tmp_path: Project root holding a config that enables dangerous-call findings and a module with the directive above two calls.
+        tmp_path: Project root holding a config that enables TLS-verification findings and a module with the directive above two requests.
         monkeypatch: Changes into the project so the src operand and the config path resolve.
 
     Returns:
         None. Checks that exactly one finding remains and that it points to the second call.
     """
     monkeypatch.chdir(tmp_path)
-    (tmp_path / ".gruff-py.yaml").write_text("schemaVersion: gruff-py.config.v0.1\nrules:\n  security.dangerous-function-call:\n    enabled: true\n")
+    (tmp_path / ".gruff-py.yaml").write_text(
+        "schemaVersion: gruff-py.config.v0.1\nrules:\n  security.disabled-ssl-verification:\n    enabled: true\n"
+    )
     src = tmp_path / "src"
     src.mkdir()
-    (src / "sample.py").write_text("# gruff: disable-next=security.dangerous-function-call\neval('first')\neval('second')\n")
+    (src / "sample.py").write_text(
+        "# gruff: disable-next=security.disabled-ssl-verification\n"
+        "requests.get('https://example.com', verify=False)\n"
+        "requests.get('https://example.com', verify=False)\n"
+    )
 
     result = CliRunner().invoke(
         main,
@@ -81,7 +91,7 @@ def test_gruff_disable_next_targets_next_physical_line(tmp_path: Path, monkeypat
             "--config",
             ".gruff-py.yaml",
             "--include-rule",
-            "security.dangerous-function-call",
+            "security.disabled-ssl-verification",
             "src",
         ],
     )

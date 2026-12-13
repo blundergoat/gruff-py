@@ -36,6 +36,7 @@ from gruffpy.finding.pillar import Pillar
 from gruffpy.finding.rule_tier import RuleTier
 from gruffpy.finding.severity import Severity
 from gruffpy.parser.analysis_unit import AnalysisUnit
+from gruffpy.parser.node_index import walk_nodes
 from gruffpy.rule._python_dynamism import has_framework_decorator
 from gruffpy.rule.context import RuleContext
 from gruffpy.rule.definition import RuleDefinition
@@ -171,7 +172,7 @@ def _used_names(trees: list[ast.Module]) -> set[str]:
     """
     used: set[str] = set()
     for tree in trees:
-        for node in ast.walk(tree):
+        for node in walk_nodes(tree):
             used.update(_node_references(node))
     return used
 
@@ -247,11 +248,12 @@ def _names_in_expression(text: str) -> set[str]:
 
     Returns:
         Name identifiers and attribute names from the expression. An expression with no names yields an empty set.
-        A SyntaxError also yields an empty set without a diagnostic because annotation strings can contain literal data.
+        Text that does not parse, including text nested too deeply for Python's parser, also yields an empty set.
+        No diagnostic is reported, because annotation strings can contain literal data.
     """
     try:
         parsed = ast.parse(text, mode="eval")
-    except SyntaxError:
+    except (SyntaxError, RecursionError, MemoryError):
         return set()
     names: set[str] = set()
     for node in ast.walk(parsed):

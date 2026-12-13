@@ -109,6 +109,32 @@ def test_numpy_style_detected():
     assert (parsed.style, parsed.summary) == (DocstringStyle.NUMPY, "Summary.")
 
 
+def test_grouped_numpy_parameters_share_type_and_description():
+    """Returns no value. Verify that each grouped name retains the original field details."""
+    parsed = parse_docstring("Blend.\n\nParameters\n----------\nx1, x2 : float\n    Coordinates.\n")
+    assert parsed is not None
+    assert [(p.name, p.type_hint, p.description) for p in parsed.params] == [
+        ("x1", "float", "Coordinates."),
+        ("x2", "float", "Coordinates."),
+    ]
+
+
+def test_typed_sphinx_parameter_preserves_spaces_and_result():
+    """Returns no value. Verify that a multiword inline type leaves later Sphinx fields intact."""
+    text = "Merge.\n\n:param dict[str, int] keys: Wanted keys.\n:returns: Result.\n"
+    parsed = parse_docstring(text)
+    assert parsed is not None and parsed.style is DocstringStyle.SPHINX
+    assert [(p.name, p.type_hint, p.description) for p in parsed.params] == [("keys", "dict[str, int]", "Wanted keys.")]
+    assert parsed.returns is not None and parsed.returns.description == "Result."
+    assert parse_docstring(text.replace(":param ", ":param\t")) == parsed
+
+
+def test_sphinx_escaped_variadic_names_match_signature_names():
+    """Returns no value. Verify both variadic forms independently of inline type parsing."""
+    parsed = parse_docstring("Merge.\n\n:param \\*args: Inputs.\n:param \\*\\*kwargs: Options.")
+    assert parsed is not None and [p.name for p in parsed.params] == ["args", "kwargs"]
+
+
 def test_numpy_style_extracts_params_and_returns():
     """Read both NumPy Parameters names in order and the Returns description.
 

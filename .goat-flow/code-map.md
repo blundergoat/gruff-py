@@ -23,7 +23,7 @@ To get oriented quickly, read these four files in order - they cover the orchest
 - `src/gruffpy/command/` = focused command helpers for init/migration, generated rule docs, ignore verdicts, calibration, and the local dashboard server/page.
 - `src/gruffpy/config/` = project config loading in this order: explicit `--config`, modern `.gruff-py.yaml`, legacy `.gruff.yaml`, modern `[tool.gruff-py]`, legacy `[tool.gruff]`, then defaults; rule selection and immutable-style config update helpers live here too.
 - `src/gruffpy/source/` = source file discovery, default ignored directories, lockfile filename filter, configured ignore matching, and `SourceFile` records.
-- `src/gruffpy/parser/` = source parsing into `AnalysisUnit`; Python files receive ASTs and parent links.
+- `src/gruffpy/parser/` = source parsing into `AnalysisUnit`; Python files receive ASTs, parent links and a cached node index (`node_index.walk_nodes`) that rules read instead of walking the module again.
 - `src/gruffpy/rule/` = `Rule` ABC, `ProjectRuleProtocol`, definitions, context, registry, enabled-rule execution, deduplication, and stable ordering.
 - `src/gruffpy/rule/size/` = file/class/function length and parameter/attribute count rules.
 - `src/gruffpy/rule/complexity/` = cyclomatic, cognitive, and nesting-depth rules plus the shared `_walks.py` traversal helpers; `_halstead.py` now serves only `src/gruffpy/command/metric_calibration.py`. NPATH is retired, and ADR-029 retired Halstead volume and maintainability index in 0.6.0.
@@ -61,12 +61,12 @@ To get oriented quickly, read these four files in order - they cover the orchest
 
 ## GOAT Flow And Agent Surfaces
 
-- `AGENTS.md` = shared Codex and Antigravity hot-path project instructions and GOAT Flow `1.19.0` declaration.
+- `AGENTS.md` = shared Codex and Antigravity hot-path project instructions and GOAT Flow `1.20.0` declaration.
 - `.agents/skills/` = installed goat-flow skills shared by Codex and Antigravity; `.agents/hooks.json` is Antigravity's hook registration surface.
 - `.codex/` = Codex-specific configuration and active hook registration in `.codex/hooks.json`.
-- `CLAUDE.md` = separate Claude peer instructions and GOAT Flow `1.19.0` declaration.
+- `CLAUDE.md` = separate Claude peer instructions and GOAT Flow `1.20.0` declaration.
 - `.claude/skills/` and `.claude/settings.json` = the coexisting Claude skill and permission surfaces.
-- `.github/copilot-instructions.md` = standalone Copilot peer instructions and GOAT Flow `1.19.0` declaration.
+- `.github/copilot-instructions.md` = standalone Copilot peer instructions and GOAT Flow `1.20.0` declaration.
 - `.github/skills/` = installed Copilot goat-flow skills; `.github/hooks/` is that surface's hook directory.
 - `.goat-flow/hooks/` = shared deny-dangerous, deny-git-mutations, gruff-code-quality, and post-turn-safety Node hook scripts, started through `run-hook.mjs`, with deny-policy patterns under `deny-dangerous/`.
 - `.goat-flow/config.yaml` = GOAT Flow version, skill-install mode, and hook enablement state.
@@ -84,7 +84,7 @@ To get oriented quickly, read these four files in order - they cover the orchest
 - `.goat-flow/plans/` and `.goat-flow/scratchpad/` = local milestone state and temporary notes.
 
 All four tracked agent instruction surfaces currently declare GOAT Flow
-`1.19.0`: `AGENTS.md`, `CLAUDE.md`, `.github/copilot-instructions.md`, and the
+`1.20.0`: `AGENTS.md`, `CLAUDE.md`, `.github/copilot-instructions.md`, and the
 `.goat-flow/config.yaml` workspace record, alongside the shared references,
 hooks, and local CLI. Each instruction file stays standalone and owns its own
 skills directory; a declaration here that disagrees with `.goat-flow/config.yaml`
