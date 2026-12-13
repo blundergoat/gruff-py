@@ -215,7 +215,7 @@ findings excluded as out of scope at `summary.suppressedFindings` and
 ```bash
 uv run gruff-py analyse --format json --changed-ranges "3-3,8-10" src/foo.py
 uv run gruff-py analyse --format json --since HEAD src/foo.py
-git diff | uv run gruff-py analyse --format json --diff - src/foo.py
+git diff --no-relative -- src/foo.py | uv run gruff-py analyse --format json --diff - src/foo.py
 ```
 
 Narrow path scans that leave project-wide rules enabled include a partial-context

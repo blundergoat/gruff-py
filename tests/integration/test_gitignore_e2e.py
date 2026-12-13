@@ -118,3 +118,33 @@ def test_project_without_gitignore_behaves_normally(tmp_path: Path, monkeypatch:
     assert result.exit_code == 0, result.output
     paths = _file_paths_in_report(result.output)
     assert any("src/app.py" in p for p in paths), paths
+
+
+@pytest.mark.parametrize("command", ["analyse", "hook"])
+def test_nested_package_keeps_ancestor_gitignore(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, command: str) -> None:
+    """Keep outer exclusions and inner negations when a package supplies its own reporting root.
+
+    Args:
+        tmp_path: Outer project with an ignored module that would fail parsing.
+        monkeypatch: Launches the scan from the outer directory.
+        command: Entry point that walks the package.
+
+    Returns:
+        None. Only the re-included module reports, unless the caller explicitly asks to scan the ignored file.
+    """
+    monkeypatch.chdir(tmp_path)
+    _write(tmp_path / ".gitignore", "/pkg/*.py\n")
+    _write(tmp_path / "pkg/pyproject.toml")
+    _write(tmp_path / "pkg/.gitignore", "!keep.py\n")
+    _write(tmp_path / "pkg/README.md")
+    _write(tmp_path / "pkg/keep.py", "VALUE = 1\n")
+    _write(tmp_path / "pkg/local.py", "def invalid(:\n")
+    args = [command, "--format", "json", "--fail-on", "none", "--no-config"]
+    runner = CliRunner()
+    scan = runner.invoke(main, [*args, "pkg/"])
+    assert scan.exit_code == 0, scan.output
+    assert _file_paths_in_report(scan.stdout) == {"keep.py"}
+    for operands in (["--include-ignored", "pkg/"], ["pkg/local.py"]):
+        explicit = runner.invoke(main, [*args, *operands])
+        assert explicit.exit_code == 2, explicit.output
+        assert any(item["type"] == "parse-error" for item in json.loads(explicit.stdout)["diagnostics"])

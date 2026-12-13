@@ -41,6 +41,7 @@ class AnalysisRunRequest:
         diff_patch: Unified diff text read from stdin for ``--diff -``.
         retain_source_paths: Keep discovered display paths for hook range selection after analysis.
         launch_exclusions: Nested project prefix and outer ignore patterns, also used for Git replay.
+        gitignore_project_root: Live project whose Git ignores apply when scanning a temporary copy of a base revision.
         source_file_scope: Project-relative files to parse. None leaves discovery in charge. An empty set means the diff selected no files.
         changed_scope: ``symbol`` or ``hunk`` filtering.
         execution_exclude_rules: Rule ids excluded before analysis execution.
@@ -80,3 +81,4 @@ class AnalysisRunRequest:
     source_file_scope: frozenset[str] | None = None
     retain_source_paths: bool = False
     launch_exclusions: LaunchExclusions | None = None
+    gitignore_project_root: Path | None = None

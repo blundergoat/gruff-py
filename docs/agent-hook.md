@@ -62,12 +62,19 @@ a named base, `--diff working-tree` or `--diff staged` for `HEAD`, or
 unstaged edits, including a file recreated after its deletion was staged. Before the first commit, a staged scan treats all findings in
 staged files as new. Keep the checkout and index stable until the hook exits
 so the changed lines, source files, and comparison base describe the same edit.
-Git comparisons keep findings beyond the base occurrence count
+Git comparisons apply the working tree's `.gitignore` rules to both scans,
+including rules above a nested package. They keep findings beyond the base occurrence count
 and publish them with `baselineStatus: null`.
 
 `--diff -` reads a unified patch from stdin and reports findings on changed
-lines. In a nested project, pipe Git’s default repository-relative diff. Only paths inside the selected project count.
-If your Git config sets `diff.mnemonicPrefix`, pipe `git diff --src-prefix=a/ --dst-prefix=b/`; a patch with Git's `i/` and `w/` style prefixes exits `2`.
+lines. In a nested package, use `git diff --no-relative -- .` to limit the
+patch to that directory and keep repository-relative names. This works even
+with `diff.relative=true`. With `git diff --relative`, `pkg/app.py` appears as
+`app.py`. Gruff treats that as a file at the repository root and can report
+zero files checked.
+
+If your Git config sets `diff.mnemonicPrefix`, add `--src-prefix=a/ --dst-prefix=b/` before `-- .`.
+A patch with Git's `i/` and `w/` style prefixes exits `2`.
 Plain unified patches without `diff --git` headers use project-relative paths. A valid empty patch selects no lines. Only added lines count as changed. A change that only deletes lines marks the line above it, and a file Git shows as binary counts in full. When piping a patch, check the
 producer's exit status (for example, with Bash `set -o pipefail`) and analyze
 the checkout used to generate it. With a piped patch, use
@@ -111,8 +118,8 @@ uv run gruff-py analyse . \
   --no-baseline \
   --fail-on warning
 
-# Piped unified diff.
-git diff | uv run gruff-py analyse . \
+# Piped unified diff, limited to the current directory.
+git diff --no-relative -- . | uv run gruff-py analyse . \
   --diff - \
   --changed-scope symbol \
   --no-baseline \

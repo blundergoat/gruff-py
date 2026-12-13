@@ -177,6 +177,23 @@ class _IgnoreDecision:
     reason: IgnoreReason | None = None
 
 
+def _gitignore_root(project_root: Path) -> Path:
+    """Find the outermost directory whose .gitignore can govern this project.
+
+    Args:
+        project_root: Absolute package directory used for project-relative paths.
+
+    Returns:
+        The nearest Git worktree, including a linked worktree or submodule with a .git file.
+        Outside Git, keep the launch directory's rules for targets below it.
+    """
+    for directory in (project_root, *project_root.parents):
+        if (directory / ".git").exists():
+            return directory
+    launch = Path.cwd()
+    return launch if project_root.is_relative_to(launch) else project_root
+
+
 class SourceDiscovery:
     """Walks a project root and emits the ``SourceFile`` set rules should see.
 
@@ -184,14 +201,18 @@ class SourceDiscovery:
     ``configured_ignore_patterns`` passed at discovery time.
 
     Args:
-        project_root: Base directory for requested paths and the project's ignore file.
+        project_root: Base directory for requested paths and reported file names.
         launch_exclusions: Prefix and patterns for exclusions inherited by a nested project.
+        gitignore_project_root: Live project directory when replaying a Git base in a temporary directory.
     """
 
-    def __init__(self, project_root: str | Path, *, launch_exclusions: LaunchExclusions | None = None) -> None:
+    def __init__(
+        self, project_root: str | Path, *, launch_exclusions: LaunchExclusions | None = None, gitignore_project_root: Path | None = None
+    ) -> None:
         self._project_root = Path(project_root).resolve()
         self._launch_exclusions = launch_exclusions
-        self._gitignore = GitignoreMatcher.from_root(self._project_root)
+        self._gitignore_project_root = gitignore_project_root.resolve() if gitignore_project_root else self._project_root
+        self._gitignore = GitignoreMatcher.from_root(_gitignore_root(self._gitignore_project_root))
 
     def discover(
         self,
@@ -663,7 +684,7 @@ class SourceDiscovery:
             path: Candidate file or directory whose ancestor directories are searched for a .gitignore.
 
         Returns:
-            True when the canonical parent is outside the project root or no .gitignore file exists from the root through that parent.
+            True when the parent is outside the project or no .gitignore exists from the worktree root through that parent.
             False when a .gitignore file exists along that chain.
         """
         parent = self._canonical(path.parent)
@@ -672,13 +693,12 @@ class SourceDiscovery:
         except ValueError:
             return True
 
-        current = self._project_root
-        if (current / ".gitignore").is_file():
-            return False
-        for segment in relative_parent.parts:
-            current /= segment
-            if (current / ".gitignore").is_file():
+        live_parent = self._gitignore_project_root / relative_parent
+        for directory in (live_parent, *live_parent.parents):
+            if (directory / ".gitignore").is_file():
                 return False
+            if directory == self._gitignore.root:
+                break
         return True
 
     def _configured_pattern(
@@ -761,7 +781,7 @@ class SourceDiscovery:
         if include_ignored or explicit_file:
             return _IgnoreDecision(False)
         # Check .gitignore on the link's lexical path and, for an in-project link, on its target path too.
-        if self._is_link_or_target_gitignored(path, display_path, target_display, is_dir=is_dir):
+        if self._is_link_or_target_gitignored(display_path, target_display, is_dir=is_dir):
             recorded = display_path if record_file or is_dir else None
             return _IgnoreDecision(True, recorded, IgnoreReason(IGNORE_SOURCE_GITIGNORE, None))
         # A gitignore match above names the reason first; unlike the fallback below, the section 7 classes still apply
@@ -787,49 +807,28 @@ class SourceDiscovery:
 
     def _is_link_or_target_gitignored(
         self,
-        path: Path,
         display_path: str,
         target_display: str | None,
         *,
-        is_dir: bool | None = None,
+        is_dir: bool,
     ) -> bool:
         """Check whether ``.gitignore`` matches a path as shown or, for an in-project symlink, its resolved target.
 
         Args:
-            path: Candidate file or directory being evaluated during discovery or ``check-ignore``.
             display_path: Lexical in-project display path for a symlink, or canonical display path otherwise.
             target_display: In-project target display path for a symlink, or None for ordinary files and external links.
-            is_dir: Whether the entry is a directory, forwarded to gitignore directory-only rules; None stats the path.
+            is_dir: Whether directory-only rules apply to the entry.
 
         Returns:
             True when ``.gitignore`` ignores either the lexical path or the in-project symlink target; False otherwise.
         """
-        # Anchor symlinks at their lexical in-project path so .gitignore matches the link instead of an external target.
-        gitignore_path = self._project_root / display_path if path.is_symlink() and not Path(display_path).is_absolute() else path
-        if self._is_gitignored(gitignore_path, is_dir=is_dir):
-            return True
-        if target_display is None or Path(target_display).is_absolute():
-            return False
-        return self._is_gitignored(self._project_root / target_display, is_dir=is_dir)
-
-    def _is_gitignored(self, path: Path, *, is_dir: bool | None = None) -> bool:
-        """Check the project's gitignore rules, caching ancestor specs and missing files as matching reaches new directories.
-
-        Args:
-            path: Candidate file or directory.
-            is_dir: Whether path is a directory, which lets directory-only gitignore rules match; None means stat the path, treating a stat failure as
-                not a directory.
-
-        Returns:
-            True when the project's .gitignore rules ignore the path; False otherwise, including for a path outside the project root or one that still
-            contains .. segments.
-        """
-        if is_dir is None:
-            try:
-                is_dir = path.is_dir()
-            except OSError:
-                is_dir = False
-        return self._gitignore.is_ignored(path, is_dir=is_dir)
+        # Match both trees against the live project's ignore files. The temporary Git base has no ancestor rules.
+        for display in (display_path, target_display):
+            if display is None or Path(display).is_absolute():
+                continue
+            if self._gitignore.is_ignored(self._gitignore_project_root / display, is_dir=is_dir):
+                return True
+        return False
 
 
 def _match_link_or_target(match: Callable[[str], str | None], display_path: str, target_display: str | None) -> str | None:

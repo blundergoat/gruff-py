@@ -74,6 +74,18 @@ On 2026-12-13, manual QA of 0.7.0 at `4b9ff96` with Git 2.43.0 staged a shell-in
 
 Repaired later on 2026-12-13, uncommitted at the time of writing. The Git-backed modes now pass both prefix options (search: `_GIT_PATCH_OPTIONS`), so the user's config no longer reaches them; `test_git_diff_modes_ignore_the_users_prefix_setting` in `tests/unit/analysis/test_changed_region.py` covers all four modes. A patch piped to `--diff -` is still written by the user's own Git. `validate_stdin_patch` now refuses one whose `diff --git` header uses a mnemonic pair (search: `_MNEMONIC_PREFIX_PAIRS`) with exit `2` instead of passing it as clean. It reads only headers that name one file on both sides, so a patch whose every section is a rename still gets through unrecognised.
 
+## Footgun: A relative Git patch can name the wrong project
+
+**Status:** active | **Created:** 2026-12-13 | **Evidence:** ACTUAL_MEASURED
+**Decision changed:** Test piped Git patches with a same-named file outside the package before changing how paths are rebased.
+**Trigger phase:** READ
+
+**Prevention:** From a nested package, pipe `git diff --no-relative -- .` to `analyse --diff -` or `hook --diff -`. The pathspec limits the scope and `--no-relative` keeps the package prefix even when Git sets `diff.relative=true`.
+
+With Git 2.43.0, the same edit to `pkg/app.py` under `git diff --relative` and to the repository's `app.py` under `git diff` produced byte-identical patches. Both named `app.py`. In `pkg/`, the relative patch yielded zero files and exit `0`. The repository-relative patch for `pkg/app.py` reported the changed line and exited `1` with `--fail-on advisory`. Falling back to a local file when no prefix matches would wrongly select it for the repository-only edit.
+
+`src/gruffpy/analysis/changed_region.py` (search: `def changed_regions_from_stdin`) treats Git headers as repository-relative and plain unified patches as project-relative. With `diff.relative=true`, Git emitted an empty patch for an edit outside the package. `tests/integration/test_hook_contract.py` (search: `def test_piped_git_patch_selects_only_the_nested_package`) uses `--no-relative` and checks for a Git header so the outside-only case exercises a real patch.
+
 ## Resolved Entries
 
 ## Footgun: cli.py routinely sits within 20 lines of the file-length error threshold

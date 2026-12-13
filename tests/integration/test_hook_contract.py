@@ -1052,19 +1052,19 @@ def _write_long_file_with_unverified_request(path: Path, *, request_line: int, t
     path.write_text("".join(lines))
 
 
-def _git(*args: str) -> None:
-    """Run a git command in the current directory and capture its output.
+def _git(*args: str) -> str:
+    """Run Git in the current test repository.
 
     Args:
         args: Git subcommand and its arguments.
 
     Returns:
-        None; commands may change the current repository, and captured output is discarded.
+        Standard output, including any trailing newline.
 
     Raises:
         subprocess.CalledProcessError: Git exits non-zero.
     """
-    subprocess.run([_GIT or "git", *args], check=True, capture_output=True, text=True)
+    return subprocess.run([_GIT or "git", *args], check=True, capture_output=True, text=True).stdout
 
 
 @pytest.mark.parametrize("mode", ["staged", "unstaged"])
@@ -1300,6 +1300,36 @@ def test_first_staged_hook_uses_empty_base(tmp_path: Path, monkeypatch: pytest.M
     assert json.loads(result.stdout)["findings"]
 
 
+@pytest.mark.skipif(_GIT is None, reason="git is required for hook --diff conformance")
+def test_nested_hook_base_honours_worktree_gitignore(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep an ignored base file with invalid syntax out of a nested package comparison.
+
+    Args:
+        tmp_path: Git repository with a tracked file ignored above the package.
+        monkeypatch: Launches the hook inside the package.
+
+    Returns:
+        None. The hook reports the new finding in app.py without failing on the older local.py.
+    """
+    monkeypatch.chdir(tmp_path)
+    _git("init")
+    (tmp_path / ".gitignore").write_text("/pkg/local.py\n")
+    package = tmp_path / "pkg"
+    package.mkdir()
+    (package / "pyproject.toml").touch()
+    (package / "local.py").write_text("def broken(:\n")
+    (package / "app.py").write_text('"""App."""\nVALUE = 1\n')
+    _git("add", "-f", "pkg")
+    tree = _git("write-tree").strip()
+    (package / "local.py").write_text('"""Local."""\n')
+    (package / "app.py").write_text('"""App."""\nVALUE = 1  # ty: ignore\n')
+    monkeypatch.chdir(package)
+
+    result = _invoke_hook("--diff", tree, "--fail-on-new", "--fail-on", "none")
+    assert result.exit_code == 1, result.output
+    assert [(row["file"], row["ruleId"]) for row in json.loads(result.stdout)["findings"]] == [("app.py", "docs.ignore-directive-reason")]
+
+
 def test_empty_stdin_patch_skips_unrelated_broken_source(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """An empty patch analyses zero files even if a source in the requested directory cannot parse.
 
@@ -1317,14 +1347,24 @@ def test_empty_stdin_patch_skips_unrelated_broken_source(tmp_path: Path, monkeyp
     assert json.loads(result.stdout)["run"]["analysedFiles"] == 0
 
 
+@pytest.mark.skipif(_GIT is None, reason="git is required to produce a patch")
 @pytest.mark.parametrize("command", ["analyse", "hook"])
-def test_piped_git_patch_selects_only_the_nested_package(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, command: str) -> None:
+@pytest.mark.parametrize(
+    ("pathspecs", "expected"),
+    [((), {"inside.py"}), (("../root.py",), set()), ((".",), {"inside.py"})],
+    ids=["mixed", "outside-only", "package-only"],
+)
+def test_piped_git_patch_selects_only_the_nested_package(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, command: str, pathspecs: tuple[str, ...], expected: set[str]
+) -> None:
     """A repository-level change with the same name must not select an unchanged file in the nested package.
 
     Args:
         tmp_path: Repository containing the package and a same-named file at its root.
         monkeypatch: Switches from the repository root to the package before running Git and Gruff.
         command: CLI entry point that reads the patch, either analyse or hook.
+        pathspecs: Paths passed to Git from inside the package. An empty tuple includes every staged file.
+        expected: Files with findings, empty when only the repository-level file changed.
 
     Returns:
         None. Checks that only the changed package file produces a finding.
@@ -1338,8 +1378,9 @@ def test_piped_git_patch_selects_only_the_nested_package(tmp_path: Path, monkeyp
         file.write_text('app.run(host="0.0.0.0")\n')
     _git("add", "root.py", "package/inside.py")
     monkeypatch.chdir(package)
-    patch = subprocess.run(["git", "diff", "--cached"], check=True, capture_output=True, text=True).stdout
+    patch = _git("-c", "diff.relative=true", "diff", "--cached", "--no-relative", "--src-prefix=a/", "--dst-prefix=b/", "--", *pathspecs)
+    assert patch.startswith("diff --git a/")
     result = CliRunner().invoke(main, [command, "--diff", "-", "--format", "json", "--no-config", "--fail-on", "none"], input=patch)
     assert result.exit_code == 0, result.output
     findings = json.loads(result.stdout)["findings"]
-    assert {row["file"] for row in findings} == {"inside.py"}
+    assert {row["file"] for row in findings} == expected

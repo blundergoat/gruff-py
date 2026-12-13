@@ -17,6 +17,7 @@ All notable changes to `gruff-py`, in [Keep a Changelog](https://keepachangelog.
 - **BREAKING:** Unknown or retired rule IDs in `# gruff:` comments now warn (`suppression-unknown-rule`) instead of exiting `2`; run `hook --fail-on-diagnostics` to keep blocking on them.
 - **BREAKING:** Scans use the project root wherever you run them, so `analyse sample.py` from `src` reports `src/sample.py`. The root is the nearest directory at or above the scanned files holding `pyproject.toml`, `.git`, `.gruff-py.yaml` or `.gruff.yaml`.
   - Commands read that root's config, `analyse` and `report` read its `gruff-baseline.json`, and a bare `--generate-baseline` writes it there; paths given to `--config`, `--baseline` and `--generate-baseline` still resolve from where you run.
+  - Nested directory scans and hook comparisons still honour `.gitignore` files up to the Git worktree root.
   - Review findings that a subdirectory baseline now reports as new, then run `analyse --generate-baseline` from the project root.
   - There was no deprecation window because the old baseline paths changed with the launch directory.
 - These rules now run by default, so a baseline made while they were off won't cover their findings: `security.shell-injection`, `security.weak-crypto`, `security.silent-except` (advisory), `security.unsafe-yaml-load`, `security.unsafe-pickle`, `security.hardcoded-framework-secret-key`, `security.insecure-temp-file`, `security.xxe`, `sensitive-data.private-key` and `docs.missing-return-doc`.

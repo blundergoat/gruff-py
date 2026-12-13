@@ -503,9 +503,12 @@ Source discovery applies five layers of exclusions, in order:
    scans.
 2. **VCS internals.** `.git`, `.hg`, and `.svn` are always blocked, including
    with `--include-ignored` or an explicit file operand.
-3. **`.gitignore` exclusions.** Any path the project's `.gitignore` files
-   (root plus nested) exclude is skipped by default. Nested `.gitignore`
-   files override their parents; negation patterns (`!keep.py`) are honored.
+3. **`.gitignore` exclusions.** Directory scans honour `.gitignore` files
+   from the Git worktree root down to each file's parent. A nested
+   `pyproject.toml` changes the reporting root but keeps those exclusions.
+   Outside Git, a scan of a nested project also reads the ignore files between
+   the launch directory and that project. A deeper `.gitignore` can re-include
+   a file with `!keep.py` unless a parent directory is itself excluded.
    `.git/info/exclude` and the user's global gitignore are not consulted.
 4. **Third-party copies, build output and minified files.** Directories named
    `vendor`, `vendors`, `third_party`, `third-party` or `bower_components`
@@ -513,8 +516,8 @@ Source discovery applies five layers of exclusions, in order:
    letter case at any depth, and files with `.min.` directly before the final
    extension, such as `settings.min.json` (reason `generated`), are skipped
    even when a `.gitignore` exists.
-5. **No-gitignore fallback.** When no `.gitignore` exists from the project root
-   through a candidate's parent, gruff-py skips `.fleet`, `.idea`, `.vscode`,
+5. **No-gitignore fallback.** When no `.gitignore` exists along the chain
+   described in step 3, gruff-py skips `.fleet`, `.idea`, `.vscode`,
    `build`, `coverage`, and `node_modules`, plus Python's
    `.mypy_cache`, `.pyre`, `.pytest_cache`, `.pytype`, `.ruff_cache`, `.tox`,
    `.venv`, `__pycache__`, `htmlcov`, and `venv` exceptions, at any depth.

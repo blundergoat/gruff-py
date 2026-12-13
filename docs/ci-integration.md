@@ -68,7 +68,7 @@ overlaps the changed hunk and publish the excluded count at
 ```sh
 uv run gruff-py analyse src/foo.py --format json --changed-ranges "3-3,8-10" --no-baseline
 uv run gruff-py analyse src/foo.py --format json --since HEAD --no-baseline
-git diff | uv run gruff-py analyse src/foo.py --format json --diff - --no-baseline
+git diff --no-relative -- src/foo.py | uv run gruff-py analyse src/foo.py --format json --diff - --no-baseline
 ```
 
 For coding-agent hooks, use the same changed-region flags with ordinary

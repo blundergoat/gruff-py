@@ -456,7 +456,9 @@ def _discover_and_parse_sources(
         An active patch or Git scope narrows discovery to changed files.
         All discovered files are retained when no scope is active, including after a resolution failure.
     """
-    discovery = SourceDiscovery(request.project_root, launch_exclusions=request.launch_exclusions)
+    discovery = SourceDiscovery(
+        request.project_root, launch_exclusions=request.launch_exclusions, gitignore_project_root=request.gitignore_project_root
+    )
     discovery_result = discovery.discover(
         list(request.paths),
         include_ignored=request.include_ignored,

@@ -550,6 +550,7 @@ def stable_identities_from_git_base(
                 fail_threshold=FailThreshold.NONE,
                 include_ignored=include_ignored,
                 project_root=base_root,
+                gitignore_project_root=project_root,
                 launch_exclusions=launch_exclusions(project_root, config_path, no_config),
                 display_filter=FindingDisplayFilter(),
                 baseline=BaselineOptions(disabled=True),

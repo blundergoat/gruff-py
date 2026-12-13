@@ -67,6 +67,30 @@ def test_gitignored_file_is_excluded_from_discovery(tmp_path: Path) -> None:
     assert "src/secret.py" not in paths
 
 
+def test_nested_project_uses_only_its_own_worktree_ignore_chain(tmp_path: Path) -> None:
+    """Apply Git rules above the package but stop at a linked worktree's .git file.
+
+    Args:
+        tmp_path: Directory outside the worktree with a conflicting ignore pattern.
+
+    Returns:
+        None. Checks that ancestor rules govern exclusions and disable the no-gitignore fallback.
+    """
+    tree = tmp_path / "tree"
+    package = tree / "packages/app"
+    _write(tmp_path / ".gitignore", "keep.py\n")
+    _write(tree / ".git", "gitdir: ../metadata\n")
+    _write(tree / ".gitignore", "/packages/app/local.py\n")
+    _write(tree / "packages/.gitignore", "generated.py\n")
+    _write(package / "local.py")
+    _write(package / "generated.py")
+    _write(package / "keep.py")
+    _write(package / "build/output.py")
+
+    result = SourceDiscovery(package).discover(["."])
+    assert _display_paths(result.files) == {"keep.py", "build/output.py"}
+
+
 def test_gitignored_directory_is_reported_in_ignored_paths(tmp_path: Path) -> None:
     """Skip a gitignored folder's files and list the folder among the ignored paths.
 
