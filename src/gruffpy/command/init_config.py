@@ -42,7 +42,6 @@ DEFAULT_INIT_IGNORED_PATH_PATTERNS = (
     ".antigravitycli/",
     ".claude/",
     ".codex/",
-    ".github/",
     ".goat-flow/",
     "tests/fixtures/**",
 )

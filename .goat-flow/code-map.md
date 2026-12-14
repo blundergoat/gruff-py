@@ -61,12 +61,12 @@ To get oriented quickly, read these four files in order - they cover the orchest
 
 ## GOAT Flow And Agent Surfaces
 
-- `AGENTS.md` = shared Codex and Antigravity hot-path project instructions and GOAT Flow `1.20.0` declaration.
+- `AGENTS.md` = shared Codex and Antigravity hot-path project instructions and GOAT Flow `1.21.0` declaration.
 - `.agents/skills/` = installed goat-flow skills shared by Codex and Antigravity; `.agents/hooks.json` is Antigravity's hook registration surface.
 - `.codex/` = Codex-specific configuration and active hook registration in `.codex/hooks.json`.
-- `CLAUDE.md` = separate Claude peer instructions and GOAT Flow `1.20.0` declaration.
+- `CLAUDE.md` = separate Claude peer instructions and GOAT Flow `1.21.0` declaration.
 - `.claude/skills/` and `.claude/settings.json` = the coexisting Claude skill and permission surfaces.
-- `.github/copilot-instructions.md` = standalone Copilot peer instructions and GOAT Flow `1.20.0` declaration.
+- `.github/copilot-instructions.md` = standalone Copilot peer instructions and GOAT Flow `1.21.0` declaration.
 - `.github/skills/` = installed Copilot goat-flow skills; `.github/hooks/` is that surface's hook directory.
 - `.goat-flow/hooks/` = shared deny-dangerous, deny-git-mutations, gruff-code-quality, and post-turn-safety Node hook scripts, started through `run-hook.mjs`, with deny-policy patterns under `deny-dangerous/`.
 - `.goat-flow/config.yaml` = GOAT Flow version, skill-install mode, and hook enablement state.
@@ -79,12 +79,12 @@ To get oriented quickly, read these four files in order - they cover the orchest
 - `.goat-flow/learning-loop/patterns/` = reusable project approaches.
 - `.goat-flow/learning-loop/decisions/` = ADRs when architectural decisions need durable context.
 - `.goat-flow/skill-docs/` = shared skill contract references.
-- `.goat-flow/skill-docs/playbooks/` = indexed top-level playbooks: `browser-use.md`, `changelog.md`, `code-comments.md`, `gruff-code-quality.md`, `hook-policy-testing.md`, `observability.md`, `page-capture.md`, `release-notes.md`, `skill-playbook-authoring-sync.md`, `naming-and-placement.md`, `test-selection.md`, `writing-agent-facing-instructions.md`, `writing-fidelity-audit.md`, `writing-human-facing-prose.md`, `writing-sentence-diagnostics.md`, and `writing-structure-diagnostics.md`.
+- `.goat-flow/skill-docs/playbooks/` = installed workflow and tool playbooks; `.goat-flow/skill-docs/playbooks/README.md` is the authoritative index.
 - `.goat-flow/logs/sessions/` = local session continuity logs.
 - `.goat-flow/plans/` and `.goat-flow/scratchpad/` = local milestone state and temporary notes.
 
 All four tracked agent instruction surfaces currently declare GOAT Flow
-`1.20.0`: `AGENTS.md`, `CLAUDE.md`, `.github/copilot-instructions.md`, and the
+`1.21.0`: `AGENTS.md`, `CLAUDE.md`, `.github/copilot-instructions.md`, and the
 `.goat-flow/config.yaml` workspace record, alongside the shared references,
 hooks, and local CLI. Each instruction file stays standalone and owns its own
 skills directory; a declaration here that disagrees with `.goat-flow/config.yaml`
