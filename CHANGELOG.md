@@ -8,6 +8,10 @@ All notable changes to `gruff-py`, in [Keep a Changelog](https://keepachangelog.
 
 - `gruff-py init` no longer seeds `.github/` into `paths.ignore`, so GitHub Actions workflow security rules run on newly initialized projects. Existing `paths.ignore` entries stay preserved on `init --force`.
 
+### Fixed
+
+- `analyse --diff -` and `hook --diff -` now resolve both nested `--relative` and `--no-relative` Git diffs (with ties resolving to repo root) and analyse pure rename-only destinations whole-file.
+
 ## v0.7.0 - 2026-12-12
 
 ### Added

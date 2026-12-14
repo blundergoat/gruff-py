@@ -8,11 +8,12 @@ After rules run, findings outside those ranges are dropped, and symbol scope kee
 from __future__ import annotations
 
 import ast
+import os
 import re
 import subprocess
 from collections.abc import Iterator
 from dataclasses import dataclass, field
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from gruffpy.finding.finding import Finding
 from gruffpy.parser.analysis_unit import AnalysisUnit
@@ -126,6 +127,8 @@ class _PatchState:
     old_path: str | None = None
     new_file: bool = False
     git_header: bool = False
+    deleted: bool = False
+    rename_target: str | None = None
     # Hunk-body state, set by a hunk header and cleared when the hunk ends.
     # new_line is the next new-side line number, or None outside a hunk; the remaining counts track lines left on each side.
     # hunk_path is the file that records added lines; None when that file is covered whole or the hunk adds nothing.
@@ -210,6 +213,7 @@ def parse_unified_diff(source: str, patch: str | bytes) -> ChangedRegionSet:
             continue
         _consume_hunk_header(line, state, changed_files, whole_files, ranges_by_file)
     _close_hunk(state, ranges_by_file)
+    _finish_pure_rename(state, whole_files)
 
     collapsed = {path: tuple(_merge_ranges(ranges)) for path, ranges in ranges_by_file.items()}
     for file_path in changed_files:
@@ -234,7 +238,7 @@ def changed_regions_from_stdin(project_root: Path, patch: str | bytes) -> Change
 
     Args:
         project_root: Package being scanned, which may be below the Git repository root.
-        patch: Git diff with repository-relative paths, or a plain unified patch with project-relative paths. Empty selects no files.
+        patch: Git diff (repository-relative or launch-directory-relative), or a plain unified patch. Empty selects no files.
 
     Returns:
         Changed lines and whole-file changes keyed by path relative to the project.
@@ -249,18 +253,409 @@ def changed_regions_from_stdin(project_root: Path, patch: str | bytes) -> Change
     if not changed.changed_files or re.search(r"^diff --git ", text, re.MULTILINE) is None:
         return changed
     try:
-        prefix = _git(project_root, ["rev-parse", "--show-prefix"]).rstrip("\r\n")
+        repo_prefix = _git(project_root, ["rev-parse", "--show-prefix"]).rstrip("\r\n")
+        repo_root_text = _git(project_root, ["rev-parse", "--show-toplevel"]).rstrip("\r\n")
     except ValueError:
         # A saved patch can be checked outside a Git checkout, where its paths start at the scan directory.
         return changed
-    # At the repository root there is no prefix to strip.
-    if not prefix:
+    launch_subdir = _launch_directory_prefix(project_root) or ""
+    launch_from_repo = f"{repo_prefix}{launch_subdir}"
+    # At the repository root there is no nested prefix to disambiguate or strip.
+    if not launch_from_repo:
+        return changed
+    repo_root = Path(repo_root_text)
+    if _stdin_patch_prefers_launch_root(repo_root / launch_from_repo, repo_root, launch_from_repo, text, changed):
+        if not launch_subdir:
+            return changed
+        return ChangedRegionSet(
+            source=changed.source,
+            ranges_by_file={f"{launch_subdir}{path}": ranges for path, ranges in changed.ranges_by_file.items()},
+            whole_files=frozenset(f"{launch_subdir}{path}" for path in changed.whole_files),
+        )
+    if not repo_prefix:
         return changed
     return ChangedRegionSet(
         source=changed.source,
-        ranges_by_file={path.removeprefix(prefix): ranges for path, ranges in changed.ranges_by_file.items() if path.startswith(prefix)},
-        whole_files=frozenset(path.removeprefix(prefix) for path in changed.whole_files if path.startswith(prefix)),
+        ranges_by_file={path.removeprefix(repo_prefix): ranges for path, ranges in changed.ranges_by_file.items() if path.startswith(repo_prefix)},
+        whole_files=frozenset(path.removeprefix(repo_prefix) for path in changed.whole_files if path.startswith(repo_prefix)),
     )
+
+
+def _launch_directory_prefix(project_root: Path) -> str | None:
+    """Return the launch directory relative to ``project_root``, or None when launched outside ``project_root``.
+
+    Args:
+        project_root: Resolved project root owning the analysis run.
+
+    Returns:
+        Slash-terminated subdirectory prefix when ``Path.cwd()`` sits beneath ``project_root``, ``""`` when equal,
+        or None when outside ``project_root`` or unreadable.
+    """
+    try:
+        resolved_root = project_root.resolve()
+        resolved_launch = Path.cwd().resolve()
+    # A deleted working directory or unreadable symlink prevents placing the launch directory under project_root.
+    except OSError:
+        return None
+    if resolved_launch == resolved_root:
+        return ""
+    try:
+        rel = resolved_launch.relative_to(resolved_root)
+    # Launching outside project_root (for example scanning an external path) leaves no subdirectory prefix to prepend.
+    except ValueError:
+        return None
+    return f"{rel.as_posix()}/"
+
+
+_INDEX_PAIR_RE = re.compile(r"^index ([0-9a-f]+)\.\.([0-9a-f]+)(?: [0-7]+)?$")
+_PARTIAL_INDEX_RE = re.compile(r"^index [0-9a-f]*\.{0,2}[0-9a-f]* ?$")
+
+
+def _index_names_changed_content(line: str) -> bool:
+    """Report whether a Git ``index`` line promises a content diff or binary marker after metadata headers.
+
+    Args:
+        line: Non-hunk header line inside a Git file section.
+
+    Returns:
+        True when both blob IDs are nonzero and differ, or when the ``index`` line itself is truncated.
+    """
+    match = _INDEX_PAIR_RE.match(line)
+    if match is None:
+        return _PARTIAL_INDEX_RE.match(line) is not None
+    old_blob, new_blob = match.group(1), match.group(2)
+    return old_blob != new_blob and not set(old_blob) <= {"0"} and not set(new_blob) <= {"0"}
+
+
+_INDEX_NEW_BLOB_RE = re.compile(r"^index [0-9a-f]+\.\.([0-9a-f]{4,})(?: [0-7]+)?$")
+
+
+def _stdin_patch_prefers_launch_root(
+    project_root: Path,
+    repo_root: Path,
+    prefix: str,
+    text: str,
+    changed: ChangedRegionSet,
+) -> bool:
+    """Decide whether a nested Git stdin patch is relative to ``project_root`` instead of ``repo_root``.
+
+    Applies FAMILY-CONTRACT.md section 7: checks launch-directory presence, compares new-content blob matches on disk and in Git's index,
+    and falls back to surviving destination counts only on 0-vs-0. Any tie resolves to ``repo_root`` (returns False).
+
+    Args:
+        project_root: Nested package directory where Gruff was launched.
+        repo_root: Enclosing Git repository root.
+        prefix: Slash-terminated repository-relative path to ``project_root``.
+        text: Validated unified diff text from stdin.
+        changed: Parsed changed-region set before prefix stripping.
+
+    Returns:
+        True when the patch paths are relative to ``project_root``; False when they resolve from ``repo_root``.
+    """
+    all_paths, surviving_destinations, blob_by_dest = _extract_stdin_root_evidence(text)
+    candidate_paths = {rel for rel in (all_paths or set(changed.changed_files)) if _is_safe_relative_patch_path(rel)}
+    # Step 1: if no path named by the patch exists under the launch directory, paths must be repo-root-relative.
+    if not any(_is_regular_file(project_root / rel) for rel in candidate_paths):
+        return False
+    # Step 2: compare recorded new-side blob IDs on disk and in Git's index; any non-zero tie resolves to repo root.
+    if blob_by_dest:
+        below, at_root = _count_stdin_blob_matches(blob_by_dest, project_root, repo_root, prefix)
+        if below > 0 or at_root > 0:
+            return below > at_root
+    # Step 3: only when neither side matched a blob ID, compare surviving destination counts; ties resolve to repo root.
+    safe_destinations = {rel for rel in surviving_destinations if _is_safe_relative_patch_path(rel)}
+    dest_below = sum(1 for rel in safe_destinations if _is_regular_file(project_root / rel))
+    dest_at_root = sum(1 for rel in safe_destinations if _is_regular_file(repo_root / rel))
+    return dest_below > dest_at_root
+
+
+def _is_safe_relative_patch_path(rel: str) -> bool:
+    """Report whether ``rel`` is a safe project-relative patch path without parent traversal or absolute prefixes.
+
+    Args:
+        rel: Normalised path string extracted from a diff header.
+
+    Returns:
+        True when ``rel`` contains at least one normal path segment and no ``..``, NUL, or root/drive prefix.
+    """
+    if (
+        not rel
+        or rel == "."
+        or any(ch in rel for ch in ("\0", "\r", "\n"))
+        or rel.startswith("/")
+        or (len(rel) >= 2 and rel[0].isalpha() and rel[1] == ":")
+    ):
+        return False
+    parts = PurePosixPath(rel.replace("\\", "/")).parts
+    return bool(parts) and ".." not in parts
+
+
+def _is_regular_file(path: Path) -> bool:
+    """Report whether ``path`` is a regular file on disk without following symlinks.
+
+    Args:
+        path: Candidate path on disk.
+
+    Returns:
+        True when ``path`` exists as a non-symlink regular file; False for missing entries, directories, and symlinks.
+    """
+    try:
+        return not path.is_symlink() and path.is_file()
+    except OSError:
+        return False
+
+
+def _extract_stdin_root_evidence(text: str) -> tuple[set[str], set[str], dict[str, str]]:
+    """Collect candidate paths, surviving destinations, and non-deleted new-side blob prefixes from validated stdin diff headers.
+
+    Args:
+        text: Validated unified diff text; hunk bodies are skipped by ``_stdin_patch_headers``.
+
+    Returns:
+        A triple ``(all_paths, surviving_destinations, blob_by_dest)`` of all named paths, surviving destination paths,
+        and surviving destinations with an ``index`` line mapped to their lowercase new blob prefix.
+    """
+    all_paths: set[str] = set()
+    surviving_destinations: set[str] = set()
+    blob_by_dest: dict[str, str] = {}
+    section_blob: str | None = None
+    section_dest: str | None = None
+    section_header_dest: str | None = None
+    section_deleted = False
+
+    def _flush() -> None:
+        """Record the active section's surviving destination and new-side blob prefix before resetting state.
+
+        Returns:
+            None. Updates ``surviving_destinations`` and ``blob_by_dest`` and resets per-section state variables in place.
+        """
+        nonlocal section_blob, section_dest, section_header_dest, section_deleted
+        dest = None if section_deleted else (section_dest or section_header_dest)
+        if dest:
+            surviving_destinations.add(dest)
+            if section_blob:
+                blob_by_dest[dest] = section_blob
+        section_blob = section_dest = section_header_dest = None
+        section_deleted = False
+
+    for line in _stdin_patch_headers(text):
+        if line.startswith("diff --git "):
+            _flush()
+            old_path, new_path = _parse_git_header_paths(line)
+            if old_path:
+                all_paths.add(old_path)
+            if new_path:
+                all_paths.add(new_path)
+                section_header_dest = new_path
+            continue
+        section_blob, section_dest, section_deleted = _record_evidence_header(
+            line,
+            all_paths,
+            section_blob=section_blob,
+            section_dest=section_dest,
+            section_deleted=section_deleted,
+        )
+    _flush()
+    return all_paths, surviving_destinations, blob_by_dest
+
+
+def _record_evidence_header(
+    line: str,
+    all_paths: set[str],
+    *,
+    section_blob: str | None,
+    section_dest: str | None,
+    section_deleted: bool,
+) -> tuple[str | None, str | None, bool]:
+    """Update per-section destination, deletion, and blob evidence for one non-``diff --git`` header line.
+
+    Args:
+        line: Non-hunk patch header line.
+        all_paths: Set of named patch paths updated in place.
+        section_blob: Recorded new-side blob prefix for the active section, or None.
+        section_dest: Recorded surviving destination path for the active section, or None.
+        section_deleted: Whether the active section deletes its file.
+
+    Returns:
+        Updated ``(section_blob, section_dest, section_deleted)`` tuple.
+    """
+    if line.startswith("--- "):
+        old_path = _diff_header_path(line[4:])
+        if old_path:
+            all_paths.add(_strip_diff_prefix(old_path))
+    elif line.startswith("+++ "):
+        new_path = _diff_header_path(line[4:])
+        if new_path is None:
+            section_deleted = True
+        else:
+            cleaned = _strip_diff_prefix(new_path)
+            all_paths.add(cleaned)
+            section_dest = cleaned
+    elif line.startswith("deleted file mode "):
+        section_deleted = True
+    elif line.startswith(("rename from ", "copy from ")):
+        from_path = _normalise_path(_unquote_diff_path(line.split(" from ", 1)[1]))
+        if from_path:
+            all_paths.add(from_path)
+    elif line.startswith(("rename to ", "copy to ")):
+        to_path = _normalise_path(_unquote_diff_path(line.split(" to ", 1)[1]))
+        if to_path:
+            all_paths.add(to_path)
+            section_dest = to_path
+    else:
+        blob_match = _INDEX_NEW_BLOB_RE.match(line)
+        if blob_match and any(ch != "0" for ch in blob_match.group(1)):
+            section_blob = blob_match.group(1).lower()
+    return section_blob, section_dest, section_deleted
+
+
+def _parse_git_header_paths(line: str) -> tuple[str | None, str | None]:
+    """Extract normalised old and new paths from a ``diff --git`` header line.
+
+    Args:
+        line: Full ``diff --git ...`` header line.
+
+    Returns:
+        Tuple ``(old_path, new_path)`` with ``a/`` and ``b/`` stripped, or ``(None, None)`` when unparseable.
+    """
+    same_path = re.fullmatch(r'diff --git ("?)a/(.+)\1 (\1b/\2\1)', line)
+    if same_path:
+        cleaned = _strip_diff_prefix(same_path.group(3))
+        return cleaned, cleaned
+    rest = line[len("diff --git ") :].strip()
+    first, cursor = _read_git_header_token(rest, 0)
+    second, _ = _read_git_header_token(rest, cursor) if first is not None else (None, cursor)
+    old_path = _strip_diff_prefix(first) if first and first != "/dev/null" else None
+    new_path = _strip_diff_prefix(second) if second and second != "/dev/null" else None
+    return old_path, new_path
+
+
+def _read_git_header_token(text: str, start: int) -> tuple[str | None, int]:
+    """Read one C-quoted or space-delimited path token from a ``diff --git`` header tail.
+
+    Args:
+        text: Tail of the ``diff --git`` line after the prefix.
+        start: Character index where scanning begins.
+
+    Returns:
+        Pair ``(token, next_index)``, or ``(None, len(text))`` when no token remains.
+    """
+    cursor = start
+    while cursor < len(text) and text[cursor] == " ":
+        cursor += 1
+    if cursor >= len(text):
+        return None, cursor
+    if text[cursor] != '"':
+        space = text.find(" ", cursor)
+        end = len(text) if space == -1 else space
+        return text[cursor:end], end
+    token_start = cursor
+    cursor += 1
+    while cursor < len(text):
+        if text[cursor] == "\\":
+            cursor += 2
+            continue
+        if text[cursor] == '"':
+            return text[token_start : cursor + 1], cursor + 1
+        cursor += 1
+    return text[token_start:], len(text)
+
+
+def _count_stdin_blob_matches(
+    blob_by_dest: dict[str, str],
+    project_root: Path,
+    repo_root: Path,
+    prefix: str,
+) -> tuple[int, int]:
+    """Count new-side blob matches under ``project_root`` versus ``repo_root`` using disk files and Git's index.
+
+    Args:
+        blob_by_dest: Map of destination paths to expected lowercase new-side blob prefixes.
+        project_root: Nested package directory.
+        repo_root: Git repository root directory.
+        prefix: Slash-terminated relative prefix from ``repo_root`` to ``project_root``.
+
+    Returns:
+        Tuple ``(below_matches, root_matches)`` counting matched files under each interpretation.
+    """
+    entries = [(rel, expected) for rel, expected in blob_by_dest.items() if _is_safe_relative_patch_path(rel)]
+    if not entries:
+        return 0, 0
+    abs_project = Path(os.path.abspath(project_root))
+    abs_repo = Path(os.path.abspath(repo_root))
+    below_paths = [abs_project / rel for rel, _ in entries]
+    root_paths = [abs_repo / rel for rel, _ in entries]
+    disk_blobs = _git_hash_existing_files(abs_repo, [*below_paths, *root_paths])
+    below_specs = [f":{prefix}{rel}" for rel, _ in entries]
+    root_specs = [f":{rel}" for rel, _ in entries]
+    index_blobs = _git_lookup_index_blobs(abs_repo, [*below_specs, *root_specs])
+
+    below = 0
+    at_root = 0
+    for idx, (_, expected) in enumerate(entries):
+        if disk_blobs.get(below_paths[idx], "").startswith(expected) or index_blobs.get(below_specs[idx], "").startswith(expected):
+            below += 1
+        if disk_blobs.get(root_paths[idx], "").startswith(expected) or index_blobs.get(root_specs[idx], "").startswith(expected):
+            at_root += 1
+    return below, at_root
+
+
+def _git_hash_existing_files(repo_root: Path, paths: list[Path]) -> dict[Path, str]:
+    """Compute Git blob object IDs for existing regular files in one ``git hash-object --stdin-paths`` call.
+
+    Args:
+        repo_root: Repository directory passed to ``git -C``.
+        paths: Candidate paths; missing or non-regular entries are skipped.
+
+    Returns:
+        Mapping from existing file path to lowercase 40-character Git blob object ID.
+    """
+    existing = list(dict.fromkeys(path for path in paths if _is_regular_file(path)))
+    if not existing:
+        return {}
+    try:
+        completed = subprocess.run(
+            ["git", "-C", str(repo_root), "hash-object", "--no-filters", "--stdin-paths"],
+            input="\n".join(str(path) for path in existing) + "\n",
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+    except (OSError, subprocess.CalledProcessError):
+        return {}
+    lines = completed.stdout.splitlines()
+    if len(lines) != len(existing):
+        return {}
+    return {path: oid.strip().lower() for path, oid in zip(existing, lines, strict=True)}
+
+
+def _git_lookup_index_blobs(repo_root: Path, specs: list[str]) -> dict[str, str]:
+    """Resolve Git index blob object IDs for ``:path`` specs in one ``git cat-file --batch-check`` call.
+
+    Args:
+        repo_root: Repository directory passed to ``git -C``.
+        specs: Index specs such as ``:pkg/app.py``.
+
+    Returns:
+        Mapping from spec to lowercase 40-character blob object ID for entries present in Git's index.
+    """
+    unique = list(dict.fromkeys(specs))
+    if not unique:
+        return {}
+    try:
+        completed = subprocess.run(
+            ["git", "-C", str(repo_root), "cat-file", "--batch-check=%(objectname)"],
+            input="\n".join(unique) + "\n",
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+    except (OSError, subprocess.CalledProcessError):
+        return {}
+    lines = completed.stdout.splitlines()
+    if len(lines) != len(unique):
+        return {}
+    return {spec: line.strip().lower() for spec, line in zip(unique, lines, strict=True) if re.fullmatch(r"[0-9a-f]{40}", line.strip())}
 
 
 def validate_stdin_patch(patch: str | bytes) -> None:
@@ -285,6 +680,7 @@ def validate_stdin_patch(patch: str | bytes) -> None:
         return
     has_git_header = False
     has_file_pair = False
+    needs_content_diff = False
     # A section needs either a metadata change or a complete file-header pair followed by a hunk.
     expected_patch_part = ""
     has_change = False
@@ -299,9 +695,10 @@ def validate_stdin_patch(patch: str | bytes) -> None:
             if not has_file_pair:
                 raise ValueError("stdin did not contain a unified diff with a valid hunk header")
             has_change = True
+            needs_content_diff = False
             expected_patch_part = ""
         elif line.startswith("diff --git "):
-            # Starting the next file cannot complete the previous file’s unfinished header.
+            # Starting the next file cannot complete the previous file's unfinished header.
             if expected_patch_part:
                 raise ValueError("incomplete unified diff file section on stdin")
             # Paths under i/ or w/ match no project file, so the patch would select nothing and pass as clean.
@@ -311,8 +708,9 @@ def validate_stdin_patch(patch: str | bytes) -> None:
                     "stdin patch uses Git's mnemonic path prefixes (diff.mnemonicPrefix); "
                     "pipe the output of git diff --src-prefix=a/ --dst-prefix=b/ instead"
                 )
-            has_git_header, has_file_pair = True, False
+            has_git_header, has_file_pair, needs_content_diff = True, False, False
             expected_patch_part = "Git section"
+            _assert_stdin_git_header_paths_safe(line)
         elif line.startswith("--- "):
             # A second old path would leave the preceding file without a hunk. An empty path cannot identify a file.
             _check_stdin_file_path(line, out_of_order=expected_patch_part == "hunk")
@@ -323,9 +721,13 @@ def validate_stdin_patch(patch: str | bytes) -> None:
             _check_stdin_file_path(line, out_of_order=expected_patch_part != "new header")
             has_file_pair = True
             expected_patch_part = "hunk"
-        elif has_git_header and not has_file_pair and (line.startswith(_GIT_METADATA_PREFIXES) or line == "GIT binary patch"):
-            has_change = True
-            expected_patch_part = ""
+        elif has_git_header and not has_file_pair:
+            changed, expected_patch_part, needs_content_diff = _validate_stdin_git_metadata_line(
+                line,
+                expected_patch_part,
+                needs_content_diff,
+            )
+            has_change = has_change or changed
         elif has_file_pair and line != "-- " and line.startswith((" ", "-", "+")):
             raise ValueError("unified diff hunk exceeds its declared line count")
     # A trailing file header is incomplete even when an earlier file was valid.
@@ -351,6 +753,141 @@ def _check_stdin_file_path(line: str, *, out_of_order: bool) -> None:
     """
     if out_of_order or not line[4:].strip():
         raise ValueError("incomplete unified diff file headers on stdin")
+    _assert_stdin_header_path_safe(line[4:].split("\t", 1)[0].strip(), strip_prefix="a/" if line.startswith("--- ") else "b/")
+
+
+def _assert_stdin_header_path_safe(raw_token: str, *, strip_prefix: str = "") -> None:
+    """Reject a stdin diff header path that escapes the project root or uses an absolute path.
+
+    Args:
+        raw_token: Raw path token from a diff header, possibly C-quoted.
+        strip_prefix: Optional leading Git prefix such as ``a/`` or ``b/`` to remove before safety checks.
+
+    Returns:
+        None when the path is ``/dev/null`` or stays safely inside the project root.
+
+    Raises:
+        ValueError: When the decoded path traverses above root or is absolute.
+    """
+    decoded = _unquote_diff_path(raw_token)
+    if decoded == "/dev/null":
+        return
+    if strip_prefix and decoded.startswith(strip_prefix):
+        decoded = decoded[len(strip_prefix) :]
+    if not _is_safe_relative_patch_path(decoded):
+        raise ValueError(f"stdin patch contains a path outside the project: {decoded}")
+
+
+def _assert_stdin_git_header_paths_safe(line: str) -> None:
+    """Reject escaping paths or unmapped mnemonic prefixes in a ``diff --git`` header line.
+
+    Args:
+        line: Full ``diff --git ...`` header line read from stdin.
+
+    Returns:
+        None when both path tokens stay safely inside the project root.
+
+    Raises:
+        ValueError: When either path escapes root or the header uses mnemonic prefix pairs.
+    """
+    same_path = _ONE_FILE_GIT_HEADER.fullmatch(line)
+    # Equal-path a/<p> b/<p> headers keep filenames with spaces or standalone dots intact instead of splitting on whitespace.
+    if same_path is not None and (same_path.group(2), same_path.group(4)) == ("a", "b"):
+        _assert_stdin_header_path_safe(f"{same_path.group(1)}{same_path.group(3)}{same_path.group(1)}")
+        return
+    rest = line[len("diff --git ") :].strip()
+    first, cursor = _read_git_header_token(rest, 0)
+    second, tail_cursor = _read_git_header_token(rest, cursor) if first is not None else (None, cursor)
+    if rest[tail_cursor:].strip():
+        # Unquoted space-bearing rename/copy headers split cleanly on the last " b/" separator so both paths are validated.
+        dest_split = rest.rfind(" b/")
+        if dest_split != -1:
+            _assert_stdin_header_path_safe(rest[:dest_split], strip_prefix="a/")
+            _assert_stdin_header_path_safe(rest[dest_split + 1 :], strip_prefix="b/")
+            return
+    if first is not None and second is not None:
+        old_decoded, new_decoded = _unquote_diff_path(first), _unquote_diff_path(second)
+        # Refuse diff.mnemonicPrefix headers (such as i/ and w/) because they match no project path on stdin.
+        if (
+            len(old_decoded) >= 3
+            and len(new_decoded) >= 3
+            and old_decoded[1] == "/"
+            and new_decoded[1] == "/"
+            and (old_decoded[0], new_decoded[0]) in _MNEMONIC_PREFIX_PAIRS
+        ):
+            raise ValueError(
+                "stdin patch uses Git's mnemonic path prefixes (diff.mnemonicPrefix); "
+                "pipe the output of git diff --src-prefix=a/ --dst-prefix=b/ instead"
+            )
+    if first is not None:
+        _assert_stdin_header_path_safe(first, strip_prefix="a/")
+    if second is not None:
+        _assert_stdin_header_path_safe(second, strip_prefix="b/")
+
+
+def _similarity_needs_content_diff(line: str) -> bool:
+    """Report whether a Git similarity (<100%) or dissimilarity header implies a following content diff.
+
+    Args:
+        line: Non-hunk Git metadata line.
+
+    Returns:
+        True when ``line`` is a dissimilarity header or a similarity header below 100%.
+    """
+    if line.startswith("dissimilarity index "):
+        return True
+    if not line.startswith("similarity index "):
+        return False
+    pct_text = line[len("similarity index ") :].strip().removesuffix("%")
+    return not pct_text.isdigit() or int(pct_text) < 100
+
+
+def _validate_stdin_git_metadata_line(
+    line: str,
+    expected_patch_part: str,
+    needs_content_diff: bool,
+) -> tuple[bool, str, bool]:
+    """Validate one Git metadata line between ``diff --git`` and text headers on stdin.
+
+    Args:
+        line: Non-hunk Git metadata line.
+        expected_patch_part: Current unfinished section marker before reading ``line``.
+        needs_content_diff: Whether an earlier ``index`` or similarity line requires a following hunk or binary marker.
+
+    Returns:
+        Triple ``(records_change, updated_expected_part, updated_needs_content_diff)``.
+
+    Raises:
+        ValueError: When a rename or copy path escapes the project root.
+    """
+    if _index_names_changed_content(line) or _similarity_needs_content_diff(line):
+        return False, "text diff", True
+    if line.startswith(_GIT_METADATA_PREFIXES) or line == "GIT binary patch":
+        _assert_stdin_metadata_path_safe(line)
+        if line.startswith("Binary files ") or line == "GIT binary patch":
+            needs_content_diff = False
+        return True, "text diff" if needs_content_diff else "", needs_content_diff
+    if line.startswith(("rename from ", "copy from ")):
+        _assert_stdin_metadata_path_safe(line)
+    return False, expected_patch_part, needs_content_diff
+
+
+def _assert_stdin_metadata_path_safe(line: str) -> None:
+    """Reject escaping or absolute paths in ``rename``/``copy`` metadata headers.
+
+    Args:
+        line: Git metadata header line from stdin.
+
+    Returns:
+        None when the line is not a rename/copy path header or its decoded path stays inside the project root.
+
+    Raises:
+        ValueError: When a rename/copy header names an outside or absolute path.
+    """
+    for prefix in ("rename from ", "rename to ", "copy from ", "copy to "):
+        if line.startswith(prefix):
+            _assert_stdin_header_path_safe(line[len(prefix) :].strip())
+            return
 
 
 def _stdin_patch_headers(text: str) -> Iterator[str]:
@@ -431,7 +968,13 @@ def _did_consume_file_header(
         True for a recognized file-header line, so the caller skips hunk parsing.
     """
     if line.startswith("diff --git "):
+        _finish_pure_rename(state, whole_files)
         _consume_diff_git_header(line, state)
+        return True
+    # A deleted file carries no surviving destination on disk, including deleted binary files.
+    if line.startswith("deleted file mode "):
+        state.deleted = True
+        state.current_path = None
         return True
     # A mode-only change or an empty added file has no text hunk. Discovery still needs to visit the selected path.
     if line.startswith(("new file mode ", "new mode ")):
@@ -443,15 +986,16 @@ def _did_consume_file_header(
                 whole_files.add(state.current_path)
         return True
     # Git prints no hunks for a file it treats as binary, such as source holding a NUL byte or a path marked -diff.
-    # The whole file counts as changed, because no line numbers say which part did.
+    # Surviving binary files count as wholly changed; deleted binary files leave no destination to scan.
     if line.startswith("Binary files ") or line == "GIT binary patch":
-        if state.current_path is not None:
+        if state.current_path is not None and not state.deleted:
             changed_files.add(state.current_path)
             whole_files.add(state.current_path)
         return True
     # A pure rename or copy can bring a file into Python analysis without changing any lines, for example notes.txt to app.py.
     if line.startswith(("rename to ", "copy to ")):
         state.current_path = _normalise_path(_unquote_diff_path(line.split(" to ", 1)[1]))
+        state.rename_target = state.current_path
         changed_files.add(state.current_path)
         return True
     if line.startswith("--- "):
@@ -461,6 +1005,21 @@ def _did_consume_file_header(
         _consume_new_file_header(line, state, changed_files, whole_files)
         return True
     return False
+
+
+def _finish_pure_rename(state: _PatchState, whole_files: set[str]) -> None:
+    """Promote a pure rename or copy section (with no text hunks) to whole-file coverage per FAMILY-CONTRACT.md section 7.
+
+    Args:
+        state: Active patch parse state whose ``rename_target`` is checked and cleared.
+        whole_files: Set of whole-file changed paths updated in place.
+
+    Returns:
+        None. Adds ``state.rename_target`` to ``whole_files`` when set, then clears it.
+    """
+    if state.rename_target is not None:
+        whole_files.add(state.rename_target)
+        state.rename_target = None
 
 
 def _consume_diff_git_header(line: str, state: _PatchState) -> None:
@@ -478,6 +1037,7 @@ def _consume_diff_git_header(line: str, state: _PatchState) -> None:
     state.current_path = _strip_diff_prefix(same_path.group(3)) if same_path else None
     state.old_path = state.current_path
     state.new_file = False
+    state.deleted = False
     state.git_header = True
 
 
@@ -494,6 +1054,7 @@ def _consume_old_file_header(line: str, state: _PatchState) -> None:
     state.current_path = None
     state.old_path = _diff_header_path(line[4:])
     state.new_file = state.old_path is None
+    state.rename_target = None
 
 
 def _consume_new_file_header(
@@ -520,9 +1081,12 @@ def _consume_new_file_header(
         state.old_path = state.old_path[2:] if state.old_path else None
         parsed = parsed[2:] if parsed else None
     state.git_header = False
-    state.current_path = parsed or state.old_path
-    if state.current_path is None:
+    # A /dev/null destination is a deleted file with no surviving path on disk to analyse.
+    if parsed is None:
+        state.current_path = None
+        state.old_path = None
         return
+    state.current_path = parsed
     changed_files.add(state.current_path)
     if state.new_file:
         whole_files.add(state.current_path)
@@ -700,11 +1264,13 @@ def changed_regions_from_git(
                 ["diff", *_GIT_PATCH_OPTIONS, "--", *paths],
             ),
         )
+    if mode.startswith("-"):
+        raise ValueError(f"Invalid Git diff ref '{mode}': refs cannot start with '-'.")
     return parse_unified_diff(
         mode,
         _git(
             project_root,
-            ["diff", "--merge-base", *_GIT_PATCH_OPTIONS, mode, "--", *paths],
+            ["diff", "--merge-base", *_GIT_PATCH_OPTIONS, "--end-of-options", mode, "--", *paths],
         ),
     )
 

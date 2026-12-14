@@ -1384,3 +1384,47 @@ def test_piped_git_patch_selects_only_the_nested_package(
     assert result.exit_code == 0, result.output
     findings = json.loads(result.stdout)["findings"]
     assert {row["file"] for row in findings} == expected
+
+
+def test_hook_dir_diff_stdin_zero_match_skips_broken_file_and_refuses_malformed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Zero-match ``hook <dir> --diff -`` runs skip unrelated syntax-broken files with exit 0 and zero diagnostics.
+
+    Args:
+        tmp_path: Directory containing ``pkg/`` with a clean and syntax-broken file plus ``other/outside.py``.
+        monkeypatch: Runs the hook from ``tmp_path``.
+
+    Returns:
+        None. Verifies unscoped fatal parse control, empty/deletion/outside zero-match passes, and malformed refusal.
+    """
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "pkg").mkdir()
+    (tmp_path / "other").mkdir()
+    (tmp_path / "pkg" / "clean.py").write_text('"""Clean."""\nCLEAN = 1\n')
+    (tmp_path / "pkg" / "broken.py").write_text("def broken(:\n    pass\n")
+    (tmp_path / "other" / "outside.py").write_text('"""Outside."""\nOUTSIDE = 1\n')
+
+    unscoped = _invoke_hook("--no-config", "--format", "json", "pkg")
+    assert unscoped.exit_code == 2
+    assert any(diag["type"] == "parse-error" and diag["severity"] == "fatal" for diag in json.loads(unscoped.stdout)["diagnostics"])
+
+    deletion_patch = (
+        "diff --git a/pkg/removed.py b/pkg/removed.py\ndeleted file mode 100644\n--- a/pkg/removed.py\n+++ /dev/null\n@@ -1 +0,0 @@\n-CLEAN = 1\n"
+    )
+    outside_patch = (
+        "diff --git a/other/outside.py b/other/outside.py\n--- a/other/outside.py\n+++ b/other/outside.py\n@@ -2 +2 @@\n-OUTSIDE = 1\n+OUTSIDE = 2\n"
+    )
+    for patch in ("", deletion_patch, outside_patch):
+        result = _invoke_hook("--no-config", "--diff", "-", "--format", "json", "--fail-on-diagnostics", "pkg", stdin=patch)
+        assert result.exit_code == 0, result.output
+        payload = json.loads(result.stdout)
+        assert payload["run"]["analysedFiles"] == 0
+        assert payload["findings"] == []
+        assert payload["diagnostics"] == []
+
+    malformed = _invoke_hook("--no-config", "--diff", "-", "--format", "json", "pkg", stdin="upstream patch unavailable\n")
+    assert malformed.exit_code == 2
+    malformed_payload = json.loads(malformed.stdout)
+    assert malformed_payload["findings"] == []
+    assert len(malformed_payload["diagnostics"]) == 1
+    assert malformed_payload["diagnostics"][0]["type"] == "changed-region"
+    assert malformed_payload["diagnostics"][0]["severity"] == "fatal"
