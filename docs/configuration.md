@@ -60,7 +60,6 @@ paths:
     - ".antigravitycli/"
     - ".claude/"
     - ".codex/"
-    - ".github/"
     - ".goat-flow/"
     - "tests/fixtures/**"
 
@@ -118,7 +117,6 @@ ignore = [
     ".antigravitycli/",
     ".claude/",
     ".codex/",
-    ".github/",
     ".goat-flow/",
     "tests/fixtures/**",
 ]

@@ -166,13 +166,24 @@ def test_render_default_config_yaml_lists_every_registered_rule() -> None:
 
 
 def test_render_default_config_yaml_prefills_starter_ignore_patterns() -> None:
-    """Prefill the rendered config's ignore list with the starter patterns, in order.
+    """Prefill the rendered config's ignore list with the starter patterns, in order, without ignoring .github/.
 
     Returns:
-        None after the assertion passes.
+        None after the assertions pass.
     """
+    expected_patterns = [
+        ".agents/",
+        ".antigravitycli/",
+        ".claude/",
+        ".codex/",
+        ".goat-flow/",
+        "tests/fixtures/**",
+    ]
     document = yaml.safe_load(render_default_config_yaml())
+    assert document["paths"]["ignore"] == expected_patterns
     assert document["paths"]["ignore"] == list(DEFAULT_INIT_IGNORED_PATH_PATTERNS)
+    assert ".github/" not in document["paths"]["ignore"]
+    assert ".github/**" not in document["paths"]["ignore"]
 
 
 def test_render_default_config_yaml_omits_the_removed_secret_previews_key() -> None:
