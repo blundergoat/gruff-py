@@ -4,6 +4,11 @@ All notable changes to `gruff-py`, in [Keep a Changelog](https://keepachangelog.
 
 ## [Unreleased]
 
+### Added
+
+- `analyse` and `report` accept `--profile security` to run and score only security and sensitive-data rules. `--profile default` preserves the configured selection.
+- JSON analysis reports list the files counted in `paths.analysedFiles` under `paths.extensions.py.paths.scanned`.
+
 ### Changed
 
 - `gruff-py init` no longer seeds `.github/` into `paths.ignore`, so GitHub Actions workflow security rules run on newly initialized projects. Existing `paths.ignore` entries stay preserved on `init --force`.

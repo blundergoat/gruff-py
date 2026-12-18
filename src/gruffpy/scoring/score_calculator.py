@@ -75,6 +75,7 @@ class ScoreCalculator:
         findings: list[Finding],
         evaluated_files: int,
         diff_active: bool = False,
+        profile_pillars: tuple[str, ...] | None = None,
     ) -> ScoreReport:
         """Grade pillars by penalty density across evaluated files and grade each offending file by its own weighted penalty.
 
@@ -84,6 +85,7 @@ class ScoreCalculator:
         Args:
             findings: Run findings to score. With none and at least one evaluated file, applicable pillars and the composite earn a perfect grade.
             evaluated_files: Number of discovered Python files that parsed; zero or less leaves all grades None.
+            profile_pillars: Restrict the composite to these pillars. None keeps normal catalogue scoring.
             diff_active: Selects diff instead of full-project as the serialized score mode; it does not describe discovery coverage.
 
         Returns:
@@ -91,6 +93,8 @@ class ScoreCalculator:
         """
         finding_penalties = _finding_penalties(findings)
         pillars = self._pillar_scores(findings, finding_penalties, evaluated_files)
+        if profile_pillars is not None:
+            pillars = [pillar for pillar in pillars if pillar.pillar in profile_pillars]
         applicable_scores = [p.grade.score for p in pillars if p.applicable and p.grade is not None]
         average = sum(applicable_scores) / len(applicable_scores) if applicable_scores else None
         scoring_mode = "diff" if diff_active else "full-project"

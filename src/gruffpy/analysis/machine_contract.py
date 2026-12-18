@@ -127,6 +127,9 @@ def _analysis_envelope(report: AnalysisReport) -> dict[str, Any]:
         "paths": {
             "analysedFiles": report.files_parsed,
             "details": details,
+            "extensions": {
+                "py": {"paths": {"scanned": sorted(_machine_paths(report.machine_context.scanned_paths, report.machine_context.project_root))}}
+            },
             "ignoredPaths": ignored_paths,
             # An unresolved symlink still has a diagnostic, even when its location cannot be published.
             "missingPaths": _machine_inputs(

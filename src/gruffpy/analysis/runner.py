@@ -68,6 +68,7 @@ from gruffpy.suppression.sensitive_exclusion_filter import (
 )
 from gruffpy.version import VERSION
 
+_SECURITY_PILLARS = ("security", "sensitive-data")
 _PARTIAL_PROJECT_CONTEXT_CAVEAT = "partial project scan: project-wide rules may need full-project context"
 
 
@@ -84,7 +85,7 @@ class _ReportAssembly:
     config_loaded_from: str | None
     fail_threshold: FailThreshold
     discovery_result: SourceDiscoveryResult
-    files_parsed: int
+    scanned_paths: tuple[str, ...]
     diagnostics: list[RunDiagnostic]
     summary_findings: list[Finding]
     display_findings: list[Finding]
@@ -137,9 +138,10 @@ def run_analysis(request: AnalysisRunRequest) -> AnalysisReport:
     if request.launch_exclusions and request.launch_exclusions.nested_patterns is not None:
         config = config.with_ignored_path_patterns(request.launch_exclusions.nested_patterns)
     config, fail_threshold = _resolve_threshold_and_exclusions(request, config, registry)
+    profile_pillars = _active_security_pillars(config, registry) if request.security_profile else None
     config = _apply_deep_scan_budget_override(config, request.deep_scan_budget)
 
-    discovery_result, units, files_parsed, changed = _discover_and_parse_sources(request, config, diagnostics)
+    discovery_result, units, scanned_paths, changed = _discover_and_parse_sources(request, config, diagnostics)
     scan_scope = _resolve_scan_scope(request, changed, discovery_result, units)
     reference_trees = _reference_only_trees(request, config, registry, scan_scope, discovery_result)
     # If even one ignored Python file could not be parsed, unused-export checks lack a complete reference graph.
@@ -183,7 +185,12 @@ def run_analysis(request: AnalysisRunRequest) -> AnalysisReport:
     if any(diagnostic.type == CHANGED_REGION_DIAGNOSTIC_TYPE for diagnostic in diagnostics):
         findings = []
         suppressed_findings = ()
-    score = ScoreCalculator().calculate(findings, _evaluated_file_count(units), diff_active=changed.active)
+    score = ScoreCalculator().calculate(
+        findings,
+        _evaluated_file_count(units),
+        diff_active=changed.active,
+        profile_pillars=profile_pillars,
+    )
 
     exit_code = compute_exit_code(
         findings,
@@ -204,7 +211,7 @@ def run_analysis(request: AnalysisRunRequest) -> AnalysisReport:
             config_loaded_from=config_loaded_from,
             fail_threshold=fail_threshold,
             discovery_result=discovery_result,
-            files_parsed=files_parsed,
+            scanned_paths=scanned_paths,
             diagnostics=diagnostics,
             summary_findings=findings,
             display_findings=display_findings,
@@ -295,7 +302,7 @@ def _build_report(assembly: _ReportAssembly) -> AnalysisReport:
         format=assembly.request.output.value,
         fail_on=assembly.fail_threshold.value,
         files_discovered=len(assembly.discovery_result.files),
-        files_parsed=assembly.files_parsed,
+        files_parsed=len(assembly.scanned_paths),
         ignored_paths=assembly.discovery_result.ignored_paths,
         ignored_path_details=assembly.discovery_result.ignored_path_reasons,
         missing_paths=assembly.discovery_result.missing_paths,
@@ -326,6 +333,7 @@ def _build_report(assembly: _ReportAssembly) -> AnalysisReport:
             project_root=str(assembly.request.project_root),
             include_ignored=assembly.request.include_ignored,
             summary_findings=tuple(assembly.summary_findings),
+            scanned_paths=assembly.scanned_paths,
         ),
     )
 
@@ -380,6 +388,26 @@ def _partial_project_context_caveat(
     return None
 
 
+def _active_security_pillars(config: AnalysisConfig, registry: RuleRegistry) -> tuple[str, ...]:
+    """Select the security pillars backed by rules that will actually run.
+
+    Args:
+        config: Resolved settings including execution filters.
+        registry: Registered rules with their pillar definitions.
+
+    Returns:
+        Active pillars in profile order.
+
+    Raises:
+        ConfigError: When the filters exclude every rule in the profile.
+    """
+    enabled = {rule.definition().pillar.value for rule in registry.enabled_rules(config)}
+    pillars = tuple(pillar for pillar in _SECURITY_PILLARS if pillar in enabled)
+    if not pillars:
+        raise ConfigError("Execution selectors leave no rules enabled for --profile security.")
+    return pillars
+
+
 def _with_execution_selectors(config: AnalysisConfig, request: AnalysisRunRequest, registry: RuleRegistry) -> AnalysisConfig:
     """Narrow rule execution to the user's explicit rule and pillar selections.
     Unlike a display filter, this changes which findings count toward the score, the exit gate and any baseline written by the scan.
@@ -395,6 +423,13 @@ def _with_execution_selectors(config: AnalysisConfig, request: AnalysisRunReques
     Raises:
         ConfigError: When the invocation names an unknown rule.
     """
+    # Replace selection before applying CLI refinements. Keep the project's thresholds and options.
+    if request.security_profile:
+        config = replace(
+            config,
+            rules={rule_id: replace(settings, enabled=True) for rule_id, settings in config.rules.items()},
+            rule_selection=RuleSelection(pillars=_SECURITY_PILLARS),
+        )
     selection = config.rule_selection
     unknown_rule_ids = sorted(set(request.execution_include_rules + request.execution_exclude_rules) - config.rules.keys())
     # A misspelling must fail visibly instead of letting a scan pass with the wrong checks.
@@ -441,7 +476,7 @@ def _discover_and_parse_sources(
 ) -> tuple[
     SourceDiscoveryResult,
     list[AnalysisUnit],
-    int,
+    tuple[str, ...],
     ChangedRegionSet,
 ]:
     """Discover requested files, narrow diff scans, and parse sources for rule execution.
@@ -452,7 +487,7 @@ def _discover_and_parse_sources(
         diagnostics: Receives changed-region, input and parser diagnostics in that order.
 
     Returns:
-        The discovery result, one unit per selected file, the count of units without fatal parser diagnostics, and the changed-region set.
+        The discovery result, one unit per selected file, the paths of units without fatal parser diagnostics, and the changed-region set.
         An active patch or Git scope narrows discovery to changed files.
         All discovered files are retained when no scope is active, including after a resolution failure.
     """
@@ -483,7 +518,7 @@ def _discover_and_parse_sources(
             discovery_result,
             files=filter_sources_for_changed_regions(discovery_result.files, changed),
         )
-    units, files_parsed, parse_diagnostics = _parse_sources(
+    units, scanned_paths, parse_diagnostics = _parse_sources(
         discovery_result.files,
         config.deep_scan_budget,
     )
@@ -493,7 +528,7 @@ def _discover_and_parse_sources(
         for path in discovery_result.outside_paths
     )
     diagnostics.extend(parse_diagnostics)
-    return discovery_result, units, files_parsed, changed
+    return discovery_result, units, scanned_paths, changed
 
 
 def _resolve_changed_regions(
@@ -1024,7 +1059,7 @@ def _load_analysis_config(
 def _parse_sources(
     source_files: tuple[SourceFile, ...],
     deep_scan_budget: DeepScanBudget,
-) -> tuple[list[AnalysisUnit], int, list[RunDiagnostic]]:
+) -> tuple[list[AnalysisUnit], tuple[str, ...], list[RunDiagnostic]]:
     """Parse discovered files and retain parse failures for the final CLI report.
 
     Args:
@@ -1032,19 +1067,19 @@ def _parse_sources(
         deep_scan_budget: Line and byte budget the parser applies to each file.
 
     Returns:
-        The tuple contains one unit per source file, the count of units without fatal parser diagnostics, and file-tagged parser diagnostics.
-        The count includes non-Python files read as text and Python files whose deep scan was skipped. Non-fatal diagnostics leave the run valid.
+        The tuple contains one unit per source file, the paths of units without fatal parser diagnostics, and file-tagged parser diagnostics.
+        Coverage includes non-Python files read as text and Python files whose deep scan was skipped. Non-fatal diagnostics leave the run valid.
     """
     parser = PythonFileParser()
     units: list[AnalysisUnit] = []
     diagnostics: list[RunDiagnostic] = []
-    files_parsed = 0
+    scanned_paths: list[str] = []
 
     for source_file in source_files:
         unit = parser.parse(source_file, deep_scan_budget)
         units.append(unit)
         if not unit.has_parse_errors():
-            files_parsed += 1
+            scanned_paths.append(source_file.display_path)
         diagnostics.extend(
             RunDiagnostic(
                 type=diagnostic.type,
@@ -1056,7 +1091,7 @@ def _parse_sources(
             for diagnostic in unit.diagnostics
         )
 
-    return units, files_parsed, diagnostics
+    return units, tuple(scanned_paths), diagnostics
 
 
 def _missing_path_diagnostics(missing_paths: tuple[str, ...]) -> list[RunDiagnostic]:

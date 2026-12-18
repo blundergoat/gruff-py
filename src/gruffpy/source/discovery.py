@@ -9,6 +9,7 @@ from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
+from gruffpy.config.exceptions import ConfigError
 from gruffpy.source.gitignore import GitignoreMatcher
 from gruffpy.source.source_file import SourceFile, SourceFileType
 
@@ -487,14 +488,20 @@ class SourceDiscovery:
 
         Returns:
             None. Inserts or replaces the canonical-path entry for a supported file.
+
+        Raises:
+            ConfigError: When the source name cannot be represented as a portable report path.
         """
         canonical = self._canonical(path)
         source_type = self._source_type(canonical)
         if source_type is None:
             return
+        display = self._display_path(canonical)
+        if "\\" in display or re.match(r"^[A-Za-z]:", display):
+            raise ConfigError("A source path has a drive prefix or literal backslash. Rename it or exclude it from the scan.")
         target[str(canonical)] = SourceFile(
             absolute_path=str(canonical),
-            display_path=self._display_path(canonical),
+            display_path=display,
             type=source_type,
         )
 
@@ -567,8 +574,7 @@ class SourceDiscovery:
             relative = canonical.relative_to(self._project_root)
         except ValueError:
             return str(canonical)
-        text = str(relative).replace("\\", "/")
-        return "." if text == "." else text
+        return relative.as_posix()
 
     def _source_type(self, path: Path) -> SourceFileType | None:
         """Classify a file as Python source, text source, or a file gruff-py does not analyse, from its name alone.
