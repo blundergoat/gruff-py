@@ -20,6 +20,7 @@ All notable changes to `gruff-py`, in [Keep a Changelog](https://keepachangelog.
 - `docs.stale-param-doc` now reports medium confidence. A hook set to require high confidence no longer blocks on these warnings.
 - `gruff-py init` no longer adds `.github/` to `paths.ignore`, so new projects scan GitHub Actions workflows.
   `init --force` preserves existing `paths.ignore` entries.
+- `gruff-py` now requires PyYAML 6.0.5 or later. If your project pins an older version, update that pin before upgrading.
 
 ### Fixed
 
