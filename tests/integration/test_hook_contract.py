@@ -36,6 +36,7 @@ _ADVERTISED_SUPPORTS = {
     "metadata": True,
     "newOnly": True,
     "scopeField": True,
+    "sizeBandCrossings": True,
     "stableIdentity": True,
 }
 _SCOPES = {"line", "symbol", "file", "project"}
@@ -89,6 +90,7 @@ def test_hook_capabilities_advertise_contract() -> None:
         "diff": "--diff",
         "failOnDiagnostics": "--fail-on-diagnostics",
         "minConfidence": "--min-confidence",
+        "sizeBandCrossings": "--report-size-crossings",
     }
     assert payload["flagOrder"] == "any"
 
@@ -388,6 +390,49 @@ def test_hook_diff_new_only_uses_stable_identity(
     _write_long_file(sample, total_lines=1020)
     grown = _hook("--diff", "HEAD", "src/sample.py")
     assert "size.file-length" not in _rule_ids(grown)
+
+
+def test_hook_size_crossings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Check an already oversized function at and below the upper boundary and refuse a missing base.
+
+    Args:
+        tmp_path: Isolated Git project.
+        monkeypatch: Runs the hook inside that project.
+
+    Returns:
+        None. Checks refusal diagnostics and the measured crossing.
+    """
+    monkeypatch.chdir(tmp_path)
+    _git("init")
+    flag = "--report-size-crossings"
+    for options, kind in [
+        ([], "usage-error"),
+        (["--diff", "-"], "usage-error"),
+        (["--diff", "staged", "--diff", "HEAD"], "usage-error"),
+        (["--diff=HEAD", "--diff=staged"], "usage-error"),
+        (["--diff", "working-tree"], "changed-region"),
+    ]:
+        result = CliRunner().invoke(main, ["hook", flag, *options])
+        assert result.exit_code == 2
+        payload = json.loads(result.stdout)
+        assert payload["findings"] == []
+        assert [row["type"] for row in payload["diagnostics"]] == [kind]
+
+    sample = tmp_path / "growth.py"
+    prefix = "def grow(value: int) -> int:\n"
+    sample.write_text(prefix + "    value += 1\n" * 110 + "    return value\n")
+    _git("add", "growth.py")
+    _git("-c", "user.name=Test", "-c", "user.email=test@example.test", "commit", "-m", "lower band")
+    # Git's terminal colours must never hide a changed file from the patch parser.
+    _git("config", "color.ui", "always")
+    # The definition and return each count as one line. Only the 150-line version reaches the upper band.
+    for lines in (149, 150):
+        sample.write_text(prefix + "    value += 1\n" * (lines - 2) + "    return value\n")
+        args = ("--diff", "HEAD", "growth.py")
+        assert "size.function-length" not in _rule_ids(_hook(*args))
+        for mode in ("HEAD", "working-tree"):
+            rows = [row for row in _hook(flag, "--diff", mode, "growth.py")["findings"] if row["ruleId"] == "size.function-length"]
+            assert [row["metadata"]["measured"] for row in rows] == ([150] if lines == 150 else [])
 
 
 def test_hook_missing_source_is_fatal(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -46,6 +46,7 @@ from gruffpy.hook_contract import (
     fatal_payload,
     hook_payload,
     render_json,
+    size_comparison_scope,
     stable_identities_from_git_base,
 )
 from gruffpy.reporting.finding_display_filter import FindingDisplayFilter
@@ -63,6 +64,23 @@ def _apply_hook_decorators(command: Callable[..., Any]) -> Callable[..., Any]:
     for decorator in reversed(_HOOK_COMMAND_DECORATORS):
         command = decorator(command)
     return command
+
+
+@dataclass(frozen=True, slots=True)
+class _HookComparison:
+    """The hook uses these options to select the edited lines and decide which prior findings to hide.
+
+    Attributes:
+        changed_ranges: Explicit changed lines, or None.
+        diff_refs: All --diff values in order. Ordinary hooks use the last one and size crossings require exactly one.
+        baseline: Explicit baseline v3 file, if requested.
+        size_crossings: Keep an existing function-length finding in scope if it grew into the upper band.
+    """
+
+    changed_ranges: str | None
+    diff_refs: tuple[str, ...]
+    baseline: Path | None
+    size_crossings: bool
 
 
 @dataclass(frozen=True, slots=True)
@@ -95,6 +113,9 @@ _HOOK_COMMAND_DECORATORS: tuple[Callable[[Callable[..., Any]], Callable[..., Any
         default="json",
         expose_value=False,
     ),
+    click.option(
+        "--report-size-crossings", is_flag=True, help="Report oversized functions entering the upper band with --diff working-tree or a commit ref."
+    ),
     click.option("--capabilities", is_flag=True, default=False, help="Emit hook capabilities JSON."),
     click.option(
         "--changed-ranges",
@@ -102,7 +123,9 @@ _HOOK_COMMAND_DECORATORS: tuple[Callable[[Callable[..., Any]], Callable[..., Any
         default=None,
         help='Explicit changed line ranges such as "3-3,8-10".',
     ),
-    click.option("--diff", "diff_ref", default="", help="Compare with a Git ref or use working-tree, staged, unstaged, or - for a patch on stdin."),
+    click.option(
+        "--diff", "diff_refs", multiple=True, help="Compare with a Git ref or use working-tree, staged, unstaged, or - for a patch on stdin."
+    ),
     click.option(
         "--baseline",
         "hook_baseline_path",
@@ -188,9 +211,12 @@ def hook(**kwargs: Any) -> None:
         sys.exit(0)
 
     _execute_hook(
-        changed_ranges=cast("str | None", kwargs["changed_ranges"]),
-        diff_ref=str(kwargs["diff_ref"]),
-        hook_baseline_path=kwargs["hook_baseline_path"],
+        comparison=_HookComparison(
+            changed_ranges=cast("str | None", kwargs["changed_ranges"]),
+            diff_refs=kwargs["diff_refs"],
+            size_crossings=bool(kwargs["report_size_crossings"]),
+            baseline=kwargs["hook_baseline_path"],
+        ),
         config_path=kwargs["config_path"],
         no_config=bool(kwargs["no_config"]),
         deep_scan_budget=str(kwargs["deep_scan_budget"]),
@@ -208,9 +234,7 @@ def hook(**kwargs: Any) -> None:
 
 def _execute_hook(
     *,
-    changed_ranges: str | None,
-    diff_ref: str,
-    hook_baseline_path: Path | None,
+    comparison: _HookComparison,
     config_path: Path | None,
     no_config: bool,
     deep_scan_budget: str,
@@ -223,10 +247,7 @@ def _execute_hook(
     The retained findings and diagnostics tell the agent what to fix and whether its gate passed.
 
     Args:
-        changed_ranges: Explicit changed line ranges such as 3-3,8-10; None omits this filter.
-            An empty string is refused instead of widening the scan.
-        diff_ref: Git comparison selector or ``-`` for changed lines from stdin. Empty disables the diff.
-        hook_baseline_path: Ratified baseline v3 file to apply. None skips file-based baseline matching.
+        comparison: Requested line scope and Git or baseline comparison.
         config_path: Explicit config file, or None to discover the project default.
         no_config: Whether config discovery is disabled.
         include_ignored: Include default-ignored and gitignored paths in discovery while keeping configured ignores in effect.
@@ -246,6 +267,18 @@ def _execute_hook(
     # Lazy import avoids a cli <-> cli_hook import cycle at module load.
     from gruffpy.cli import _path_for_root, _project_root_from_targets, _targets_for_root, _write_stdout
 
+    changed_ranges, hook_baseline_path = comparison.changed_ranges, comparison.baseline
+    diff_ref = comparison.diff_refs[-1] if comparison.diff_refs else ""
+    if comparison.size_crossings and (
+        len(comparison.diff_refs) != 1
+        or diff_ref in {"", "-", "staged", "unstaged"}
+        or changed_ranges is not None
+        or hook_baseline_path is not None
+        or gate.fail_on_new
+    ):
+        _write_stdout(render_json(fatal_payload("usage-error", "--report-size-crossings requires only --diff working-tree or a commit ref.")))
+        sys.exit(2)
+
     # The hook uses one comparison source so each finding has a clear reason for staying visible.
     if hook_baseline_path is not None and diff_ref:
         click.echo("--baseline and --diff cannot be combined in hook mode.", err=True)
@@ -254,7 +287,13 @@ def _execute_hook(
     try:
         project_root = _project_root_from_targets(paths)
         scan_paths = _targets_for_root(project_root, paths)
-        changed_regions = _hook_changed_regions(project_root, diff_ref, scan_paths)
+        base_sizes: dict[str, Finding | None] | None = None
+        changed_regions: ChangedRegionSet | None
+        if comparison.size_crossings:
+            diff_ref, changed_regions = size_comparison_scope(project_root, diff_ref, scan_paths)
+            base_sizes = {}
+        else:
+            changed_regions = _hook_changed_regions(project_root, diff_ref, scan_paths)
         # A piped patch selects lines but cannot identify prior findings for a new-only gate.
         if diff_ref == "-" and gate.fail_on_new:
             raise BaselineError("--fail-on-new requires a Git comparison or --baseline. A patch from stdin supplies changed lines only.")
@@ -278,6 +317,7 @@ def _execute_hook(
                 paths=scan_paths,
                 source_file_scope=report.scoped_source_paths if changed_source_files is not None else None,
                 diff_ref=diff_ref,
+                base_sizes=base_sizes,
                 config_path=config_path,
                 no_config=no_config,
                 include_ignored=include_ignored,
@@ -299,6 +339,7 @@ def _execute_hook(
             paths=paths or (".",),
             changed_regions=changed_regions,
             base_stable_identities=base_identities,
+            base_sizes=base_sizes,
             mode=_run_mode(changed_ranges, diff_ref),
             baseline_path=str(applied_path) if applied_path is not None else None,
             baseline_statuses=baseline_statuses,
@@ -566,21 +607,23 @@ def _hook_base_identities(
     paths: tuple[str, ...],
     source_file_scope: frozenset[str] | None,
     diff_ref: str,
+    base_sizes: dict[str, Finding | None] | None,
     config_path: Path | None,
     no_config: bool,
     include_ignored: bool,
     deep_scan_budget: str,
     exclude_rule: tuple[str, ...],
 ) -> Counter[str] | None:
-    """Resolve hook base stable identities, with their occurrence counts, for a ``--diff`` run.
+    """Count earlier occurrences for a Git diff and collect prior sizes when requested.
 
-    Diff runs compare hook identities from the Git base; baseline runs use the separate v3 baseline-matching path.
+    A baseline file uses the separate v3 matcher. It has no line measurements to compare.
 
     Args:
         project_root: Same root used to identify findings in the live scan.
         paths: Requested paths to read from the base tree; empty selects its whole tree.
         source_file_scope: Live discovery's accepted files. None uses the requested paths and an empty set has no prior findings.
-        diff_ref: Git comparison selector. A dash or an empty value skips the base scan.
+        diff_ref: Git selector or pinned commit. A dash or an empty value skips the base scan.
+        base_sizes: Pass an empty dict to collect prior sizes by declaration, or None to skip collection.
         config_path: Explicit configuration file, or None to discover the working-tree default.
         no_config: Whether automatic configuration discovery is disabled.
         include_ignored: Whether default-ignored and Git-ignored base paths enter discovery.
@@ -604,6 +647,7 @@ def _hook_base_identities(
             paths=paths,
             source_file_scope=source_file_scope,
             diff_ref=diff_ref,
+            base_sizes=base_sizes,
             config_path=config_path,
             no_config=no_config,
             include_ignored=include_ignored,

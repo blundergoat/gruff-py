@@ -1211,7 +1211,8 @@ def _close_hunk(state: _PatchState, ranges_by_file: dict[str, list[LineRange]]) 
 
 # Options for every Git diff this module parses. The explicit prefixes keep the a/ and b/ path form the parser strips,
 # whatever diff.mnemonicPrefix or diff.noprefix says in the user's Git configuration.
-_GIT_PATCH_OPTIONS = ("--relative", "--unified=0", "--no-ext-diff", "--find-renames", "--src-prefix=a/", "--dst-prefix=b/")
+# The parser needs plain hunk headers even when Git is configured to colour redirected output.
+GIT_PATCH_OPTIONS = ("--no-color", "--relative", "--unified=0", "--no-ext-diff", "--find-renames", "--src-prefix=a/", "--dst-prefix=b/")
 
 
 def changed_regions_from_git(
@@ -1238,7 +1239,7 @@ def changed_regions_from_git(
             "working-tree",
             _git(
                 project_root,
-                ["diff", *_GIT_PATCH_OPTIONS, "HEAD", "--", *paths],
+                ["diff", *GIT_PATCH_OPTIONS, "HEAD", "--", *paths],
             ),
         )
         untracked = _git_lines(
@@ -1251,7 +1252,7 @@ def changed_regions_from_git(
             "staged",
             _git(
                 project_root,
-                ["diff", "--cached", *_GIT_PATCH_OPTIONS, "--", *paths],
+                ["diff", "--cached", *GIT_PATCH_OPTIONS, "--", *paths],
             ),
         )
         _refuse_unstaged_edits(project_root, paths)
@@ -1261,7 +1262,7 @@ def changed_regions_from_git(
             "unstaged",
             _git(
                 project_root,
-                ["diff", *_GIT_PATCH_OPTIONS, "--", *paths],
+                ["diff", *GIT_PATCH_OPTIONS, "--", *paths],
             ),
         )
     if mode.startswith("-"):
@@ -1270,7 +1271,7 @@ def changed_regions_from_git(
         mode,
         _git(
             project_root,
-            ["diff", "--merge-base", *_GIT_PATCH_OPTIONS, "--end-of-options", mode, "--", *paths],
+            ["diff", "--merge-base", *GIT_PATCH_OPTIONS, "--end-of-options", mode, "--", *paths],
         ),
     )
 

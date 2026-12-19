@@ -6,6 +6,7 @@ All notable changes to `gruff-py`, in [Keep a Changelog](https://keepachangelog.
 
 ### Added
 
+- `hook --report-size-crossings` reports oversized functions that reach the upper size band.
 - `analyse` and `report` accept `--profile security` to run and score only security and sensitive-data rules. `--profile default` preserves the configured selection.
 - JSON analysis reports list the files counted in `paths.analysedFiles` under `paths.extensions.py.paths.scanned`.
 

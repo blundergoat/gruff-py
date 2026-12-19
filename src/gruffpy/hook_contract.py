@@ -19,7 +19,7 @@ from typing import Any
 
 from gruffpy.analysis.analysis_run_request import AnalysisRunRequest
 from gruffpy.analysis.baseline import BaselineOptions
-from gruffpy.analysis.changed_region import ChangedRegionSet
+from gruffpy.analysis.changed_region import GIT_PATCH_OPTIONS, ChangedRegionSet, changed_regions_from_git, parse_unified_diff
 from gruffpy.analysis.machine_contract import diagnostic_file_path, project_relative_path
 from gruffpy.analysis.report import AnalysisReport
 from gruffpy.analysis.run_diagnostic import RunDiagnostic
@@ -116,6 +116,7 @@ def capabilities_payload() -> dict[str, Any]:
             "metadata": True,
             "newOnly": True,
             "scopeField": True,
+            "sizeBandCrossings": True,
             "stableIdentity": True,
         },
         "flags": {
@@ -125,6 +126,7 @@ def capabilities_payload() -> dict[str, Any]:
             "diff": "--diff",
             "failOnDiagnostics": "--fail-on-diagnostics",
             "minConfidence": "--min-confidence",
+            "sizeBandCrossings": "--report-size-crossings",
         },
         "flagOrder": "any",
     }
@@ -226,6 +228,7 @@ def hook_payload(
     paths: tuple[str, ...],
     changed_regions: ChangedRegionSet | None = None,
     base_stable_identities: Counter[str] | None = None,
+    base_sizes: dict[str, Finding | None] | None = None,
     mode: str = "full",
     baseline_path: str | None = None,
     baseline_statuses: dict[int, str] | None = None,
@@ -239,6 +242,7 @@ def hook_payload(
             before the v3 machine adapter projects it.
         paths: Requested hook path arguments for the run summary.
         changed_regions: Explicit ranges or the Git or stdin patch scope, shared with baseline matching.
+        base_sizes: Prior function lengths by declaration identity, only for a requested crossing comparison.
         base_stable_identities: Git base occurrence counts. None disables identity filtering.
             An empty counter still establishes a prior base for attributing file and project findings to the edit.
         mode: Which region selector chose the work, for the run audit block.
@@ -254,6 +258,7 @@ def hook_payload(
         report.findings,
         changed_regions=changed_regions,
         base_stable_identities=base_stable_identities,
+        base_sizes=base_sizes,
         # An applied baseline is a prior base too: it is what lets a whole-file finding be attributed to this edit.
         has_prior_base=base_stable_identities is not None or baseline_path is not None,
     )
@@ -334,6 +339,7 @@ def _filter_findings_for_hook(
     *,
     changed_regions: ChangedRegionSet | None = None,
     base_stable_identities: Counter[str] | None = None,
+    base_sizes: dict[str, Finding | None] | None = None,
     has_prior_base: bool = False,
 ) -> _HookFilterResult:
     """Apply hook changed-region and new-only semantics to full-scan findings.
@@ -341,7 +347,8 @@ def _filter_findings_for_hook(
     Args:
         findings: Full-scan findings in the order retained by this filter.
         changed_regions: Explicit ranges or the Git or stdin patch scope, shared with baseline matching.
-        base_stable_identities: Prior occurrence counts; None disables identity-based new-only filtering.
+        base_stable_identities: Prior occurrence counts. None disables identity-based filtering.
+        base_sizes: Prior sizes by declaration. None disables crossing checks and an empty dict means there are no sizes to compare.
         has_prior_base: Whether a Git comparison or applied baseline can attribute file and project findings to the edit.
 
     Returns:
@@ -352,6 +359,11 @@ def _filter_findings_for_hook(
     suppressed_count = 0
     scopes = [_scope_for_finding(finding) for finding in findings]
     covered = _base_covered_findings(findings, scopes, base_stable_identities, changed)
+    if base_sizes:
+        # Restore only the matching occurrence. The scope checks below still decide whether the edit includes it.
+        current_sizes = _function_sizes(findings)
+        crossing_ids = {id(row) for key, row in current_sizes.items() if row is not None and _crosses_size_band(base_sizes.get(key), row)}
+        covered = {index for index in covered if id(findings[index]) not in crossing_ids}
 
     for index, finding in enumerate(findings):
         scope = scopes[index]
@@ -472,6 +484,70 @@ def _hook_stable_identity(finding: Finding, scope: str | None = None) -> str:
     return _stable_hash(payload)
 
 
+def _function_sizes(findings: tuple[Finding, ...]) -> dict[str, Finding | None]:
+    """Index function lengths before the hook hides existing findings.
+
+    Args:
+        findings: Complete findings before filtering.
+
+    Returns:
+        One size finding per declaration identity. A repeated identity stays mapped to None so the hook cannot pair duplicates by guesswork.
+    """
+    sizes: dict[str, Finding | None] = {}
+    for row, identity in zip(findings, finding_identities(findings), strict=True):
+        if row.rule_id == "size.function-length" and row.symbol and identity is not None:
+            sizes[identity.identity] = None if identity.identity in sizes else row
+    return sizes
+
+
+def _crosses_size_band(before: Finding | None, after: Finding) -> bool:
+    """Return whether one matched function grew into the upper band at the same line limit.
+
+    Args:
+        before: Unique prior measurement, if available.
+        after: Current measurement.
+    """
+    if before is None:
+        return False
+    prior, current = before.metadata, after.metadata
+    return (
+        prior.get("limitBand") == "lower"
+        and current.get("limitBand") == "upper"
+        and prior.get("threshold") == current.get("threshold")
+        and isinstance(prior.get("lines"), int)
+        and isinstance(current.get("lines"), int)
+        and current["lines"] > prior["lines"]
+    )
+
+
+def size_comparison_scope(project_root: Path, mode: str, paths: tuple[str, ...]) -> tuple[str, ChangedRegionSet]:
+    """Pin scope and measurements to the same commit.
+
+    Args:
+        project_root: Directory for Git operations.
+        mode: Working tree or an explicit revision.
+        paths: Requested operands relative to the project.
+
+    Returns:
+        Verified commit ID and changed regions.
+
+    Raises:
+        ValueError: If Git cannot resolve a unique commit or read the changes.
+    """
+    ref = "HEAD" if mode == "working-tree" else mode
+    verify = ["rev-parse", "--verify", "--end-of-options", ref + "^{commit}"]
+    commit = _git_bytes(project_root, verify, reject_warnings=True).decode("ascii").strip()
+    if mode == "working-tree":
+        # Working-tree discovery includes untracked files and resolves HEAD itself. Check that the prior scan still refers to the same commit.
+        changed = changed_regions_from_git(project_root, mode, paths)
+        if _git_bytes(project_root, verify, reject_warnings=True).decode("ascii").strip() != commit:
+            raise ValueError("HEAD changed during the size comparison.")
+        return commit, changed
+    # Compare directly with the revision that supplies the prior sizes, even when the branches have diverged.
+    patch = _git_bytes(project_root, ["diff", *GIT_PATCH_OPTIONS, commit, "--", *paths])
+    return commit, parse_unified_diff(mode, patch)
+
+
 def stable_identities_from_git_base(
     *,
     project_root: Path,
@@ -483,6 +559,7 @@ def stable_identities_from_git_base(
     deep_scan_budget: str = "",
     execution_exclude_rules: tuple[str, ...] = (),
     source_file_scope: frozenset[str] | None = None,
+    base_sizes: dict[str, Finding | None] | None = None,
 ) -> Counter[str]:
     """Count comparable findings before the edit so the hook can identify new ones.
 
@@ -501,9 +578,10 @@ def stable_identities_from_git_base(
         execution_exclude_rules: The same invocation rule exclusions used for the working tree.
         source_file_scope: Project-relative files accepted by live discovery. None discovers files from paths in the base.
             An empty set skips the base scan because no files were accepted.
+        base_sizes: Optional dict to fill with size findings before reducing the scan to occurrence counts.
 
     Returns:
-        Counts by hook stable identity. An empty counter also covers a missing prior commit or a scope with no comparable files.
+        Counts by hook stable identity. The counter is empty for staged files before the first commit or when there are no prior findings.
 
     Raises:
         ValueError: When a requested path sits outside the project root, base-tree materialisation fails,
@@ -567,7 +645,10 @@ def stable_identities_from_git_base(
             raise ValueError(f"Base revision {base_label} analysis failed: {detail}")
         # Use findings before the display floor so visibility settings do not make an unchanged issue look new.
         findings = report.machine_context.summary_findings
-        return Counter(_hook_stable_identity(finding, _scope_for_finding(finding)) for finding in (report.findings if findings is None else findings))
+        rows = report.findings if findings is None else findings
+        if base_sizes is not None:
+            base_sizes.update(_function_sizes(rows))
+        return Counter(_hook_stable_identity(finding, _scope_for_finding(finding)) for finding in rows)
 
 
 def _project_relative_git_paths(project_root: Path, paths: tuple[str, ...]) -> tuple[str, ...]:
@@ -865,18 +946,19 @@ def _git_paths(project_root: Path, args: list[str]) -> list[str]:
     return [os.fsdecode(path) for path in _git_bytes(project_root, args).split(b"\0") if path]
 
 
-def _git_bytes(project_root: Path, args: list[str]) -> bytes:
+def _git_bytes(project_root: Path, args: list[str], *, reject_warnings: bool = False) -> bytes:
     """Run a Git command and return its raw standard output.
 
     Args:
         project_root: Repository selected through Git's -C option.
         args: Git subcommand and arguments to execute.
+        reject_warnings: Refuse an ambiguous ref even when Git picks a candidate.
 
     Returns:
         Standard-output bytes from the successful command.
 
     Raises:
-        ValueError: If Git cannot start or the command exits unsuccessfully.
+        ValueError: If Git cannot start, exits unsuccessfully or writes to stderr when reject_warnings is set.
     """
     try:
         completed = subprocess.run(
@@ -886,4 +968,6 @@ def _git_bytes(project_root: Path, args: list[str]) -> bytes:
         )
     except (OSError, subprocess.CalledProcessError) as exc:
         raise ValueError(f"unable to resolve git base for hook diff: {exc}") from exc
+    if reject_warnings and completed.stderr.strip():
+        raise ValueError("The size comparison requires one unambiguous Git commit.")
     return completed.stdout
