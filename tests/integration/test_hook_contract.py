@@ -435,6 +435,37 @@ def test_hook_size_crossings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) ->
             assert [row["metadata"]["measured"] for row in rows] == ([150] if lines == 150 else [])
 
 
+@pytest.mark.skipif(_GIT is None, reason="git is required for size comparisons")
+def test_size_comparison_keeps_untracked_files_and_rejects_ambiguous_refs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep an untracked file's first size violation visible and reject a ref shared by a branch and a tag.
+
+    Args:
+        tmp_path: Git project with a new oversized function.
+        monkeypatch: Runs the hook inside that project.
+
+    Returns:
+        None. Both HEAD and working-tree report the violation with exit 1. An ambiguous ref produces a changed-region diagnostic and exit 2.
+    """
+    monkeypatch.chdir(tmp_path)
+    _git("init")
+    _git("-c", "user.name=Test", "-c", "user.email=test@example.test", "commit", "--allow-empty", "-m", "base")
+    # The accented name exposes Git path quoting when the hook lists untracked files.
+    (tmp_path / "café.py").write_text("def grow(value: int) -> int:\n" + "    value += 1\n" * 148 + "    return value\n")
+    flag = "--report-size-crossings"
+    for mode in ("HEAD", "working-tree"):
+        result = _invoke_hook(flag, "--diff", mode, "--fail-on", "error", ".")
+        assert result.exit_code == 1, result.output
+        row = _finding_by_rule(json.loads(result.stdout), "size.function-length")
+        assert row["metadata"]["measured"] == 150
+
+    _git("branch", "same")
+    _git("tag", "same")
+    _git("config", "core.warnAmbiguousRefs", "false")
+    refused = _invoke_hook(flag, "--diff", "same", ".")
+    assert refused.exit_code == 2
+    assert json.loads(refused.stdout)["diagnostics"][0]["type"] == "changed-region"
+
+
 def test_hook_missing_source_is_fatal(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Return exit 2 and a parseable fatal diagnostic for a missing scan operand.
 

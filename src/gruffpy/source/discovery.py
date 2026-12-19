@@ -9,7 +9,6 @@ from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
-from gruffpy.config.exceptions import ConfigError
 from gruffpy.source.gitignore import GitignoreMatcher
 from gruffpy.source.source_file import SourceFile, SourceFileType
 
@@ -143,9 +142,8 @@ class SourceDiscoveryResult:
     Attributes:
         files: Discovered source files that should be analysed.
         missing_paths: Requested input paths that were not found.
-        ignored_paths: Requested input paths skipped by ignore handling.
-        ignored_path_reasons: The same skipped paths carrying their ignore
-            source and matched pattern, one entry per ``ignored_paths`` entry.
+        ignored_paths: Portable display paths recorded for skipped operands and entries found during a directory walk.
+        ignored_path_reasons: One reason per recorded path, in the same order, with its exclusion source and matched pattern when available.
         outside_paths: Operands or file links that resolve outside the project root.
     """
 
@@ -442,8 +440,8 @@ class SourceDiscovery:
             path: Entry being considered during the walk.
             include_ignored: Whether to bypass gitignore, third-party, minified and fallback exclusions. Configured and VCS exclusions still apply.
             patterns: Configured paths.ignore globs checked against the entry.
-            is_dir: Whether the entry is a directory, as already determined by the walk; a skipped directory is always recorded.
-            ignored_paths: Accumulator that receives an IgnoredPath when the entry is skipped and its decision carries a display path and reason.
+            is_dir: Directory status from the walk. A skipped directory can have a report entry even when individual files are omitted.
+            ignored_paths: Receives the skipped path and reason when the name can be represented in the report.
 
         Returns:
             True when an ignore rule excludes the entry. False when the walk can consider it for traversal or source discovery.
@@ -462,18 +460,18 @@ class SourceDiscovery:
 
     @staticmethod
     def _record_ignored(decision: _IgnoreDecision, ignored_paths: list[IgnoredPath]) -> None:
-        """Append a skipped path to the ignored-path list when its decision is meant to be reported.
-
-        A decision without a display path or reason, such as one for a gitignored file found during a walk, is dropped without a record.
+        """Record an exclusion only when its path and reason can be reported together.
+        A skipped file stays excluded even if its name cannot be represented in the report.
 
         Args:
-            decision: Ignore decision for a skipped path; it is recorded only when it carries both a display path and a reason.
-            ignored_paths: List mutated in place by appending the IgnoredPath built from the decision.
+            decision: Exclusion from discovery. Some rules omit the display path for individual files found during a walk.
+            ignored_paths: Report entries collected across all requested paths.
 
         Returns:
-            None. Appends an ignored-path entry when the decision supplies both a display path and a reason.
+            None. Appends one entry for a portable display path with a reason, otherwise leaves the list unchanged.
         """
-        if decision.display_path is None or decision.reason is None:
+        # Replacing a literal backslash with a slash could attribute the exclusion to a different file.
+        if decision.display_path is None or decision.reason is None or not _is_portable_path(decision.display_path):
             return
         ignored_paths.append(IgnoredPath(decision.display_path, decision.reason.source, decision.reason.pattern))
 
@@ -497,7 +495,10 @@ class SourceDiscovery:
         if source_type is None:
             return
         display = self._display_path(canonical)
-        if "\\" in display or re.match(r"^[A-Za-z]:", display):
+        if not _is_portable_path(display):
+            # Config initialization imports the analysis report, which depends on IgnoredPath above.
+            from gruffpy.config.exceptions import ConfigError
+
             raise ConfigError("A source path has a drive prefix or literal backslash. Rename it or exclude it from the scan.")
         target[str(canonical)] = SourceFile(
             absolute_path=str(canonical),
@@ -759,14 +760,13 @@ class SourceDiscovery:
             include_ignored: When true, only configured patterns and VCS directories can exclude the path.
             patterns: Configured paths.ignore globs, checked before every other rule.
             is_dir: Whether the path is a directory; None means stat the path to find out.
-            record_file: Whether a skipped file is reported even under rules that stay silent for walked files; true for requested operands and
-                check-ignore, false during a walk. Skipped directories and configured-pattern matches are reported either way.
+            record_file: Keep paths for individual skips on explicit requests and check-ignore. A walk can omit these paths.
+                Skipped directories and configured matches keep a candidate path in either case.
             explicit_file: Whether path is an existing file the user named directly, which exempts it from the same checks as include_ignored.
 
         Returns:
-            An _IgnoreDecision whose is_ignored says whether to skip the path, whose reason names the ignore source and matched pattern or directory
-            (pattern None for gitignore), and whose display_path is the path to report or None when the skip is not reported; a kept path carries
-            neither.
+            A decision to skip includes a reason and may include a display path for reporting. Gitignore matches have no pattern.
+            A decision to keep the path supplies neither a reason nor a display path.
         """
         display_path = self._lexical_display_path(path)
         # An in-project link is also judged by its target, so a link into an ignored folder such as generated/ stays skipped.
@@ -835,6 +835,18 @@ class SourceDiscovery:
             if self._gitignore.is_ignored(self._gitignore_project_root / display, is_dir=is_dir):
                 return True
         return False
+
+
+def _is_portable_path(display: str) -> bool:
+    """Check a project-relative name for the two path forms that discovery cannot publish unambiguously.
+
+    Args:
+        display: Project-relative name with slash separators.
+
+    Returns:
+        False for literal backslashes or a Windows drive prefix.
+    """
+    return "\\" not in display and re.match(r"^[A-Za-z]:", display) is None
 
 
 def _match_link_or_target(match: Callable[[str], str | None], display_path: str, target_display: str | None) -> str | None:

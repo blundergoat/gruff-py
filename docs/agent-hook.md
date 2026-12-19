@@ -69,9 +69,11 @@ and publish them with `baselineStatus: null`.
 `--diff -` reads a unified patch from stdin and reports findings on changed
 lines. In a nested package, use `git diff --no-relative -- .` to limit the
 patch to that directory and keep repository-relative names. This works even
-with `diff.relative=true`. With `git diff --relative`, `pkg/app.py` appears as
-`app.py`. Gruff treats that as a file at the repository root and can report
-zero files checked.
+with `diff.relative=true`. Gruff also accepts paths relative to the directory
+where you launched it. When a path exists there, Gruff compares the patch's
+new blob IDs with files on disk and in the Git index under both roots.
+If neither root matches a blob, it counts surviving destination files.
+Ties go to the repository root. Gruff then keeps only paths in the selected project.
 
 If your Git config sets `diff.mnemonicPrefix`, add `--src-prefix=a/ --dst-prefix=b/` before `-- .`.
 A patch with Git's `i/` and `w/` style prefixes exits `2`.
@@ -107,7 +109,8 @@ uv run gruff-py hook --report-size-crossings --diff working-tree --fail-on warni
 ```
 
 This compares the working tree with `HEAD`. Use `--diff <ref>` to select a
-single commit. The hook reports an already oversized function once when
+single, unambiguous commit. Both modes include untracked files within the
+requested paths unless Git ignores them. The hook reports an already oversized function once when
 its length moves from below 1.5 times the `size.function-length` limit
 to that boundary or above. Both measurements must use the same limit
 and uniquely match the same declaration in the changed scope.

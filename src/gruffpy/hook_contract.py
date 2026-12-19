@@ -19,7 +19,7 @@ from typing import Any
 
 from gruffpy.analysis.analysis_run_request import AnalysisRunRequest
 from gruffpy.analysis.baseline import BaselineOptions
-from gruffpy.analysis.changed_region import GIT_PATCH_OPTIONS, ChangedRegionSet, changed_regions_from_git, parse_unified_diff
+from gruffpy.analysis.changed_region import ChangedRegionSet, working_tree_changes
 from gruffpy.analysis.machine_contract import diagnostic_file_path, project_relative_path
 from gruffpy.analysis.report import AnalysisReport
 from gruffpy.analysis.run_diagnostic import RunDiagnostic
@@ -504,8 +504,11 @@ def _crosses_size_band(before: Finding | None, after: Finding) -> bool:
     """Return whether one matched function grew into the upper band at the same line limit.
 
     Args:
-        before: Unique prior measurement, if available.
+        before: Prior measurement, or None when the declaration has no unique match in the base.
         after: Current measurement.
+
+    Returns:
+        True only for a measured increase from the lower band to the upper band with an unchanged threshold.
     """
     if before is None:
         return False
@@ -521,31 +524,24 @@ def _crosses_size_band(before: Finding | None, after: Finding) -> bool:
 
 
 def size_comparison_scope(project_root: Path, mode: str, paths: tuple[str, ...]) -> tuple[str, ChangedRegionSet]:
-    """Pin scope and measurements to the same commit.
+    """Resolve the base once so file selection and prior function lengths use the same commit.
 
     Args:
         project_root: Directory for Git operations.
-        mode: Working tree or an explicit revision.
+        mode: The working-tree selector compares against HEAD. An explicit ref selects its commit directly.
         paths: Requested operands relative to the project.
 
     Returns:
-        Verified commit ID and changed regions.
+        The verified commit ID and the changes to scan, including whole-file coverage for non-ignored untracked files.
 
     Raises:
         ValueError: If Git cannot resolve a unique commit or read the changes.
     """
     ref = "HEAD" if mode == "working-tree" else mode
-    verify = ["rev-parse", "--verify", "--end-of-options", ref + "^{commit}"]
+    # A branch and tag can share a name. Force Git to warn even if the user disabled ambiguity warnings, so the hook can reject the ref.
+    verify = ["-c", "core.warnAmbiguousRefs=true", "rev-parse", "--verify", "--end-of-options", ref + "^{commit}"]
     commit = _git_bytes(project_root, verify, reject_warnings=True).decode("ascii").strip()
-    if mode == "working-tree":
-        # Working-tree discovery includes untracked files and resolves HEAD itself. Check that the prior scan still refers to the same commit.
-        changed = changed_regions_from_git(project_root, mode, paths)
-        if _git_bytes(project_root, verify, reject_warnings=True).decode("ascii").strip() != commit:
-            raise ValueError("HEAD changed during the size comparison.")
-        return commit, changed
-    # Compare directly with the revision that supplies the prior sizes, even when the branches have diverged.
-    patch = _git_bytes(project_root, ["diff", *GIT_PATCH_OPTIONS, commit, "--", *paths])
-    return commit, parse_unified_diff(mode, patch)
+    return commit, working_tree_changes(project_root, commit, mode, paths)
 
 
 def stable_identities_from_git_base(
@@ -566,9 +562,9 @@ def stable_identities_from_git_base(
     Replay the earlier source with the live scan's rules and budget.
 
     Args:
-        project_root: Git working tree where the hook command was invoked.
+        project_root: Root of the selected project in the working tree, which can differ from the launch directory.
         paths: Scan operands when source_file_scope is None. An empty tuple selects the whole base tree.
-        diff_ref: Selector supplied to `--diff`. Working-tree and staged compare with HEAD, unstaged with the index.
+        diff_ref: Git selector or the commit pinned for a size comparison. Working-tree and staged use HEAD, unstaged uses the index.
         config_path: Explicit config file. None looks for working-tree config first and leaves discovery to the base scan if none is found.
             The no_config flag disables config loading.
         no_config: Whether config discovery is disabled.
@@ -578,7 +574,7 @@ def stable_identities_from_git_base(
         execution_exclude_rules: The same invocation rule exclusions used for the working tree.
         source_file_scope: Project-relative files accepted by live discovery. None discovers files from paths in the base.
             An empty set skips the base scan because no files were accepted.
-        base_sizes: Optional dict to fill with size findings before reducing the scan to occurrence counts.
+        base_sizes: Optional output map of prior size findings by declaration identity. A duplicate identity maps to None.
 
     Returns:
         Counts by hook stable identity. The counter is empty for staged files before the first commit or when there are no prior findings.

@@ -43,7 +43,10 @@ class LineRange:
 
 @dataclass(frozen=True, slots=True)
 class ChangedRegionSet:
-    """Resolved changed files, changed line ranges, and whole-file scopes.
+    """Map a changed-code scan to the files to parse and the lines to check.
+
+    An empty diff selects no files. An inactive filter lets the scan use every discovered file.
+    A file with no hunks can still count as changed, for example when only its permissions changed.
 
     Attributes:
         source: Human-readable source for the changed-region data.
@@ -236,6 +239,9 @@ _MNEMONIC_PREFIX_PAIRS = frozenset({("c", "i"), ("i", "w"), ("c", "w"), ("o", "w
 def changed_regions_from_stdin(project_root: Path, patch: str | bytes) -> ChangedRegionSet:
     """Validate a piped patch and keep only changes inside the selected project.
 
+    For example, a Git diff relative to work/ can name pkg/app.py when the selected project is work/pkg/.
+    The scan needs app.py so it can match the path that source discovery reports.
+
     Args:
         project_root: Package being scanned, which may be below the Git repository root.
         patch: Git diff (repository-relative or launch-directory-relative), or a plain unified patch. Empty selects no files.
@@ -244,7 +250,7 @@ def changed_regions_from_stdin(project_root: Path, patch: str | bytes) -> Change
         Changed lines and whole-file changes keyed by path relative to the project.
 
     Raises:
-        ValueError: The supplied patch has incomplete headers or hunks.
+        ValueError: The patch is malformed, incomplete or uses unsupported path prefixes.
     """
     text = patch.decode("utf-8", errors="replace") if isinstance(patch, bytes) else patch
     validate_stdin_patch(text)
@@ -256,21 +262,21 @@ def changed_regions_from_stdin(project_root: Path, patch: str | bytes) -> Change
         repo_prefix = _git(project_root, ["rev-parse", "--show-prefix"]).rstrip("\r\n")
         repo_root_text = _git(project_root, ["rev-parse", "--show-toplevel"]).rstrip("\r\n")
     except ValueError:
-        # A saved patch can be checked outside a Git checkout, where its paths start at the scan directory.
-        return changed
-    launch_subdir = _launch_directory_prefix(project_root) or ""
-    launch_from_repo = f"{repo_prefix}{launch_subdir}"
-    # At the repository root there is no nested prefix to disambiguate or strip.
-    if not launch_from_repo:
+        # Without Git metadata, a saved patch must already use project-relative paths.
         return changed
     repo_root = Path(repo_root_text)
-    if _stdin_patch_prefers_launch_root(repo_root / launch_from_repo, repo_root, launch_from_repo, text, changed):
-        if not launch_subdir:
+    launch_from_repo = _launch_directory_prefix(repo_root)
+    # For a saved patch read from outside the checkout, keep the selected project as the alternative root.
+    if launch_from_repo is None:
+        launch_from_repo = repo_prefix
+    if launch_from_repo and _stdin_patch_prefers_launch_root(repo_root / launch_from_repo, repo_root, launch_from_repo, text, changed):
+        if launch_from_repo == repo_prefix:
             return changed
-        return ChangedRegionSet(
+        # First map launch-relative paths into the repository, then select the requested project below.
+        changed = ChangedRegionSet(
             source=changed.source,
-            ranges_by_file={f"{launch_subdir}{path}": ranges for path, ranges in changed.ranges_by_file.items()},
-            whole_files=frozenset(f"{launch_subdir}{path}" for path in changed.whole_files),
+            ranges_by_file={launch_from_repo + path: ranges for path, ranges in changed.ranges_by_file.items()},
+            whole_files=frozenset(launch_from_repo + path for path in changed.whole_files),
         )
     if not repo_prefix:
         return changed
@@ -281,34 +287,36 @@ def changed_regions_from_stdin(project_root: Path, patch: str | bytes) -> Change
     )
 
 
-def _launch_directory_prefix(project_root: Path) -> str | None:
-    """Return the launch directory relative to ``project_root``, or None when launched outside ``project_root``.
+def _launch_directory_prefix(repo_root: Path) -> str | None:
+    """Locate the launch directory so a relative Git patch can be compared with repository paths.
 
     Args:
-        project_root: Resolved project root owning the analysis run.
+        repo_root: Top-level directory reported by Git for the selected project.
 
     Returns:
-        Slash-terminated subdirectory prefix when ``Path.cwd()`` sits beneath ``project_root``, ``""`` when equal,
-        or None when outside ``project_root`` or unreadable.
+        The directory prefix with a trailing slash, or an empty string at the repository root.
+        None means the caller must use the selected project as the alternative to the repository root.
     """
     try:
-        resolved_root = project_root.resolve()
+        resolved_root = repo_root.resolve()
         resolved_launch = Path.cwd().resolve()
-    # A deleted working directory or unreadable symlink prevents placing the launch directory under project_root.
     except OSError:
+        # A deleted working directory leaves no launch path to compare.
         return None
     if resolved_launch == resolved_root:
         return ""
     try:
         rel = resolved_launch.relative_to(resolved_root)
-    # Launching outside project_root (for example scanning an external path) leaves no subdirectory prefix to prepend.
     except ValueError:
+        # A scan launched outside the checkout can still read a saved patch.
         return None
     return f"{rel.as_posix()}/"
 
 
 _INDEX_PAIR_RE = re.compile(r"^index ([0-9a-f]+)\.\.([0-9a-f]+)(?: [0-7]+)?$")
 _PARTIAL_INDEX_RE = re.compile(r"^index [0-9a-f]*\.{0,2}[0-9a-f]* ?$")
+# Git can abbreviate the empty blob in both SHA-1 and SHA-256 repositories.
+_EMPTY_BLOBS = ("e69de29bb2d1d6434b8b29ae775ad8c2e48c5391", "473a0f4c3be8a93681a267e3b1e9a7dcda1185436fe141f7749120a303721813")
 
 
 def _index_names_changed_content(line: str) -> bool:
@@ -318,55 +326,58 @@ def _index_names_changed_content(line: str) -> bool:
         line: Non-hunk header line inside a Git file section.
 
     Returns:
-        True when both blob IDs are nonzero and differ, or when the ``index`` line itself is truncated.
+        True when the content changed or the index line itself is truncated. Empty file additions and deletions have no hunks.
     """
     match = _INDEX_PAIR_RE.match(line)
     if match is None:
         return _PARTIAL_INDEX_RE.match(line) is not None
     old_blob, new_blob = match.group(1), match.group(2)
-    return old_blob != new_blob and not set(old_blob) <= {"0"} and not set(new_blob) <= {"0"}
+    if old_blob == new_blob:
+        return False
+    if old_blob.strip("0") and new_blob.strip("0"):
+        return True
+    present = old_blob if old_blob.strip("0") else new_blob
+    return len(present) < 4 or not any(blob.startswith(present) for blob in _EMPTY_BLOBS)
 
 
 _INDEX_NEW_BLOB_RE = re.compile(r"^index [0-9a-f]+\.\.([0-9a-f]{4,})(?: [0-7]+)?$")
 
 
 def _stdin_patch_prefers_launch_root(
-    project_root: Path,
+    launch_dir: Path,
     repo_root: Path,
     prefix: str,
     text: str,
     changed: ChangedRegionSet,
 ) -> bool:
-    """Decide whether a nested Git stdin patch is relative to ``project_root`` instead of ``repo_root``.
+    """Choose one base directory for every path in a Git patch.
 
-    Applies FAMILY-CONTRACT.md section 7: checks launch-directory presence, compares new-content blob matches on disk and in Git's index,
-    and falls back to surviving destination counts only on 0-vs-0. Any tie resolves to ``repo_root`` (returns False).
+    Matching file contents take precedence over matching names. Ties favor the repository root.
 
     Args:
-        project_root: Nested package directory where Gruff was launched.
+        launch_dir: Directory to try for a relative diff, which can be above or below the selected project.
         repo_root: Enclosing Git repository root.
-        prefix: Slash-terminated repository-relative path to ``project_root``.
+        prefix: Path from the repository root to the launch directory, including the trailing slash.
         text: Validated unified diff text from stdin.
-        changed: Parsed changed-region set before prefix stripping.
+        changed: Parsed paths to check when the patch headers supply no candidates.
 
     Returns:
-        True when the patch paths are relative to ``project_root``; False when they resolve from ``repo_root``.
+        True to resolve paths from the launch directory, False to use the repository root.
     """
     all_paths, surviving_destinations, blob_by_dest = _extract_stdin_root_evidence(text)
     candidate_paths = {rel for rel in (all_paths or set(changed.changed_files)) if _is_safe_relative_patch_path(rel)}
-    # Step 1: if no path named by the patch exists under the launch directory, paths must be repo-root-relative.
-    if not any(_is_regular_file(project_root / rel) for rel in candidate_paths):
+    # Without a local file to support a launch-relative reading, default to the repository root.
+    if not any(_is_regular_file(launch_dir / rel) for rel in candidate_paths):
         return False
-    # Step 2: compare recorded new-side blob IDs on disk and in Git's index; any non-zero tie resolves to repo root.
     if blob_by_dest:
-        below, at_root = _count_stdin_blob_matches(blob_by_dest, project_root, repo_root, prefix)
-        if below > 0 or at_root > 0:
-            return below > at_root
-    # Step 3: only when neither side matched a blob ID, compare surviving destination counts; ties resolve to repo root.
+        launch_matches, repo_matches = _count_stdin_blob_matches(blob_by_dest, launch_dir, repo_root, prefix)
+        if launch_matches > 0 or repo_matches > 0:
+            return launch_matches > repo_matches
+    # Without a content match, count only destinations. A deleted file can still exist under the wrong root.
     safe_destinations = {rel for rel in surviving_destinations if _is_safe_relative_patch_path(rel)}
-    dest_below = sum(1 for rel in safe_destinations if _is_regular_file(project_root / rel))
-    dest_at_root = sum(1 for rel in safe_destinations if _is_regular_file(repo_root / rel))
-    return dest_below > dest_at_root
+    launch_destinations = sum(1 for rel in safe_destinations if _is_regular_file(launch_dir / rel))
+    repo_destinations = sum(1 for rel in safe_destinations if _is_regular_file(repo_root / rel))
+    return launch_destinations > repo_destinations
 
 
 def _is_safe_relative_patch_path(rel: str) -> bool:
@@ -382,7 +393,7 @@ def _is_safe_relative_patch_path(rel: str) -> bool:
         not rel
         or rel == "."
         or any(ch in rel for ch in ("\0", "\r", "\n"))
-        or rel.startswith("/")
+        or rel.startswith(("/", "\\"))
         or (len(rel) >= 2 and rel[0].isalpha() and rel[1] == ":")
     ):
         return False
@@ -391,17 +402,18 @@ def _is_safe_relative_patch_path(rel: str) -> bool:
 
 
 def _is_regular_file(path: Path) -> bool:
-    """Report whether ``path`` is a regular file on disk without following symlinks.
+    """Check whether an absolute patch path identifies a regular file without any symlink components.
 
     Args:
-        path: Candidate path on disk.
+        path: Absolute path under one of the two candidate directories.
 
     Returns:
-        True when ``path`` exists as a non-symlink regular file; False for missing entries, directories, and symlinks.
+        False for missing or inaccessible files, directories, and paths through links.
     """
     try:
-        return not path.is_symlink() and path.is_file()
-    except OSError:
+        return path.resolve(strict=True) == path and path.is_file()
+    except (OSError, RuntimeError):
+        # A missing file or a symlink loop supplies no evidence for either patch root.
         return False
 
 
@@ -563,70 +575,92 @@ def _read_git_header_token(text: str, start: int) -> tuple[str | None, int]:
 
 def _count_stdin_blob_matches(
     blob_by_dest: dict[str, str],
-    project_root: Path,
+    launch_dir: Path,
     repo_root: Path,
     prefix: str,
 ) -> tuple[int, int]:
-    """Count new-side blob matches under ``project_root`` versus ``repo_root`` using disk files and Git's index.
+    """Count how many destinations match the patch under each candidate directory.
+    A staged file can match the patch in the index even after another edit on disk.
 
     Args:
         blob_by_dest: Map of destination paths to expected lowercase new-side blob prefixes.
-        project_root: Nested package directory.
+        launch_dir: Directory used to resolve paths in a relative Git diff.
         repo_root: Git repository root directory.
-        prefix: Slash-terminated relative prefix from ``repo_root`` to ``project_root``.
+        prefix: Repository-relative prefix for looking up launch directory files in the index.
 
     Returns:
-        Tuple ``(below_matches, root_matches)`` counting matched files under each interpretation.
+        Launch and repository match counts, in that order. Each destination counts at most once per directory.
     """
     entries = [(rel, expected) for rel, expected in blob_by_dest.items() if _is_safe_relative_patch_path(rel)]
     if not entries:
         return 0, 0
-    abs_project = Path(os.path.abspath(project_root))
+    abs_launch = Path(os.path.abspath(launch_dir))
     abs_repo = Path(os.path.abspath(repo_root))
-    below_paths = [abs_project / rel for rel, _ in entries]
+    launch_paths = [abs_launch / rel for rel, _ in entries]
     root_paths = [abs_repo / rel for rel, _ in entries]
-    disk_blobs = _git_hash_existing_files(abs_repo, [*below_paths, *root_paths])
-    below_specs = [f":{prefix}{rel}" for rel, _ in entries]
+    disk_blobs = _git_hash_existing_files(abs_repo, [*launch_paths, *root_paths])
+    launch_specs = [f":{prefix}{rel}" for rel, _ in entries]
     root_specs = [f":{rel}" for rel, _ in entries]
-    index_blobs = _git_lookup_index_blobs(abs_repo, [*below_specs, *root_specs])
+    index_blobs = _git_lookup_index_blobs(abs_repo, [*launch_specs, *root_specs])
 
-    below = 0
-    at_root = 0
+    launch_matches = 0
+    repo_matches = 0
     for idx, (_, expected) in enumerate(entries):
-        if disk_blobs.get(below_paths[idx], "").startswith(expected) or index_blobs.get(below_specs[idx], "").startswith(expected):
-            below += 1
+        if disk_blobs.get(launch_paths[idx], "").startswith(expected) or index_blobs.get(launch_specs[idx], "").startswith(expected):
+            launch_matches += 1
         if disk_blobs.get(root_paths[idx], "").startswith(expected) or index_blobs.get(root_specs[idx], "").startswith(expected):
-            at_root += 1
-    return below, at_root
+            repo_matches += 1
+    return launch_matches, repo_matches
 
 
 def _git_hash_existing_files(repo_root: Path, paths: list[Path]) -> dict[Path, str]:
-    """Compute Git blob object IDs for existing regular files in one ``git hash-object --stdin-paths`` call.
+    """Compute blob IDs using Git's line-ending rules where possible, without invoking project-specific clean filters.
 
     Args:
         repo_root: Repository directory passed to ``git -C``.
-        paths: Candidate paths; missing or non-regular entries are skipped.
+        paths: Absolute candidate paths. Missing files, links and directories are skipped.
 
     Returns:
-        Mapping from existing file path to lowercase 40-character Git blob object ID.
+        Lowercase blob IDs by path for files Git could hash. An empty result leaves the index and file names as evidence.
     """
     existing = list(dict.fromkeys(path for path in paths if _is_regular_file(path)))
     if not existing:
         return {}
+    git = ["git", "-C", str(repo_root)]
     try:
-        completed = subprocess.run(
-            ["git", "-C", str(repo_root), "hash-object", "--no-filters", "--stdin-paths"],
-            input="\n".join(str(path) for path in existing) + "\n",
+        attributes = subprocess.run(
+            [*git, "check-attr", "-z", "--stdin", "filter"],
+            input="".join(f"{path}\0" for path in existing),
             check=True,
             capture_output=True,
             text=True,
-        )
+        ).stdout.split("\0")
     except (OSError, subprocess.CalledProcessError):
-        return {}
-    lines = completed.stdout.splitlines()
-    if len(lines) != len(existing):
-        return {}
-    return {path: oid.strip().lower() for path, oid in zip(existing, lines, strict=True)}
+        # If Git cannot report attributes, hash all files as raw bytes to avoid running an unknown filter.
+        attributes = []
+    # Git returns path, attribute and value triples. Only files without a clean filter can use built-in conversions here.
+    convertible = {Path(path) for path, value in zip(attributes[::3], attributes[2::3], strict=False) if value in {"unset", "unspecified"}}
+    blobs: dict[Path, str] = {}
+    paths_for_conversion = [path for path in existing if path in convertible]
+    raw_paths = [path for path in existing if path not in convertible]
+    for batch, options in ((paths_for_conversion, []), (raw_paths, ["--no-filters"])):
+        if not batch:
+            continue
+        try:
+            result = subprocess.run(
+                [*git, "hash-object", *options, "--stdin-paths"],
+                input="".join(f"{path}\n" for path in batch),
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+        except (OSError, subprocess.CalledProcessError):
+            # One file disappearing during hashing can invalidate the batch. The other batch and the index can still supply matches.
+            continue
+        lines = result.stdout.splitlines()
+        if len(lines) == len(batch):
+            blobs.update(zip(batch, lines, strict=True))
+    return blobs
 
 
 def _git_lookup_index_blobs(repo_root: Path, specs: list[str]) -> dict[str, str]:
@@ -637,7 +671,7 @@ def _git_lookup_index_blobs(repo_root: Path, specs: list[str]) -> dict[str, str]
         specs: Index specs such as ``:pkg/app.py``.
 
     Returns:
-        Mapping from spec to lowercase 40-character blob object ID for entries present in Git's index.
+        Mapping from spec to a SHA-1 or SHA-256 blob ID for entries present in Git's index.
     """
     unique = list(dict.fromkeys(specs))
     if not unique:
@@ -651,11 +685,13 @@ def _git_lookup_index_blobs(repo_root: Path, specs: list[str]) -> dict[str, str]
             text=True,
         )
     except (OSError, subprocess.CalledProcessError):
+        # If Git cannot read the index, matches from the working tree still count.
         return {}
     lines = completed.stdout.splitlines()
+    # Missing rows would pair blob IDs with the wrong paths.
     if len(lines) != len(unique):
         return {}
-    return {spec: line.strip().lower() for spec, line in zip(unique, lines, strict=True) if re.fullmatch(r"[0-9a-f]{40}", line.strip())}
+    return {spec: line for spec, line in zip(unique, lines, strict=True) if re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", line)}
 
 
 def validate_stdin_patch(patch: str | bytes) -> None:
@@ -668,11 +704,11 @@ def validate_stdin_patch(patch: str | bytes) -> None:
         patch: Patch text read from stdin.
 
     Returns:
-        None when the text is empty or records at least one change.
+        None for blank input or a patch with at least one change and no unfinished sections.
 
     Raises:
-        ValueError: When non-empty input records no change, a hunk body disagrees with its declared line counts,
-            or a Git header uses the path prefixes that diff.mnemonicPrefix writes.
+        ValueError: The input has no recognizable change, a disallowed path or prefix, or an incomplete file section.
+            This includes mismatched hunk counts and missing binary data.
     """
     text = patch.decode("utf-8", errors="replace") if isinstance(patch, bytes) else patch
     # Piping a clean git diff to the hook selects no changes.
@@ -891,7 +927,7 @@ def _assert_stdin_metadata_path_safe(line: str) -> None:
 
 
 def _stdin_patch_headers(text: str) -> Iterator[str]:
-    """Yield the records outside hunk bodies, checking each hunk's declared length along the way.
+    """Yield patch headers while checking text hunk lengths and the structure of Git binary blocks.
 
     Args:
         text: Decoded patch from stdin. Empty input yields no records.
@@ -900,10 +936,12 @@ def _stdin_patch_headers(text: str) -> Iterator[str]:
         Lines the file-section validator checks for paired paths, hunk headers and Git metadata.
 
     Raises:
-        ValueError: A hunk header is malformed or its body disagrees with the declared line counts.
+        ValueError: A hunk header is malformed, the body disagrees with its line counts, or a binary block is incomplete.
     """
     old_lines_remaining = new_lines_remaining = 0
-    for line in _patch_lines(text):
+    lines = iter(_patch_lines(text))
+    after_binary = False
+    for line in lines:
         # Git prints this marker beside a source line. It consumes no line on either side.
         if line == r"\ No newline at end of file":
             continue
@@ -920,6 +958,14 @@ def _stdin_patch_headers(text: str) -> Iterator[str]:
             if old_lines_remaining < 0 or new_lines_remaining < 0:
                 raise ValueError("unified diff hunk exceeds its declared line count")
             continue
+        if after_binary and line.startswith(("literal ", "delta ")):
+            # Only a forward binary block can be followed by an optional reverse block.
+            _consume_binary_block(lines, line)
+            after_binary = False
+            continue
+        after_binary = line == "GIT binary patch"
+        if after_binary:
+            _consume_binary_block(lines, next(lines, ""))
         # Let the file-section validator check the path before reading the hunk that belongs to it.
         yield line
         if line.startswith("@@"):
@@ -931,6 +977,28 @@ def _stdin_patch_headers(text: str) -> Iterator[str]:
     # A truncated final hunk could hide lines the caller expected to check.
     if old_lines_remaining or new_lines_remaining:
         raise ValueError("incomplete unified diff hunk on stdin")
+
+
+def _consume_binary_block(lines: Iterator[str], header: str) -> None:
+    """Check the framing of a Git binary block without applying its contents.
+
+    Args:
+        lines: Remaining patch lines, starting with the encoded data.
+        header: Literal or delta block header.
+
+    Returns:
+        None. Consumes the block through the terminating empty line.
+
+    Raises:
+        ValueError: The block lacks a header, encoded data or terminating blank line.
+    """
+    if re.fullmatch(r"(?:literal|delta) [0-9]+", header):
+        for count, data in enumerate(lines):
+            if not data and count:
+                return
+            if not re.fullmatch(r"[A-Za-z](?:[!-~]{5})+", data):
+                break
+    raise ValueError("incomplete unified diff file section on stdin (binary patch)")
 
 
 def _patch_lines(text: str) -> list[str]:
@@ -1235,18 +1303,7 @@ def changed_regions_from_git(
             Also raised in staged mode when a staged file has unstaged edits.
     """
     if mode == "working-tree":
-        changed = parse_unified_diff(
-            "working-tree",
-            _git(
-                project_root,
-                ["diff", *GIT_PATCH_OPTIONS, "HEAD", "--", *paths],
-            ),
-        )
-        untracked = _git_lines(
-            project_root,
-            ["ls-files", "--others", "--exclude-standard", "--", *paths],
-        )
-        return _with_whole_files(changed, untracked)
+        return working_tree_changes(project_root, "HEAD", mode, paths)
     if mode == "staged":
         staged = parse_unified_diff(
             "staged",
@@ -1693,25 +1750,28 @@ def _git(project_root: Path, args: list[str]) -> str:
             ["git", "-C", str(project_root), *args],
             check=True,
             capture_output=True,
-            text=True,
         )
     except (OSError, subprocess.CalledProcessError) as exc:
         raise ValueError(f"unable to resolve git diff: {exc}") from exc
-    return completed.stdout
+    return completed.stdout.decode("utf-8", errors="replace")
 
 
-def _git_lines(project_root: Path, args: list[str]) -> list[str]:
-    """Run a Git command and return its non-empty output lines, used to list untracked files.
+def working_tree_changes(project_root: Path, commit: str, source: str, paths: tuple[str, ...]) -> ChangedRegionSet:
+    """Compare the working tree with a specific commit, including untracked files.
+    ``git diff`` omits untracked files, so a separate listing keeps their first violations visible to the hook.
 
     Args:
-        project_root: Repository directory passed to git -C.
-        args: Git subcommand, options and pathspecs to run.
+        project_root: Directory used for both Git commands.
+        commit: HEAD or the verified commit used for prior measurements.
+        source: User-facing diff selector.
+        paths: Pathspecs limiting both tracked and untracked changes.
 
     Returns:
-        Nonempty output lines in Git's order, with spacing preserved. The list is empty when there are no nonempty lines.
+        Changed hunks and whole-file coverage for non-ignored untracked paths.
     """
-    output = _git(project_root, args)
-    return [line for line in output.splitlines() if line]
+    patch = _git(project_root, ["diff", *GIT_PATCH_OPTIONS, "--end-of-options", commit, "--", *paths])
+    untracked = _git(project_root, ["ls-files", "-z", "--others", "--exclude-standard", "--", *paths])
+    return _with_whole_files(parse_unified_diff(source, patch), [path for path in untracked.split("\0") if path])
 
 
 def _diff_header_path(raw: str) -> str | None:

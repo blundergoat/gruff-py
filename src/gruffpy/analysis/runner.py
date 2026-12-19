@@ -1,7 +1,7 @@
-"""Run the analysis pipeline shared by ``gruff-py analyse`` and dashboard scans.
+"""Run the analysis shared by the CLI, dashboard and coding-agent hook.
 
-The pipeline turns a user's paths and options into deterministic findings, diagnostics, scores,
-and exit status. Reporters receive one complete result without reapplying config or suppression.
+The runner turns paths and rule settings into findings, diagnostics, scores and an exit status.
+Reporters use the completed result without applying configuration or suppressions again.
 """
 
 import ast
@@ -139,6 +139,7 @@ def run_analysis(request: AnalysisRunRequest) -> AnalysisReport:
     # Explicit outer rules still use the nested project's own project-relative exclusions, including during Git replay.
     if request.launch_exclusions and request.launch_exclusions.nested_patterns is not None:
         config = config.with_ignored_path_patterns(request.launch_exclusions.nested_patterns)
+    project_selection = config.rule_selection
     config, fail_threshold = _resolve_threshold_and_exclusions(request, config, registry)
     profile_pillars = _active_security_pillars(config, registry) if request.security_profile else None
     config = _apply_deep_scan_budget_override(config, request.deep_scan_budget)
@@ -161,12 +162,14 @@ def run_analysis(request: AnalysisRunRequest) -> AnalysisReport:
         declaration_position=declaration_position,
         reference_trees=reference_trees or (),
     )
+    # A rule that never ran cannot confirm a fix. Limit stale baseline checks while preserving file coverage for project-wide rules.
+    baseline_scope = scan_scope if config.rule_selection == project_selection else "partial-scope"
     baseline_report, baseline_statuses = _handle_baseline(
         project_root=request.project_root,
         findings=findings,
         diagnostics=diagnostics,
         options=request.baseline if request.baseline is not None else BaselineOptions(),
-        scan_scope=scan_scope,
+        scan_scope=baseline_scope,
         declaration_position=declaration_position,
         changed=changed,
     )
@@ -511,8 +514,8 @@ def _discover_and_parse_sources(
 
     Returns:
         The discovery result, one unit per selected file, the paths of units without fatal parser diagnostics, and the changed-region set.
-        An active patch or Git scope narrows discovery to changed files.
-        All discovered files are retained when no scope is active, including after a resolution failure.
+        A hook can supply a file set even without a diff selector. An empty set skips parsing, while None leaves discovery unrestricted.
+        An active Git diff or stdin patch further limits the files to parse. A failed selector records a diagnostic and adds no restriction.
     """
     discovery = SourceDiscovery(
         request.project_root, launch_exclusions=request.launch_exclusions, gitignore_project_root=request.gitignore_project_root
@@ -571,21 +574,17 @@ def _resolve_changed_regions(
         project_root: Project root that the since ref and Git diff selectors are resolved in, passed to git -C.
         paths: Requested paths that limit a Git diff.
         source_paths: Display paths of the discovered files; explicit ranges apply to each of them.
-        changed_ranges: Explicit changed-ranges value; None when not given, while a given but empty value is refused by the parser and becomes a
-            diagnostic.
-        since: Git ref from the since option; empty when not given.
-        diff_mode: Diff option value: a dash parses diff_patch as standard input, any other non-empty value is a Git selector, and empty means no diff
-            mode.
-        diff_patch: Unified diff text read for the run; parsed as the patch whenever it is non-empty and no explicit ranges were given, even without a
-            dash. Non-empty text that records no change is refused.
-        diagnostics: Run diagnostics; a ValueError from parsing or Git resolution is appended in place as a changed-region diagnostic.
+        changed_ranges: Explicit line ranges. None means omitted, while an empty string produces a diagnostic.
+        since: Git ref from --since, or an empty string when omitted.
+        diff_mode: A dash selects stdin, another nonempty value selects a Git diff, and an empty string means no --diff option.
+        diff_patch: Nonempty patch text also selects stdin handling without a dash. A blank patch selects no files.
+        diagnostics: Receives a changed-region diagnostic if Git fails or the parser rejects a patch or range.
 
     Returns:
-        Changed-region set from the first option that applies, checked in the order explicit ranges, a dash diff mode, non-empty patch text, the since
-        ref, then a diff selector; an empty, inactive set when no option was given or resolution failed.
+        Changed regions from the first applicable source, in priority order from explicit ranges to stdin, --since and other --diff modes.
+        No selector and a failed selector both return an inactive set. Only a failure adds a diagnostic that makes the runner withhold findings.
     """
     try:
-        # A given-but-empty value reaches the parser, which refuses it: the caller scoped the run to nothing.
         if changed_ranges is not None:
             return parse_explicit_ranges(source_paths, changed_ranges)
         # Text that is not a patch, such as an upstream command's error message, is refused instead of scanning nothing.
@@ -722,7 +721,7 @@ def _handle_baseline(
         findings: This run's named findings; replaced in place with the surviving findings when a baseline is applied.
         diagnostics: Run diagnostics; option conflicts, baseline errors and identity collisions are appended in place.
         options: The user's baseline flags; conflicts are refused, generation precedes disabling, and disabled skips application.
-        scan_scope: Resolved scope label passed to baseline application.
+        scan_scope: Coverage of both files and rules. A partial scan can match reviews but cannot mark missing findings as resolved.
         declaration_position: Specifies which declaration a finding belongs to when matching or generating baseline identities.
         changed: Optional changed-region set; when active, unchanged occurrences spend reviewed counts before changed ones.
 
@@ -810,10 +809,10 @@ def _resolve_scan_scope(
     discovery_result: SourceDiscoveryResult,
     units: list[AnalysisUnit],
 ) -> str:
-    """Classify the run as full-project or partial for caveats and baseline staleness.
+    """Decide whether project-wide rules have complete file coverage.
 
-    An active Git diff or patch makes the run partial before rules execute.
-    Explicit --changed-ranges filters later, so the requested paths decide its scope.
+    A Git diff or stdin patch limits files before rules run. Explicit --changed-ranges filters findings later.
+    The runner checks rule selection separately when deciding whether a baseline entry is stale.
 
     Args:
         request: Run request whose changed ranges, paths and project root decide the scope.
@@ -954,7 +953,7 @@ def _apply_baseline_if_present(
         findings: This run's named findings; replaced in place with the findings the baseline leaves visible.
         diagnostics: Run diagnostics; baseline errors and identity collisions are appended in place.
         explicit_path: Baseline path the user supplied; None uses the default baseline when that file exists.
-        scan_scope: Resolved scope label passed to baseline application.
+        scan_scope: Only full-project coverage allows unmatched reviews to count as resolved.
         declaration_position: Resolver giving the declaration position each finding is named by.
         changed: Optional changed-region set; when active, unchanged occurrences spend reviewed counts before changed ones.
 

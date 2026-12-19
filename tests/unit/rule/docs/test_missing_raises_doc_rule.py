@@ -1,3 +1,9 @@
+"""Check when a documented function needs a Raises section.
+
+The rule follows explicit raises through local handlers and treats uncertain exception matches as possible failures for the caller.
+The tests also check which functions the rule covers and how it shares the result of a body scan.
+"""
+
 import ast
 
 import pytest
@@ -115,6 +121,39 @@ def test_escaping_raise_still_requires_documentation(body: str) -> None:
         None. The caller still needs a documented failure mode.
     """
     source = f'def total():\n    """Compute the total."""\n    {body}\n'
+    findings = MissingRaisesDocRule().analyse(make_unit(source), default_ctx())
+    assert [finding.symbol for finding in findings] == ["total"]
+
+
+@pytest.mark.parametrize(
+    ("preamble", "parameters", "raised", "caught"),
+    [
+        ("class TimeoutError(Exception): pass", "", "TimeoutError", "OSError"),
+        ("from custom import ValueError", "", "ValueError", "Exception"),
+        ("", "Exception=KeyError", "ValueError", "Exception"),
+        ("BaseException = KeyError", "", "ValueError", "BaseException"),
+    ],
+)
+def test_shadowed_exception_names_do_not_prove_inheritance(preamble: str, parameters: str, raised: str, caught: str) -> None:
+    """Require a Raises section when a parameter or module binding makes a built-in exception match uncertain.
+
+    Args:
+        preamble: Module bindings visible in the function.
+        parameters: Function parameters that may shadow an exception type.
+        raised: Name of the raised exception.
+        caught: Name used in the handler.
+
+    Returns:
+        None. Each function still needs to document a possible escaping exception.
+    """
+    source = f'''{preamble}
+def total({parameters}):
+    """Compute the total."""
+    try:
+        raise {raised}()
+    except {caught}:
+        pass
+'''
     findings = MissingRaisesDocRule().analyse(make_unit(source), default_ctx())
     assert [finding.symbol for finding in findings] == ["total"]
 

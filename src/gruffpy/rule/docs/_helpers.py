@@ -1,7 +1,7 @@
-"""Shared helpers for documentation-pillar rules.
+"""Share the checks that decide which documentation a Python declaration needs.
 
-Owns public-vs-private scope, property accessor detection, parameter-name extraction, and test-path recognition for ``docs.*`` rules.
-Lives beside the documentation rules so their policy stays separate from general Python dynamism helpers.
+The documentation rules use these helpers to select callables, read signatures and recognize property methods and test files.
+The missing-docstring and missing-Raises checks share one analysis of which explicit raises may reach the caller.
 """
 
 import ast
@@ -10,10 +10,13 @@ from collections.abc import Iterator
 
 from gruffpy.rule.context import RuleContext
 from gruffpy.rule.definition import RuleDefinition
+from gruffpy.rule.security._security_node_helper import scope_bound_names, scope_nodes
+from gruffpy.rule.size._lines import parent_chain
 
 EVERY_CALLABLE_OPTION = "everyCallable"
 """Rule option that widens a docs rule to every callable; each rule's ``default_options`` sets its own default."""
 _RAISE_CACHE_ATTR = "_gruffpy_has_raise_in_body"
+_BINDINGS_CACHE_ATTR = "_gruffpy_exception_bindings"
 
 
 def every_callable_enabled(context: RuleContext, definition: RuleDefinition) -> bool:
@@ -295,6 +298,28 @@ def _own_scope_raises(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
     return False
 
 
+def _shadows_builtin(name: ast.Name) -> bool:
+    """Check for bindings that make a built-in exception name uncertain.
+
+    Args:
+        name: An exception reference in a raise or except clause.
+
+    Returns:
+        True if an enclosing function or module binds the name or contains a wildcard import. The check ignores statement order.
+    """
+    for scope in reversed(parent_chain(name)):
+        # Class attributes are not lexical bindings inside methods.
+        if not isinstance(scope, ast.FunctionDef | ast.AsyncFunctionDef | ast.Module):
+            continue
+        bindings = getattr(scope, _BINDINGS_CACHE_ATTR, None)
+        if bindings is None:
+            bindings = scope_bound_names(scope_nodes(scope))
+            setattr(scope, _BINDINGS_CACHE_ATTR, bindings)
+        if name.id in bindings or "*" in bindings:
+            return True
+    return False
+
+
 def _handles_raise(handler: ast.expr | None, raised: ast.expr | None) -> bool:
     """Match explicit exception names and known built-in subclasses without importing the scanned module.
 
@@ -319,13 +344,16 @@ def _handles_raise(handler: ast.expr | None, raised: ast.expr | None) -> bool:
         return isinstance(handler, ast.Name) and isinstance(exception, ast.Name) and handler.id == exception.id
     if not isinstance(handler, ast.Name):
         return False
+    # An exact name match needs no inheritance check. A shadowed handler could refer to a narrower type, even if named BaseException.
+    if isinstance(exception, ast.Name) and handler.id == exception.id:
+        return True
+    if _shadows_builtin(handler):
+        return False
     if handler.id == "BaseException":
         return True
 
-    if not isinstance(exception, ast.Name):
+    if not isinstance(exception, ast.Name) or _shadows_builtin(exception):
         return False
-    if handler.id == exception.id:
-        return True
     caught_type = vars(builtins).get(handler.id)
     raised_type = vars(builtins).get(exception.id)
     return (

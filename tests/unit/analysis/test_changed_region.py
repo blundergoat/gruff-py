@@ -276,10 +276,10 @@ def test_symbol_scope_keeps_findings_for_deletion_only_hunk() -> None:
 
 
 def test_metadata_only_changes_select_surviving_files_without_inventing_lines() -> None:
-    """Review a changed mode, rename, copy or empty addition even when Git supplies no line numbers.
+    """Check which files survive metadata-only changes, including empty file additions and deletions.
 
     Returns:
-        None. Checks the selected filenames and whole-file scope of an empty addition.
+        None. Mode changes have no changed lines. Renames, copies and empty additions select whole files, and deletions select nothing.
     """
     patch = (
         "diff --git a/run b/tool.py b/run b/tool.py\nold mode 100644\nnew mode 100755\n"
@@ -287,6 +287,7 @@ def test_metadata_only_changes_select_surviving_files_without_inventing_lines() 
         "diff --git a/old.txt b/b/copied.py\nsimilarity index 100%\ncopy from old.txt\ncopy to b/copied.py\n"
         "diff --git a/new.py b/new.py\nnew file mode 100644\nindex 0000000..e69de29\n"
         "diff --git a/gone.py b/gone.py\ndeleted file mode 100644\nindex e69de29..0000000\n"
+        "diff --git a/empty.py b/empty.py\ndeleted file mode 100644\nindex 473a0f4..0000000\n"
     )
     validate_stdin_patch(patch)
     changed = parse_unified_diff("stdin", patch)
@@ -583,6 +584,11 @@ def test_stdin_accepts_suppressed_blank_context_and_format_patch_footer() -> Non
         "--- a/other.py\n",
         "--- a/other.py\n+++ b/other.py\n",
         "diff --git a/other.py b/other.py\nindex 123..456 100644\n",
+        "diff --git a/other.py b/other.py\nnew file mode 100644\nindex 0000000..12ab345\n",
+        "diff --git a/other.py b/other.py\ndeleted file mode 100644\nindex 12ab345..0000000\n",
+        "diff --git a/other.py b/other.py\nindex 123..456 100644\nGIT binary patch\n",
+        "diff --git a/other.py b/other.py\nGIT binary patch\nliteral 12\n",
+        "diff --git a/other.py b/other.py\nGIT binary patch\nliteral 12\nKcmZQzU|?Wi00961\n",
         "--- a/other.py\n+++ b/other.py\ndiff --git a/third.py b/third.py\nold mode 100644\nnew mode 100755\n",
     ],
 )
@@ -776,6 +782,93 @@ def test_nested_stdin_patches_resolve_relative_no_relative_blobs_and_ties(tmp_pa
     # Hyphen-prefixed Git refs are rejected before invoking git diff.
     with pytest.raises(ValueError, match="cannot start with"):
         changed_regions_from_git(tmp_path, "--ext-diff", ())
+
+
+def test_stdin_relative_patch_from_parent_of_selected_package(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Resolve both Git path formats when the scan selects a package below the launch directory.
+
+    Args:
+        tmp_path: Repository with work/pkg/ and an unrelated file at work/other.py.
+        monkeypatch: Runs the scan from work/, one level above the selected package.
+
+    Returns:
+        None. Both patches keep the edited line and the whole new file in pkg/ while excluding other.py.
+    """
+    launch = tmp_path / "work"
+    pkg = launch / "pkg"
+    pkg.mkdir(parents=True)
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+    (pkg / "app.py").write_text("value = 1\n")
+    subprocess.run(["git", "add", "."], cwd=tmp_path, check=True)
+    (pkg / "app.py").write_text("value = 2\n")
+    (pkg / "added.py").write_text("new = 1\n")
+    (launch / "other.py").write_text("other = 1\n")
+    monkeypatch.chdir(launch)
+    subprocess.run(["git", "add", "-N", "."], check=True)
+    for option in ("--relative", "--no-relative"):
+        patch = subprocess.run(["git", "diff", option], check=True, capture_output=True).stdout
+        changed = changed_regions_from_stdin(pkg, patch)
+        assert changed.changed_files == ("added.py", "app.py")
+        assert changed.ranges_by_file["app.py"] == (LineRange(1, 1),)
+        assert changed.whole_files == {"added.py"}
+
+
+@pytest.mark.parametrize("evidence", ["crlf", "sha256-index", "custom-filter"])
+def test_stdin_blob_evidence_breaks_filename_tie(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, evidence: str) -> None:
+    """Identify the changed file by content when both candidate directories contain app.py.
+
+    Args:
+        tmp_path: Repository with duplicate filenames.
+        monkeypatch: Enters the nested package.
+        evidence: Which of the normalized file, staged SHA-256 blob or raw file matches the patch.
+
+    Returns:
+        None. The nested file wins over a same-named file at the repository root.
+    """
+    pkg = tmp_path / "pkg"
+    pkg.mkdir()
+    options = ["--object-format=sha256"] if evidence == "sha256-index" else []
+    init = subprocess.run(["git", "init", "-q", *options], cwd=tmp_path, capture_output=True)
+    if options and init.returncode:
+        pytest.skip("This Git does not support SHA-256 repositories")
+    assert init.returncode == 0, init.stderr
+    (tmp_path / ".gitattributes").write_text("*.py text eol=lf\n")
+    (tmp_path / "app.py").write_bytes(b"root = 1\n")
+    target = pkg / "app.py"
+    target.write_bytes(b"value = 1\n")
+    subprocess.run(["git", "add", "."], cwd=tmp_path, check=True)
+    monkeypatch.chdir(pkg)
+    target.write_bytes(b"value = 2\r\n" if evidence == "crlf" else b"value = 2\n")
+    patch = subprocess.run(["git", "diff", "--relative"], check=True, capture_output=True).stdout
+    if evidence == "sha256-index":
+        subprocess.run(["git", "add", "app.py"], check=True)
+        # Leave the patch contents only in the index so a disk match cannot hide a missed SHA-256 lookup.
+        target.write_bytes(b"value = 3\n")
+    elif evidence == "custom-filter":
+        # A missing required clean driver makes filtered hashing fail. Raw evidence must still be available.
+        (pkg / ".gitattributes").write_text("app.py filter=missing\n")
+        subprocess.run(["git", "config", "filter.missing.required", "true"], check=True)
+    assert changed_regions_from_stdin(pkg, patch).changed_files == ("app.py",)
+
+
+def test_stdin_ignores_files_below_a_linked_directory(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep a symlinked parent from supplying launch-directory evidence.
+
+    Args:
+        tmp_path: Repository with a nested path linked to a sibling directory.
+        monkeypatch: Runs the scan in the nested package.
+
+    Returns:
+        None. A rename into the link cannot select files inside the package.
+    """
+    pkg = tmp_path / "pkg"
+    pkg.mkdir()
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+    (tmp_path / "app.py").write_text("value = 1\n")
+    (pkg / "link").symlink_to(tmp_path, target_is_directory=True)
+    monkeypatch.chdir(pkg)
+    patch = "diff --git a/old.py b/link/app.py\nsimilarity index 100%\nrename from old.py\nrename to link/app.py\n"
+    assert changed_regions_from_stdin(pkg, patch).changed_files == ()
 
 
 def test_stdin_subdir_relative_patch_resolves_against_launch_directory(
