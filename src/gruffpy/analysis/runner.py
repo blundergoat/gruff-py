@@ -55,6 +55,7 @@ from gruffpy.rule.context import RuleContext
 from gruffpy.rule.dead_code.exported_but_unreferenced_rule import ExportedButUnreferencedRule
 from gruffpy.rule.project_rule import ProjectRuleProtocol
 from gruffpy.rule.registry import RuleRegistry
+from gruffpy.rule_ids import canonical_rule_id
 from gruffpy.scoring.score_calculator import ScoreCalculator
 from gruffpy.scoring.score_report import ScoreReport
 from gruffpy.source.discovery import SourceDiscovery, SourceDiscoveryResult
@@ -126,6 +127,7 @@ def run_analysis(request: AnalysisRunRequest) -> AnalysisReport:
     Returns:
         Fully-populated report ready to be handed to a reporter.
     """
+    request = _resolve_rule_aliases(request)
     registry = RuleRegistry.defaults()
     config, config_loaded_from, diagnostics, config_warnings = _load_analysis_config(
         project_root=request.project_root,
@@ -406,6 +408,27 @@ def _active_security_pillars(config: AnalysisConfig, registry: RuleRegistry) -> 
     if not pillars:
         raise ConfigError("Execution selectors leave no rules enabled for --profile security.")
     return pillars
+
+
+def _resolve_rule_aliases(request: AnalysisRunRequest) -> AnalysisRunRequest:
+    """Resolve both sets of CLI filters before execution and display validate their IDs separately.
+
+    Args:
+        request: Scan options from the CLI, hook or dashboard.
+
+    Returns:
+        Request whose filters use the same IDs as the findings they select.
+    """
+    return replace(
+        request,
+        execution_include_rules=tuple(map(canonical_rule_id, request.execution_include_rules)),
+        execution_exclude_rules=tuple(map(canonical_rule_id, request.execution_exclude_rules)),
+        display_filter=replace(
+            request.display_filter,
+            include_rules=tuple(map(canonical_rule_id, request.display_filter.include_rules)),
+            exclude_rules=tuple(map(canonical_rule_id, request.display_filter.exclude_rules)),
+        ),
+    )
 
 
 def _with_execution_selectors(config: AnalysisConfig, request: AnalysisRunRequest, registry: RuleRegistry) -> AnalysisConfig:

@@ -24,6 +24,7 @@ from gruffpy.finding.fail_threshold import FailThreshold
 from gruffpy.finding.pillar import Pillar
 from gruffpy.finding.rule_tier import RuleTier
 from gruffpy.finding.severity import Severity
+from gruffpy.rule_ids import canonical_rule_id
 from gruffpy.suppression.parser import retired_rule_release
 
 VALID_TOP_LEVEL_KEYS = frozenset(
@@ -607,6 +608,9 @@ class ConfigLoader:
             value = selection.get(key, [])
             if not isinstance(value, list) or not all(isinstance(x, str) for x in value):
                 raise ConfigError(f"[tool.gruff-py.selection].{key} must be a list of strings.")
+        selection = dict(selection)
+        for key in ("rules", "excludeRules"):
+            selection[key] = [canonical_rule_id(rule_id) for rule_id in selection.get(key, [])]
         _validate_selection_values(config, selection)
         return config.with_rule_selection(
             RuleSelection(
@@ -636,7 +640,9 @@ class ConfigLoader:
         for rule_id, rule_section in rules.items():
             if not isinstance(rule_section, dict):
                 raise ConfigError(f'[tool.gruff-py.rules."{rule_id}"] must be a table.')
-            if rule_id not in config.rules:
+            # Use the current ID for settings and keep the user's spelling in config diagnostics.
+            current_id = canonical_rule_id(rule_id)
+            if current_id not in config.rules:
                 retired_in = retired_rule_release(rule_id)
                 # migrate-config leaves a retired rule's section in place, so its hint would send the user in a circle.
                 if retired_in is not None:
@@ -652,12 +658,12 @@ class ConfigLoader:
                         MIGRATION_HINT,
                     )
                 continue
-            rule_settings = config.rules[rule_id]
+            rule_settings = config.rules[current_id]
             section = self._sanitised_rule_section(rule_id, rule_section, rule_settings)
             override = _severity_threshold(rule_id, rule_settings, section)
             severity_threshold = override if override is not None else rule_settings.severity_threshold
             config = config.with_rule_settings(
-                rule_id,
+                current_id,
                 RuleSettings(
                     enabled=_is_rule_enabled(rule_settings, section),
                     thresholds=(dict(rule_settings.thresholds) if override is not None else _merged_thresholds(rule_id, rule_settings, section)),

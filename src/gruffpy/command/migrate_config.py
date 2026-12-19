@@ -18,6 +18,7 @@ from gruffpy.config.exceptions import ConfigError
 from gruffpy.config.rule_settings import RuleSettings
 from gruffpy.config.yaml_loader import load_gruff_py_yaml
 from gruffpy.rule.registry import RuleRegistry
+from gruffpy.rule_ids import canonical_rule_id
 
 _TOML_GUIDANCE = (
     "migrate-config rewrites YAML configs only. For pyproject.toml "
@@ -200,10 +201,11 @@ def _migrate_document(
         for rule_id, section in rules.items():
             if not isinstance(section, dict):
                 continue
-            if rule_id not in defaults.rules:
+            settings = defaults.rules.get(canonical_rule_id(rule_id))
+            if settings is None:
                 notes.append(f"rules.{rule_id}: unknown rule id, left as-is (analysis warns about it)")
                 continue
-            changes.extend(_migrate_rule_section(rule_id, section, defaults.rules[rule_id]))
+            changes.extend(_migrate_rule_section(rule_id, section, settings))
     return migrated, changes, notes
 
 

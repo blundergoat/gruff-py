@@ -21,6 +21,7 @@ from gruffpy.parser.analysis_unit import AnalysisUnit
 from gruffpy.rule.context import RuleContext
 from gruffpy.rule.project_rule import ProjectRuleProtocol
 from gruffpy.rule.rule import Rule, SourceTextRule
+from gruffpy.rule_ids import canonical_rule_id
 
 if TYPE_CHECKING:
     from concurrent.futures import Future, ProcessPoolExecutor
@@ -149,15 +150,15 @@ class RuleRegistry:
         return list(self._rules.values())
 
     def has(self, rule_id: str) -> bool:
-        """Return whether a rule id is registered.
+        """Check whether a current ID or an input alias resolves to a registered rule.
 
         Args:
             rule_id: Rule identifier to check.
 
         Returns:
-            True when the registry contains the rule id.
+            True when the registry contains the corresponding rule.
         """
-        return rule_id in self._rules
+        return canonical_rule_id(rule_id) in self._rules
 
     def get(self, rule_id: str) -> RuleLike:
         """Return a registered rule by id.
@@ -171,9 +172,10 @@ class RuleRegistry:
         Raises:
             KeyError: If the rule id is unknown.
         """
-        if rule_id not in self._rules:
+        current_id = canonical_rule_id(rule_id)
+        if current_id not in self._rules:
             raise KeyError(f'Unknown rule id "{rule_id}".')
-        return self._rules[rule_id]
+        return self._rules[current_id]
 
     def enabled_rules(self, config: AnalysisConfig) -> list[RuleLike]:
         """Return rules enabled by the current analysis configuration.

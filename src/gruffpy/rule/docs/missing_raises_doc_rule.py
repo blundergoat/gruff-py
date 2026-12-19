@@ -1,9 +1,7 @@
 """``docs.missing-raises-doc`` - documented function that raises but lacks a Raises section.
 
-Checks public functions and, while the ``everyCallable`` option is on, as it is
-by default, underscore-private functions and methods too. Walks the body for
-``raise`` statements, stopping at nested function/lambda boundaries (those
-raises belong to the nested scope).
+Checks public functions and, by default, private functions and methods too.
+Only explicit raises that can escape the call need documentation. Nested functions have their own checks.
 """
 
 import ast
@@ -65,7 +63,7 @@ class MissingRaisesDocRule(Rule):
             context: Rule context whose everyCallable option includes underscore-private functions.
 
         Returns:
-            Findings for in-scope functions with an explicit raise and a parseable docstring missing raises entries.
+            Findings for in-scope functions with a potentially escaping raise and a parseable docstring missing raises entries.
             Empty when the tree is absent or no function matches.
         """
         if unit.tree is None:
@@ -133,8 +131,8 @@ def _should_skip_raises_doc_check(node: FunctionNode, *, every_callable: bool) -
         every_callable: Whether the rule's everyCallable option is on, bringing underscore-private names into scope.
 
     Returns:
-        True when is_in_documentation_scope rejects the name, the function is an overload stub, it is a property setter or deleter, or
-        has_raise_in_body finds no raise statement outside nested functions and lambdas; False when the rule should go on to read the docstring.
+        True for excluded names, overloads, property setters and deleters, or functions without a potentially escaping raise.
+        False when the rule should read the docstring.
     """
     return (
         not is_in_documentation_scope(node.name, every_callable=every_callable)

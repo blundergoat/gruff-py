@@ -266,7 +266,7 @@ def _missing_docstring_message(node: FunctionNode, symbol: str) -> str:
         symbol: Qualified symbol rendered in the developer-facing message.
 
     Returns:
-        Human-readable prompt listing intent, non-private parameters, Returns/Yields when applicable, and Raises when the body raises.
+        Human-readable prompt listing intent, non-private parameters, Returns/Yields when applicable, and Raises for exceptions that may escape.
     """
     wanted = ["a brief intent description"]
     parameters = [name for name in signature_param_names(node) if not name.startswith("_")]
@@ -279,7 +279,7 @@ def _missing_docstring_message(node: FunctionNode, symbol: str) -> str:
         wanted.append("a Yields section")
     elif _returns_documentable_value(node):
         wanted.append("a Returns section")
-    # Ask for Raises only when the function body contains an explicit `raise` statement.
+    # A locally handled exception adds no obligation to the caller.
     if has_raise_in_body(node):
         wanted.append("a Raises section")
     listed = wanted[0] if len(wanted) == 1 else f"{', '.join(wanted[:-1])} and {wanted[-1]}"

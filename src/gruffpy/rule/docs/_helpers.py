@@ -5,6 +5,7 @@ Lives beside the documentation rules so their policy stays separate from general
 """
 
 import ast
+import builtins
 from collections.abc import Iterator
 
 from gruffpy.rule.context import RuleContext
@@ -248,16 +249,15 @@ def has_return_annotation(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
 
 
 def has_raise_in_body(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
-    """Return whether a function body contains a direct raise statement.
+    """Check whether an explicit raise can reach the caller.
 
-    Walks control-flow blocks but stops at nested function/lambda boundaries so a wrapped helper's raise does not trigger the outer rule.
-    The answer is stored on the function node, so the docs rules that ask about one function walk its body once.
+    The missing-docstring and missing-Raises checks share the answer so their advice agrees and they walk the body only once.
 
     Args:
         fn: Function node whose body should be inspected; later changes to its body do not refresh the stored answer.
 
     Returns:
-        True when a raise appears outside nested functions and lambdas, including inside a nested class body. False otherwise.
+        True for an escaping raise or an uncertain match. False when every explicit raise is handled locally or there are none.
     """
     cached = getattr(fn, _RAISE_CACHE_ATTR, None)
     if isinstance(cached, bool):
@@ -268,23 +268,72 @@ def has_raise_in_body(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
 
 
 def _own_scope_raises(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
-    """Walk a function body for a raise statement, stopping at nested functions and lambdas.
+    """Track the handlers protecting each statement without recursing into deeply nested expressions.
 
     Args:
         fn: Function node whose body should be inspected.
 
     Returns:
-        True at the first raise outside nested functions and lambdas, including inside a nested class body; False when there is none.
+        True at the first raise without a matching handler, including raises in class bodies executed during the call.
     """
-    stack: list[ast.AST] = list(fn.body)
+    stack: list[tuple[ast.AST, tuple[ast.ExceptHandler, ...]]] = [(stmt, ()) for stmt in fn.body]
     while stack:
-        node = stack.pop()
+        node, handlers = stack.pop()
         if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda):
             continue
         if isinstance(node, ast.Raise):
-            return True
-        stack.extend(ast.iter_child_nodes(node))
+            if not any(_handles_raise(handler.type, node.exc) for handler in handlers):
+                return True
+            continue
+        if isinstance(node, ast.Try | ast.TryStar):
+            # Only the try body is protected here. A rethrow or a failure in else or finally can still reach an outer handler.
+            protected = (*node.handlers, *handlers)
+            stack.extend((stmt, protected) for stmt in node.body)
+            stack.extend((child, handlers) for child in (*node.handlers, *node.orelse, *node.finalbody))
+            continue
+        stack.extend((child, handlers) for child in ast.iter_child_nodes(node))
     return False
+
+
+def _handles_raise(handler: ast.expr | None, raised: ast.expr | None) -> bool:
+    """Match explicit exception names and known built-in subclasses without importing the scanned module.
+
+    Args:
+        handler: Exception type or tuple in an except clause. None means a bare except.
+        raised: Exception expression, or None for a rethrow.
+
+    Returns:
+        True for a catch-all, an exact name or a proven built-in match. Unknown inheritance leaves the documentation check active.
+    """
+    if handler is None:
+        return True
+    if isinstance(handler, ast.Tuple):
+        return any(_handles_raise(item, raised) for item in handler.elts)
+    exception = raised.func if isinstance(raised, ast.Call) else raised
+    if isinstance(handler, ast.Attribute):
+        # Match the entire dotted name. Two libraries can both define InvalidStateError.
+        while isinstance(handler, ast.Attribute) and isinstance(exception, ast.Attribute):
+            if handler.attr != exception.attr:
+                return False
+            handler, exception = handler.value, exception.value
+        return isinstance(handler, ast.Name) and isinstance(exception, ast.Name) and handler.id == exception.id
+    if not isinstance(handler, ast.Name):
+        return False
+    if handler.id == "BaseException":
+        return True
+
+    if not isinstance(exception, ast.Name):
+        return False
+    if handler.id == exception.id:
+        return True
+    caught_type = vars(builtins).get(handler.id)
+    raised_type = vars(builtins).get(exception.id)
+    return (
+        isinstance(caught_type, type)
+        and issubclass(caught_type, BaseException)
+        and isinstance(raised_type, type)
+        and issubclass(raised_type, caught_type)
+    )
 
 
 def _decorator_name(decorator: ast.AST) -> str:

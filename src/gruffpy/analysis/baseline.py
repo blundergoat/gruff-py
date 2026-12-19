@@ -15,7 +15,7 @@ import os
 import tempfile
 from collections.abc import Callable, Sequence
 from contextlib import suppress
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -25,11 +25,13 @@ from gruffpy.finding.baseline_identity import (
     TOOL_LANGUAGE,
     BaselineIdentityError,
     FindingIdentity,
+    compute_identity_for,
     finding_identities,
     is_baseline_eligible,
     normalise_measured_values,
 )
 from gruffpy.finding.finding import Finding
+from gruffpy.rule_ids import LEGACY_ERROR_SUPPRESSION, WIDE_EXCEPTION_SUPPRESSION, canonical_rule_id
 
 DEFAULT_BASELINE_FILENAME = "gruff-baseline.json"
 
@@ -150,7 +152,7 @@ class BaselineEntry:
         return cls(
             identity=identity,
             count=count,
-            rule_id=_optional_text(row, "ruleId"),
+            rule_id=canonical_rule_id(_optional_text(row, "ruleId")),
             path=_optional_text(row, "path"),
             subject=_optional_text(row, "subject"),
         )
@@ -669,17 +671,18 @@ def apply_baseline(
 
     identities = _identities_or_error(findings, declaration_position)
     groups = _group_by_identity(findings, identities)
-    statuses = _classify(findings, identities, groups, baseline.by_identity(), is_in_changed_region=is_in_changed_region)
+    reviews = _reviews_by_current_identity(baseline, groups)
+    statuses = _classify(findings, identities, groups, reviews, is_in_changed_region=is_in_changed_region)
     retained_findings, counts = _partition(findings, statuses)
     # A partial scan can miss findings outside its scope, so only a full scan counts unmatched reviews as resolved.
-    resolved_entries, resolved_occurrences = _resolved_surplus(baseline, groups, statuses) if scan_scope == "full-project" else ((), 0)
+    resolved_entries, resolved_occurrences = _resolved_surplus(reviews, groups, statuses) if scan_scope == "full-project" else ((), 0)
 
     return BaselineApplyResult(
         findings=retained_findings,
         report=BaselineReport(
             path=baseline.path,
             generated=False,
-            total_entries=len(baseline.entries),
+            total_entries=len(reviews),
             suppressed_findings=counts["unchanged"],
             stale_evaluation=scan_scope,
             stale_entries=resolved_entries,
@@ -804,6 +807,29 @@ def _group_by_identity(findings: Sequence[Finding], identities: Sequence[Finding
     return groups
 
 
+def _reviews_by_current_identity(baseline: BaselineData, groups: dict[str, _IdentityGroup]) -> dict[str, BaselineEntry]:
+    """Match saved reviews across the Python rule rename without editing the user's baseline.
+
+    A v3 identity includes the rule ID. The saved path and subject are optional, so reconstruct the old identity from each live group.
+
+    Args:
+        baseline: Reviewed counts read from the Python baseline.
+        groups: Current findings grouped by identity.
+
+    Returns:
+        Reviews keyed by current identity. If both spellings occur, the current review takes precedence so the same count cannot be spent twice.
+    """
+    entries = baseline.by_identity()
+    for identity, group in groups.items():
+        if group.rule_id != WIDE_EXCEPTION_SUPPRESSION:
+            continue
+        old_identity = compute_identity_for(TOOL_LANGUAGE, LEGACY_ERROR_SUPPRESSION, group.path, group.subjects[0])
+        previous = entries.pop(old_identity, None)
+        if previous is not None:
+            entries.setdefault(identity, replace(previous, identity=identity))
+    return entries
+
+
 def _classify(
     findings: Sequence[Finding],
     identities: Sequence[FindingIdentity | None],
@@ -891,14 +917,14 @@ def _partition(findings: Sequence[Finding], statuses: Sequence[str]) -> tuple[li
 
 
 def _resolved_surplus(
-    baseline: BaselineData,
+    reviews: dict[str, BaselineEntry],
     groups: dict[str, _IdentityGroup],
     statuses: Sequence[str],
 ) -> tuple[tuple[BaselineEntry, ...], int]:
     """Count reviewed occurrences that disappeared, leaving collided identities unresolved.
 
     Args:
-        baseline: Reviewed rows against which the full scan's remaining debt is compared.
+        reviews: The same reviewed counts used to classify the live findings, including any rule ID aliases.
         groups: Live occurrences grouped by identity; an absent group means no occurrences remain.
         statuses: Classifications indexed by each group's occurrence indexes, used to skip collisions.
 
@@ -907,7 +933,7 @@ def _resolved_surplus(
     """
     resolved: list[BaselineEntry] = []
     occurrences = 0
-    for entry in baseline.entries:
+    for entry in reviews.values():
         group = groups.get(entry.identity)
         # A collided identity is already accounted for by its collision; counting it resolved would double-report it.
         if group is not None and statuses[group.indexes[0]] == "collision":
@@ -1016,7 +1042,8 @@ def _accepted_by_legacy(rows: tuple[dict[str, Any], ...], findings: Sequence[Fin
         # A file-level measurement can grow while describing the same reviewed problem.
         if symbol is None and message is not None:
             message = normalise_measured_values(message)
-        key = (_row_text(row, "ruleId"), _row_text(row, "file") or _row_text(row, "filePath"), symbol, message)
+        rule_id = _row_text(row, "ruleId")
+        key = (canonical_rule_id(rule_id) if rule_id else None, _row_text(row, "file") or _row_text(row, "filePath"), symbol, message)
         reviews_by_key[key] = reviews_by_key.get(key, 0) + 1
 
     accepted = exact_matches
@@ -1064,6 +1091,10 @@ def _exact_legacy_matches(rows: tuple[dict[str, Any], ...], findings: list[Findi
     # Match unchanged findings first so a weaker match cannot use their reviews.
     for finding in findings:
         matches = by_fingerprint.get((finding.rule_id, finding.file_path, finding.fingerprint()))
+        # A 0.5 fingerprint includes the original ID. Match it before a less specific row can spend this review on a different occurrence.
+        if not matches and finding.rule_id == WIDE_EXCEPTION_SUPPRESSION:
+            previous = replace(finding, rule_id=LEGACY_ERROR_SUPPRESSION)
+            matches = by_fingerprint.get((previous.rule_id, previous.file_path, previous.fingerprint()))
         # Spending one row leaves other occurrences available for separate review.
         if matches:
             spent.add(matches.pop())

@@ -11,10 +11,17 @@ All notable changes to `gruff-py`, in [Keep a Changelog](https://keepachangelog.
 
 ### Changed
 
+- BREAKING: Python reports now use `security.wide-exception-suppression` to distinguish this rule from PHP's `security.error-suppression`.
+  Update report filters that read Python output. Existing CLI options, configurations, suppressions and baselines still accept the old ID.
+- `docs.stale-param-doc` now reports medium confidence. A hook set to require high confidence no longer blocks on these warnings.
 - `gruff-py init` no longer seeds `.github/` into `paths.ignore`, so GitHub Actions workflow security rules run on newly initialized projects. Existing `paths.ignore` entries stay preserved on `init --force`.
 
 ### Fixed
 
+- `docs.stale-param-doc` accepts options passed through `**kwargs` and ordinary parameters named `cls` or `self` on module functions.
+- Test functions and classes can share a file without a naming warning. Mixed function styles now produce just one finding.
+- Documentation checks no longer ask for a Raises section when a local handler catches the exception.
+- `docs.todo-density` counts markers in Python comments and ignores strings and identifiers.
 - `analyse --diff -` and `hook --diff -` now resolve both nested `--relative` and `--no-relative` Git diffs (with ties resolving to repo root) and analyse pure rename-only destinations whole-file.
 
 ## v0.7.0 - 2026-12-12

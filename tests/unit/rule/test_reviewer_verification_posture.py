@@ -28,7 +28,7 @@ _SECURITY_POSTURE: dict[str, Posture] = {
     "security.dependency-local-path": (True, "warning", "high"),
     "security.dependency-url-reference": (True, "warning", "high"),
     "security.disabled-ssl-verification": (True, "error", "high"),
-    "security.error-suppression": (True, "advisory", "medium"),
+    "security.wide-exception-suppression": (True, "advisory", "medium"),
     "security.extract-compact-user-input": (True, "warning", "medium"),
     "security.flask-debug-enabled": (True, "error", "high"),
     "security.github-actions-broad-permissions": (True, "warning", "high"),

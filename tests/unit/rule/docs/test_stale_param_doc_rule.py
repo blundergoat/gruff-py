@@ -1,3 +1,5 @@
+import pytest
+
 from gruffpy.rule.docs.stale_param_doc_rule import StaleParamDocRule
 from tests.unit.rule.docs._helpers import default_ctx, make_unit
 
@@ -74,3 +76,95 @@ def test_kwargs_documented_with_double_star_does_not_fire():
     """
     src = 'def f(**opts):\n    """Configure.\n\n    Args:\n        **opts: keyword options.\n    """\n    return opts\n'
     assert StaleParamDocRule().analyse(make_unit(src), default_ctx()) == []
+
+
+@pytest.mark.parametrize("parameter", ["cls", "self"])
+def test_module_function_can_document_its_first_argument(parameter: str) -> None:
+    """Keep real parameters even when their names resemble method receivers.
+
+    Args:
+        parameter: First argument of the module function.
+
+    Returns:
+        None. Checks the declared name against its own documentation.
+    """
+    source = f'def register({parameter}):\n    """Register a handler.\n\n    :param {parameter}: Handler to register.\n    """\n'
+    assert StaleParamDocRule().analyse(make_unit(source), default_ctx()) == []
+
+
+@pytest.mark.parametrize(
+    "body", ['return options.pop("erase", False)', "return stream.write(**options)", 'return write(options.pop("erase"), **options)']
+)
+def test_documented_keyword_option_is_allowed(body: str) -> None:
+    """Allow keys read directly and keys passed to a callee with an unknown signature.
+
+    Args:
+        body: Statement that receives the options.
+
+    Returns:
+        None. Checks that the rule leaves the option documented.
+    """
+    source = f'''def write(clear): pass
+
+def rewrite(**options):
+    """Update the line.
+
+    :param erase: Clear the previous line.
+    """
+    {body}
+'''
+    assert StaleParamDocRule().analyse(make_unit(source), default_ctx()) == []
+
+
+@pytest.mark.parametrize(
+    ("binding", "parameter", "callee"),
+    [
+        ("write = print", "", "write"),
+        ("from builtins import print as write", "", "write"),
+        ("", "cls, ", "cls"),
+    ],
+)
+def test_wrapper_leaves_options_alone_when_the_callee_is_ambiguous(binding: str, parameter: str, callee: str) -> None:
+    """A replacement callable can accept keywords that the original function did not declare.
+
+    Args:
+        binding: Module statement that replaces the function, or empty for a parameter that shadows it.
+        parameter: Wrapper parameter that supplies the callable, if any.
+        callee: Name used for both the original function and the forwarded call.
+
+    Returns:
+        None. The rule cannot conclude that the end option is obsolete.
+    """
+    source = f'''def {callee}(amount): pass
+{binding}
+
+def show({parameter}**options):
+    """Write a value.
+
+    :param end: Line ending.
+    """
+    return {callee}(**options)
+'''
+    assert StaleParamDocRule().analyse(make_unit(source), default_ctx()) == []
+
+
+def test_wrapper_checks_keywords_against_closed_signature() -> None:
+    """Keep the amount option but report the obsolete name from the same wrapper.
+
+    Returns:
+        None. Checks which entry the user is asked to correct and the confidence of that finding.
+    """
+    source = '''def invoice(*, amount):
+    return amount
+
+def charge(**options):
+    """Return the invoice charge.
+
+    :param amount: Charge in cents.
+    :param total: Previous name for the charge.
+    """
+    return invoice(**options)
+'''
+    findings = StaleParamDocRule().analyse(make_unit(source), default_ctx())
+    assert [item.metadata["parameter"] for item in findings] == ["total"]
+    assert findings[0].confidence.value == "medium"

@@ -1,13 +1,7 @@
-"""``security.error-suppression`` - wide-exception suppression patterns.
+"""Flag broad exception suppression in suppress() calls and except tuples.
 
-Catches:
-
-- ``contextlib.suppress(Exception)`` / ``suppress(BaseException)``
-- ``try: ... except (Exception, BaseException): ...`` - tuple of wide types
-
-Distinct from ``security.silent-except``: that rule needs a pass-only body;
-this rule fires on the *type* shape regardless of body, because catching
-``Exception``/``BaseException`` is itself a smell.
+The rule checks for Exception and BaseException even when a handler logs the failure.
+The separate security.silent-except rule checks what the handler does.
 """
 
 import ast
@@ -23,6 +17,7 @@ from gruffpy.rule.context import RuleContext
 from gruffpy.rule.definition import RuleDefinition
 from gruffpy.rule.rule import Rule
 from gruffpy.rule.security._security_node_helper import call_target_name
+from gruffpy.rule_ids import WIDE_EXCEPTION_SUPPRESSION
 
 _WIDE: frozenset[str] = frozenset({"Exception", "BaseException"})
 _SOURCE_NEEDLES: tuple[str, ...] = ("Exception", "BaseException")
@@ -31,7 +26,7 @@ _SOURCE_NEEDLES: tuple[str, ...] = ("Exception", "BaseException")
 class ErrorSuppressionRule(Rule):
     """Detect wide-exception suppression via `suppress(Exception)` or a wide-tuple `except`."""
 
-    ID = "security.error-suppression"
+    ID = WIDE_EXCEPTION_SUPPRESSION
 
     def definition(self) -> RuleDefinition:
         """Describe the wide-error-suppression rule as a medium-confidence advisory.

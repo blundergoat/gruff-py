@@ -127,7 +127,7 @@ _INHERITED_CONFIDENCE: dict[str, str] = {
     "security.dependency-local-path": "unmeasured",
     "security.dependency-url-reference": "unmeasured",
     "security.disabled-ssl-verification": "too-few",
-    "security.error-suppression": "too-few",
+    "security.wide-exception-suppression": "too-few",
     "security.extract-compact-user-input": "unmeasured",
     "security.flask-debug-enabled": "too-few",
     "security.github-actions-broad-permissions": "unmeasured",

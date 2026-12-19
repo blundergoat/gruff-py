@@ -2,6 +2,21 @@ from gruffpy.rule.docs.missing_function_docstring_rule import MissingFunctionDoc
 from tests.unit.rule.docs._helpers import default_ctx, every_callable_ctx, make_unit
 
 
+def test_local_recovery_changes_only_the_raises_advice() -> None:
+    """Keep the missing docstring warning when the function handles the failure.
+
+    Returns:
+        None. A rethrow restores the request for a Raises section.
+    """
+    source = "def total():\n    try:\n        raise ValueError\n    except ValueError:\n        return 0\n"
+    rule = MissingFunctionDocstringRule()
+    recovered = rule.analyse(make_unit(source), default_ctx())
+    rethrown = rule.analyse(make_unit(source.replace("return 0", "raise")), default_ctx())
+    assert len(recovered) == len(rethrown) == 1
+    assert "Raises" not in recovered[0].message
+    assert "Raises" in rethrown[0].message
+
+
 def test_function_with_docstring_skipped():
     """Report nothing for a public function with a docstring.
 

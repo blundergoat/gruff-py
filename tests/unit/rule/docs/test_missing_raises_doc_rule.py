@@ -51,6 +51,74 @@ def test_nested_function_raise_does_not_trigger_outer():
     assert MissingRaisesDocRule().analyse(make_unit(src), default_ctx()) == []
 
 
+@pytest.mark.parametrize(
+    "clause",
+    ["except ValueError", "except (LookupError, ValueError)", "except Exception", "except", "except* ValueError"],
+)
+def test_local_handler_covers_explicit_raise(clause: str) -> None:
+    """Keep handled exceptions out of the caller's documentation requirements.
+
+    Args:
+        clause: Local handler that covers a ValueError.
+
+    Returns:
+        None. An otherwise complete docstring needs no additional section.
+    """
+    source = f'def total():\n    """Compute the total."""\n    try:\n        raise ValueError("empty")\n    {clause}:\n        pass\n'
+    assert MissingRaisesDocRule().analyse(make_unit(source), default_ctx()) == []
+
+
+@pytest.mark.parametrize("handler", ["asyncio.InvalidStateError", "concurrent.futures.InvalidStateError"])
+def test_qualified_exception_names_must_match(handler: str) -> None:
+    """Two libraries can use the same exception name for different failures.
+
+    Args:
+        handler: Exception type caught when the future has no result yet.
+
+    Returns:
+        None. Only a handler for the exact qualified name makes the warning unnecessary.
+    """
+    source = f'''import asyncio
+import concurrent.futures
+
+def read():
+    """Read the result."""
+    try:
+        raise asyncio.InvalidStateError()
+    except {handler}:
+        pass
+'''
+    findings = MissingRaisesDocRule().analyse(make_unit(source), default_ctx())
+    assert [finding.symbol for finding in findings] == ([] if handler == "asyncio.InvalidStateError" else ["read"])
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "try:\n        raise ValueError\n    except KeyError:\n        return 0",
+        "try:\n        raise ValueError\n    except ValueError:\n        raise",
+        "try:\n        raise ValueError\n    finally:\n        release()",
+        "try:\n        return 0\n    except ValueError:\n        return 1\n    finally:\n        raise ValueError",
+        "try:\n        load()\n    except ValueError:\n        return 1\n    else:\n        raise ValueError",
+        "try:\n        raise KeyboardInterrupt\n    except Exception:\n        return 0",
+        "try:\n        raise error_factory()\n    except LookupError:\n        return 0",
+        "class FailedOrder:\n        raise ValueError",
+    ],
+)
+def test_escaping_raise_still_requires_documentation(body: str) -> None:
+    """Preserve the warning when a handler is too narrow or the failure occurs outside its protected block.
+
+    Args:
+        body: Function body with a potentially escaping exception.
+
+    Returns:
+        None. The caller still needs a documented failure mode.
+    """
+    source = f'def total():\n    """Compute the total."""\n    {body}\n'
+    findings = MissingRaisesDocRule().analyse(make_unit(source), default_ctx())
+    assert [finding.symbol for finding in findings] == ["total"]
+
+
 def test_function_without_docstring_skipped():
     """Report nothing for a raising function without a docstring.
 

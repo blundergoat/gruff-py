@@ -105,7 +105,6 @@ selection:
   - security.dependency-local-path
   - security.dependency-url-reference
   - security.disabled-ssl-verification
-  - security.error-suppression
   - security.extract-compact-user-input
   - security.flask-debug-enabled
   - security.github-actions-broad-permissions
@@ -129,6 +128,7 @@ selection:
   - security.unsafe-pickle
   - security.unsafe-yaml-load
   - security.weak-crypto
+  - security.wide-exception-suppression
   - security.xxe
   - sensitive-data.api-key-pattern
   - sensitive-data.aws-access-key
@@ -327,9 +327,6 @@ rules:
   # Disabled SSL verification
   security.disabled-ssl-verification:
     enabled: true
-  # Wide error suppression
-  security.error-suppression:
-    enabled: true
   # Splat-unpacked user input
   security.extract-compact-user-input:
     enabled: true
@@ -398,6 +395,9 @@ rules:
     enabled: true
   # Weak cryptographic hash
   security.weak-crypto:
+    enabled: true
+  # Wide error suppression
+  security.wide-exception-suppression:
     enabled: true
   # XML external entity (XXE)
   security.xxe:
