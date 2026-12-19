@@ -4,18 +4,22 @@ All notable changes to `gruff-py`, in [Keep a Changelog](https://keepachangelog.
 
 ## [Unreleased]
 
+## v0.8.0 - 2026-12-20
+
 ### Added
 
 - `hook --report-size-crossings` reports oversized functions that reach the upper size band.
-- `analyse` and `report` accept `--profile security` to run and score only security and sensitive-data rules. `--profile default` preserves the configured selection.
+- `analyse` and `report` accept `--profile security` to run and score only security and sensitive-data rules.
+  `--profile default` preserves the configured selection.
 - JSON analysis reports list the files counted in `paths.analysedFiles` under `paths.extensions.py.paths.scanned`.
 
 ### Changed
 
-- BREAKING: Python reports now use `security.wide-exception-suppression` to distinguish this rule from PHP's `security.error-suppression`.
-  Update report filters that read Python output. Existing CLI options, configurations, suppressions and baselines still accept the old ID.
+- BREAKING: Python reports now use `security.wide-exception-suppression` in place of `security.error-suppression`. PHP keeps the old ID.
+  [Update filters that read Python reports](UPGRADING.md). Existing CLI options, configs, suppressions and baselines still accept the old ID.
 - `docs.stale-param-doc` now reports medium confidence. A hook set to require high confidence no longer blocks on these warnings.
-- `gruff-py init` no longer seeds `.github/` into `paths.ignore`, so GitHub Actions workflow security rules run on newly initialized projects. Existing `paths.ignore` entries stay preserved on `init --force`.
+- `gruff-py init` no longer adds `.github/` to `paths.ignore`, so new projects scan GitHub Actions workflows.
+  `init --force` preserves existing `paths.ignore` entries.
 
 ### Fixed
 
@@ -23,7 +27,8 @@ All notable changes to `gruff-py`, in [Keep a Changelog](https://keepachangelog.
 - Test functions and classes can share a file without a naming warning. Mixed function styles now produce just one finding.
 - Documentation checks no longer ask for a Raises section when a local handler catches the exception.
 - `docs.todo-density` counts markers in Python comments and ignores strings and identifiers.
-- `analyse --diff -` and `hook --diff -` now resolve both nested `--relative` and `--no-relative` Git diffs (with ties resolving to repo root) and analyse pure rename-only destinations whole-file.
+- `analyse --diff -` and `hook --diff -` resolve Git diffs from subdirectories with either `--relative` or `--no-relative`.
+  Ties favor the repository root. For a rename with no content changes, both commands scan the entire destination file.
 
 ## v0.7.0 - 2026-12-12
 
