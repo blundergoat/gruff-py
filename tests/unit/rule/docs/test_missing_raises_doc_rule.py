@@ -74,6 +74,40 @@ def test_local_handler_covers_explicit_raise(clause: str) -> None:
     assert MissingRaisesDocRule().analyse(make_unit(source), default_ctx()) == []
 
 
+@pytest.mark.parametrize(
+    ("statement", "shadow"),
+    [
+        ("pass", False),
+        ("Error: type[Exception]", False),
+        ("values = [Error for Error in ()]", False),
+        ("Error = KeyError", True),
+        ("Error: type[Exception] = KeyError", True),
+    ],
+)
+def test_class_body_exception_uses_its_own_binding(statement: str, shadow: bool) -> None:
+    """Compare the class-body raise with the handler outside that class.
+
+    Args:
+        statement: Class body statement before the raise.
+        shadow: Whether the class rebinds the outer exception name.
+
+    Returns:
+        None. Only a distinct binding leaves the raise uncovered.
+    """
+    source = f'''Error = ValueError
+def total():
+    """Compute the total."""
+    try:
+        class Inner:
+            {statement}
+            raise Error()
+    except Error:
+        pass
+'''
+    findings = MissingRaisesDocRule().analyse(make_unit(source), default_ctx())
+    assert [finding.symbol for finding in findings] == (["total"] if shadow else [])
+
+
 @pytest.mark.parametrize("handler", ["asyncio.InvalidStateError", "concurrent.futures.InvalidStateError"])
 def test_qualified_exception_names_must_match(handler: str) -> None:
     """Two libraries can use the same exception name for different failures.

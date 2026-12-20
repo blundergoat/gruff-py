@@ -621,6 +621,29 @@ def test_stdin_refuses_a_patch_with_mnemonic_prefixes(old_prefix: str, new_prefi
         validate_stdin_patch(patch)
 
 
+@pytest.mark.parametrize("kind", ["rename", "copy"])
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [("old.py", "new.py"), ("app.py", "app.py"), ("my app.py", "my app.py"), ("old.py", "new file.py"), ("old file.py", "new file.py")],
+)
+def test_prefixless_move_between_mnemonic_directories(kind: str, old: str, new: str) -> None:
+    """Require both metadata paths to match the header, including spaces in either filename.
+
+    Args:
+        kind: Git move metadata to check.
+        old: Original filename under i/.
+        new: Destination filename under w/.
+
+    Returns:
+        None. Only the matching pair selects the destination.
+    """
+    patch = f"diff --git i/{old} w/{new}\nsimilarity index 100%\n{kind} from i/{old}\n{kind} to w/{new}\n"
+    validate_stdin_patch(patch)
+    assert parse_unified_diff("stdin", patch).whole_files == {f"w/{new}"}
+    with pytest.raises(ValueError, match="mnemonic"):
+        validate_stdin_patch(patch.replace(f"to w/{new}", f"to {new}"))
+
+
 @pytest.mark.parametrize("change", ["rename", "chmod", "delete"])
 def test_staged_metadata_change_refuses_overlapping_worktree_edit(tmp_path: Path, change: str) -> None:
     """Reject unstaged content edits even when the staged change supplied no text hunks.
@@ -813,7 +836,7 @@ def test_stdin_relative_patch_from_parent_of_selected_package(tmp_path: Path, mo
         assert changed.whole_files == {"added.py"}
 
 
-@pytest.mark.parametrize("evidence", ["crlf", "sha256-index", "custom-filter"])
+@pytest.mark.parametrize("evidence", ["crlf", "sha256-index", "missing", "unset", "unspecified"])
 def test_stdin_blob_evidence_breaks_filename_tie(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, evidence: str) -> None:
     """Identify the changed file by content when both candidate directories contain app.py.
 
@@ -844,10 +867,10 @@ def test_stdin_blob_evidence_breaks_filename_tie(tmp_path: Path, monkeypatch: py
         subprocess.run(["git", "add", "app.py"], check=True)
         # Leave the patch contents only in the index so a disk match cannot hide a missed SHA-256 lookup.
         target.write_bytes(b"value = 3\n")
-    elif evidence == "custom-filter":
-        # A missing required clean driver makes filtered hashing fail. Raw evidence must still be available.
-        (pkg / ".gitattributes").write_text("app.py filter=missing\n")
-        subprocess.run(["git", "config", "filter.missing.required", "true"], check=True)
+    elif evidence in {"missing", "unset", "unspecified"}:
+        # The required driver is missing. Even when its name looks like an attribute state, raw bytes must still break the tie.
+        (pkg / ".gitattributes").write_text(f"app.py filter={evidence}\n")
+        subprocess.run(["git", "config", f"filter.{evidence}.required", "true"], check=True)
     assert changed_regions_from_stdin(pkg, patch).changed_files == ("app.py",)
 
 

@@ -298,26 +298,41 @@ def _own_scope_raises(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
     return False
 
 
-def _shadows_builtin(name: ast.Name) -> bool:
-    """Check for bindings that make a built-in exception name uncertain.
+def _exception_binding(name: ast.Name) -> ast.AST | None:
+    """Find the scope binding an exception name without executing the scanned module.
 
     Args:
         name: An exception reference in a raise or except clause.
 
     Returns:
-        True if an enclosing function or module binds the name or contains a wildcard import. The check ignores statement order.
+        The nearest scope that binds the name or imports a wildcard. None leaves a built-in match possible.
+        The check ignores statement order.
     """
+    is_innermost_scope = True
     for scope in reversed(parent_chain(name)):
-        # Class attributes are not lexical bindings inside methods.
-        if not isinstance(scope, ast.FunctionDef | ast.AsyncFunctionDef | ast.Module):
+        # A class body sees its own namespace. Methods and nested classes skip enclosing class namespaces.
+        if not isinstance(scope, ast.FunctionDef | ast.AsyncFunctionDef | ast.Module | ast.ClassDef):
             continue
+        if isinstance(scope, ast.ClassDef) and not is_innermost_scope:
+            continue
+        is_innermost_scope = False
         bindings = getattr(scope, _BINDINGS_CACHE_ATTR, None)
         if bindings is None:
-            bindings = scope_bound_names(scope_nodes(scope))
+            nodes = scope_nodes(scope)
+            if isinstance(scope, ast.ClassDef):
+                # An annotation alone creates no class attribute. Comprehension targets belong to the comprehension.
+                nonbinding_targets = {
+                    target
+                    for node in nodes
+                    if isinstance(node, ast.comprehension) or (isinstance(node, ast.AnnAssign) and node.value is None)
+                    for target in ast.walk(node.target)
+                }
+                nodes = [node for node in nodes if node not in nonbinding_targets]
+            bindings = scope_bound_names(nodes)
             setattr(scope, _BINDINGS_CACHE_ATTR, bindings)
         if name.id in bindings or "*" in bindings:
-            return True
-    return False
+            return scope
+    return None
 
 
 def _handles_raise(handler: ast.expr | None, raised: ast.expr | None) -> bool:
@@ -328,7 +343,8 @@ def _handles_raise(handler: ast.expr | None, raised: ast.expr | None) -> bool:
         raised: Exception expression, or None for a rethrow.
 
     Returns:
-        True for a catch-all, an exact name or a proven built-in match. Unknown inheritance leaves the documentation check active.
+        True for a catch-all, identical names that resolve to the same binding or a proven built-in match.
+        If the match is uncertain, the caller still checks the function's Raises section.
     """
     if handler is None:
         return True
@@ -336,23 +352,28 @@ def _handles_raise(handler: ast.expr | None, raised: ast.expr | None) -> bool:
         return any(_handles_raise(item, raised) for item in handler.elts)
     exception = raised.func if isinstance(raised, ast.Call) else raised
     if isinstance(handler, ast.Attribute):
-        # Match the entire dotted name. Two libraries can both define InvalidStateError.
+        # Two libraries can both define InvalidStateError. Compare every attribute and the scope that binds the root name.
         while isinstance(handler, ast.Attribute) and isinstance(exception, ast.Attribute):
             if handler.attr != exception.attr:
                 return False
             handler, exception = handler.value, exception.value
-        return isinstance(handler, ast.Name) and isinstance(exception, ast.Name) and handler.id == exception.id
+        return (
+            isinstance(handler, ast.Name)
+            and isinstance(exception, ast.Name)
+            and handler.id == exception.id
+            and _exception_binding(handler) is _exception_binding(exception)
+        )
     if not isinstance(handler, ast.Name):
         return False
-    # An exact name match needs no inheritance check. A shadowed handler could refer to a narrower type, even if named BaseException.
+    binding = _exception_binding(handler)
     if isinstance(exception, ast.Name) and handler.id == exception.id:
-        return True
-    if _shadows_builtin(handler):
+        return binding is _exception_binding(exception)
+    if binding is not None:
         return False
     if handler.id == "BaseException":
         return True
 
-    if not isinstance(exception, ast.Name) or _shadows_builtin(exception):
+    if not isinstance(exception, ast.Name) or _exception_binding(exception) is not None:
         return False
     caught_type = vars(builtins).get(handler.id)
     raised_type = vars(builtins).get(exception.id)

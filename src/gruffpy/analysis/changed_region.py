@@ -638,8 +638,9 @@ def _git_hash_existing_files(repo_root: Path, paths: list[Path]) -> dict[Path, s
     except (OSError, subprocess.CalledProcessError):
         # If Git cannot report attributes, hash all files as raw bytes to avoid running an unknown filter.
         attributes = []
-    # Git returns path, attribute and value triples. Only files without a clean filter can use built-in conversions here.
-    convertible = {Path(path) for path, value in zip(attributes[::3], attributes[2::3], strict=False) if value in {"unset", "unspecified"}}
+    # Each check-attr record contains the path, attribute and value. A driver can share the name of an attribute state.
+    safe_filter_states = _unambiguous_filter_states(git) if attributes else set()
+    convertible = {Path(path) for path, value in zip(attributes[::3], attributes[2::3], strict=False) if value in safe_filter_states}
     blobs: dict[Path, str] = {}
     paths_for_conversion = [path for path in existing if path in convertible]
     raw_paths = [path for path in existing if path not in convertible]
@@ -661,6 +662,33 @@ def _git_hash_existing_files(repo_root: Path, paths: list[Path]) -> dict[Path, s
         if len(lines) == len(batch):
             blobs.update(zip(batch, lines, strict=True))
     return blobs
+
+
+def _unambiguous_filter_states(git: list[str]) -> set[str]:
+    """Identify when Git can apply line-ending conversions without running a clean filter.
+
+    Git prints unset and unspecified for attribute states and for drivers with those literal names.
+    If a driver shares a name with a state, the caller hashes the original bytes for that value.
+
+    Args:
+        git: Git command prefix for the candidate repository.
+
+    Returns:
+        States safe for text conversion, or an empty set if configuration cannot be checked.
+    """
+    try:
+        result = subprocess.run(
+            [*git, "config", "--name-only", "--get-regexp", r"^filter\.(unset|unspecified)\."],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    except OSError:
+        return set()
+    # Git exits 1 when no key matches.
+    if result.returncode not in (0, 1):
+        return set()
+    return {"unset", "unspecified"} - {key.split(".")[1] for key in result.stdout.splitlines()}
 
 
 def _git_lookup_index_blobs(repo_root: Path, specs: list[str]) -> dict[str, str]:
@@ -721,7 +749,7 @@ def validate_stdin_patch(patch: str | bytes) -> None:
     expected_patch_part = ""
     has_change = False
     # Check each file section after the reader accounts for its hunk body.
-    for line in _stdin_patch_headers(text):
+    for line in _checked_patch_headers(text):
         # The old path must be followed immediately by its new path before the hook can locate a finding.
         if expected_patch_part == "new header" and not line.startswith("+++ "):
             raise ValueError("incomplete unified diff file headers on stdin")
@@ -737,16 +765,8 @@ def validate_stdin_patch(patch: str | bytes) -> None:
             # Starting the next file cannot complete the previous file's unfinished header.
             if expected_patch_part:
                 raise ValueError("incomplete unified diff file section on stdin")
-            # Paths under i/ or w/ match no project file, so the patch would select nothing and pass as clean.
-            header = _ONE_FILE_GIT_HEADER.fullmatch(line)
-            if header is not None and (header.group(2), header.group(4)) in _MNEMONIC_PREFIX_PAIRS:
-                raise ValueError(
-                    "stdin patch uses Git's mnemonic path prefixes (diff.mnemonicPrefix); "
-                    "pipe the output of git diff --src-prefix=a/ --dst-prefix=b/ instead"
-                )
             has_git_header, has_file_pair, needs_content_diff = True, False, False
             expected_patch_part = "Git section"
-            _assert_stdin_git_header_paths_safe(line)
         elif line.startswith("--- "):
             # A second old path would leave the preceding file without a hunk. An empty path cannot identify a file.
             _check_stdin_file_path(line, out_of_order=expected_patch_part == "hunk")
@@ -814,24 +834,69 @@ def _assert_stdin_header_path_safe(raw_token: str, *, strip_prefix: str = "") ->
         raise ValueError(f"stdin patch contains a path outside the project: {decoded}")
 
 
-def _assert_stdin_git_header_paths_safe(line: str) -> None:
-    """Reject escaping paths or unmapped mnemonic prefixes in a ``diff --git`` header line.
+_MNEMONIC_ERROR = (
+    "stdin patch uses Git's mnemonic path prefixes (diff.mnemonicPrefix); pipe the output of git diff --src-prefix=a/ --dst-prefix=b/ instead"
+)
+
+
+def _checked_patch_headers(text: str) -> Iterator[str]:
+    """Use rename or copy metadata to distinguish literal directories from Git's mnemonic prefixes.
+
+    For example, a move from i/old.py to w/new file.py names both directories in its metadata.
+    Without that evidence, treating i/ and w/ as directories could silently select no files.
+
+    Args:
+        text: Unified patch from stdin.
+
+    Yields:
+        Header lines in their original order, excluding hunk bodies.
+
+    Raises:
+        ValueError: A possible mnemonic pair lacks matching metadata in its own section.
+    """
+    unconfirmed_paths = None
+    move_kind = source = ""
+    for line in _stdin_patch_headers(text):
+        # Only metadata from this section can confirm the paths before the first text hunk.
+        if unconfirmed_paths and line.startswith(("diff --git ", "--- ")):
+            raise ValueError(_MNEMONIC_ERROR)
+        if line.startswith("diff --git "):
+            unconfirmed_paths = _check_stdin_git_header(line)
+            move_kind = source = ""
+        elif unconfirmed_paths and line.startswith(("rename from ", "copy from ")):
+            move_kind, source = line.split(" from ", 1)
+        elif unconfirmed_paths and move_kind and line.startswith(move_kind + " to "):
+            # Git leaves spaces unquoted. The two metadata records give the exact split.
+            destination = line.split(" to ", 1)[1]
+            if unconfirmed_paths == f"{source} {destination}":
+                unconfirmed_paths = None
+        yield line
+    if unconfirmed_paths:
+        raise ValueError(_MNEMONIC_ERROR)
+
+
+def _check_stdin_git_header(line: str) -> str | None:
+    """Check paths and flag possible mnemonic prefixes for comparison with rename or copy metadata.
 
     Args:
         line: Full ``diff --git ...`` header line read from stdin.
 
     Returns:
-        None when both path tokens stay safely inside the project root.
+        The unsplit paths for a possible mnemonic pair that needs matching move metadata, otherwise None.
 
     Raises:
-        ValueError: When either path escapes root or the header uses mnemonic prefix pairs.
+        ValueError: When either path escapes root.
     """
     same_path = _ONE_FILE_GIT_HEADER.fullmatch(line)
-    # Equal-path a/<p> b/<p> headers keep filenames with spaces or standalone dots intact instead of splitting on whitespace.
+    # Keep equal suffixes intact even when a filename contains spaces.
     if same_path is not None and (same_path.group(2), same_path.group(4)) == ("a", "b"):
         _assert_stdin_header_path_safe(f"{same_path.group(1)}{same_path.group(3)}{same_path.group(1)}")
-        return
-    rest = line[len("diff --git ") :].strip()
+        return None
+    rest = line[len("diff --git ") :]
+    # Defer the split until the move metadata gives us both filenames, including any spaces.
+    for old, new in _MNEMONIC_PREFIX_PAIRS:
+        if rest.startswith((f"{old}/", f'"{old}/')) and (f" {new}/" in rest or f' "{new}/' in rest):
+            return rest
     first, cursor = _read_git_header_token(rest, 0)
     second, tail_cursor = _read_git_header_token(rest, cursor) if first is not None else (None, cursor)
     if rest[tail_cursor:].strip():
@@ -840,25 +905,12 @@ def _assert_stdin_git_header_paths_safe(line: str) -> None:
         if dest_split != -1:
             _assert_stdin_header_path_safe(rest[:dest_split], strip_prefix="a/")
             _assert_stdin_header_path_safe(rest[dest_split + 1 :], strip_prefix="b/")
-            return
-    if first is not None and second is not None:
-        old_decoded, new_decoded = _unquote_diff_path(first), _unquote_diff_path(second)
-        # Refuse diff.mnemonicPrefix headers (such as i/ and w/) because they match no project path on stdin.
-        if (
-            len(old_decoded) >= 3
-            and len(new_decoded) >= 3
-            and old_decoded[1] == "/"
-            and new_decoded[1] == "/"
-            and (old_decoded[0], new_decoded[0]) in _MNEMONIC_PREFIX_PAIRS
-        ):
-            raise ValueError(
-                "stdin patch uses Git's mnemonic path prefixes (diff.mnemonicPrefix); "
-                "pipe the output of git diff --src-prefix=a/ --dst-prefix=b/ instead"
-            )
+            return None
     if first is not None:
         _assert_stdin_header_path_safe(first, strip_prefix="a/")
     if second is not None:
         _assert_stdin_header_path_safe(second, strip_prefix="b/")
+    return None
 
 
 def _similarity_needs_content_diff(line: str) -> bool:
