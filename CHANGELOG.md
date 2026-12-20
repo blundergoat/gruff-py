@@ -8,7 +8,7 @@ All notable changes to `gruff-py`, in [Keep a Changelog](https://keepachangelog.
 
 ### Added
 
-- `hook --report-size-crossings` reports oversized functions that reach the upper size band.
+- `hook --report-size-crossings` reports oversized functions that reach the upper size band. It includes untracked files and exits with code `2` if a branch and a tag share the requested name.
 - `analyse` and `report` accept `--profile security` to run and score only security and sensitive-data rules.
   `--profile default` preserves the configured selection.
 - JSON analysis reports list the files counted in `paths.analysedFiles` under `paths.extensions.py.paths.scanned`.
@@ -27,6 +27,7 @@ All notable changes to `gruff-py`, in [Keep a Changelog](https://keepachangelog.
 - `docs.stale-param-doc` accepts options passed through `**kwargs` and ordinary parameters named `cls` or `self` on module functions.
 - Test functions and classes can share a file without a naming warning. Mixed function styles now produce just one finding.
 - Documentation checks no longer ask for a Raises section when a local handler catches the exception.
+- Scans limited to selected rules or pillars leave baseline findings for unchecked rules unresolved.
 - `docs.todo-density` counts markers in Python comments and ignores strings and identifiers.
 - `analyse --diff -` and `hook --diff -` resolve Git diffs from subdirectories with either `--relative` or `--no-relative`.
   Ties favor the repository root. For a rename with no content changes, both commands scan the entire destination file.

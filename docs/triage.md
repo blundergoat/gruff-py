@@ -11,20 +11,20 @@ gruff-py summary --group-by=rule --top 5 tests/
 This excerpt from the Requests test suite shows three pillars and the five most common rules.
 
 ```
-gruff-py 0.7.0 summary
-Composite: B (81.21 / 100)
-Findings: 734 total · 2 error · 66 warning · 666 advisory
+gruff-py 0.8.0 summary
+Composite: B (81.48 / 100)
+Findings: 732 total · 2 error · 66 warning · 664 advisory
 Path: tests/
 Files: 15 discovered, 15 parsed, 0 ignored, 0 missing, 0 parse errors
-Elapsed: 0.502s
+Elapsed: 0.441s
 
 Pillars
   documentation   F  50.10 findings=714   advisory=659   warning=55    error=0
   naming          F  54.84 findings=7     advisory=0     warning=7     error=0
-  test-quality    D  61.11 findings=7     advisory=7     warning=0     error=0
+  test-quality    D  64.29 findings=5     advisory=5     warning=0     error=0
   ...
 
-Grouped by rule (showing 5 of 16):
+Grouped by rule (showing 5 of 15):
    345  docs.missing-return-doc          advisory                  medium
    304  docs.missing-function-docstring  33 warning, 271 advisory  high
     41  docs.missing-param-doc           advisory                  medium
