@@ -15,6 +15,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 
+from gruffpy.analysis.patch_binary import consume_binary_block, is_binary_marker, is_valid_git_mode, step_git_metadata_pair
 from gruffpy.finding.finding import Finding
 from gruffpy.parser.analysis_unit import AnalysisUnit
 from gruffpy.parser.node_index import walk_nodes
@@ -130,6 +131,7 @@ class _PatchState:
     old_path: str | None = None
     new_file: bool = False
     git_header: bool = False
+    in_git_metadata: bool = False
     deleted: bool = False
     rename_target: str | None = None
     # Hunk-body state, set by a hunk header and cleared when the hunk ends.
@@ -144,7 +146,7 @@ class _PatchState:
     run_added: bool = False
 
 
-_HUNK_RE = re.compile(r"@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
+_HUNK_RE = re.compile(r"@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
 
 # File-level, class-level, and aggregate rules still report full spans during normal and hunk scans.
 # Under symbol scope, attribute them to their anchor line so inherited debt does not resurface on every body edit.
@@ -784,6 +786,8 @@ def validate_stdin_patch(patch: str | bytes) -> None:
                 needs_content_diff,
             )
             has_change = has_change or changed
+        elif line == "GIT binary patch" or line.startswith(("rename from ", "rename to ", "copy from ", "copy to ")):
+            raise ValueError("incomplete unified diff file metadata on stdin")
         elif has_file_pair and line != "-- " and line.startswith((" ", "-", "+")):
             raise ValueError("unified diff hunk exceeds its declared line count")
     # A trailing file header is incomplete even when an earlier file was valid.
@@ -852,25 +856,26 @@ def _checked_patch_headers(text: str) -> Iterator[str]:
         Header lines in their original order, excluding hunk bodies.
 
     Raises:
-        ValueError: A possible mnemonic pair lacks matching metadata in its own section.
+        ValueError: A metadata pair is incomplete or a possible mnemonic pair lacks matching metadata in its own section.
     """
     unconfirmed_paths = None
-    move_kind = source = ""
+    expected = source = ""
+    in_git_meta = False
     for line in _stdin_patch_headers(text):
         # Only metadata from this section can confirm the paths before the first text hunk.
         if unconfirmed_paths and line.startswith(("diff --git ", "--- ")):
             raise ValueError(_MNEMONIC_ERROR)
-        if line.startswith("diff --git "):
-            unconfirmed_paths = _check_stdin_git_header(line)
-            move_kind = source = ""
-        elif unconfirmed_paths and line.startswith(("rename from ", "copy from ")):
-            move_kind, source = line.split(" from ", 1)
-        elif unconfirmed_paths and move_kind and line.startswith(move_kind + " to "):
-            # Git leaves spaces unquoted. The two metadata records give the exact split.
-            destination = line.split(" to ", 1)[1]
-            if unconfirmed_paths == f"{source} {destination}":
-                unconfirmed_paths = None
+        if line.startswith(("diff --git ", "--- ", "+++ ", "@@")):
+            if expected:
+                raise ValueError("incomplete unified diff file metadata on stdin")
+            in_git_meta = line.startswith("diff --git ")
+            if in_git_meta:
+                unconfirmed_paths = _check_stdin_git_header(line)
+        elif in_git_meta:
+            expected, source, unconfirmed_paths = step_git_metadata_pair(line, expected, source, unconfirmed_paths)
         yield line
+    if expected:
+        raise ValueError("incomplete unified diff file metadata on stdin")
     if unconfirmed_paths:
         raise ValueError(_MNEMONIC_ERROR)
 
@@ -950,9 +955,14 @@ def _validate_stdin_git_metadata_line(
     """
     if _index_names_changed_content(line) or _similarity_needs_content_diff(line):
         return False, "text diff", True
-    if line.startswith(_GIT_METADATA_PREFIXES) or line == "GIT binary patch":
+    if line.startswith(("new file mode ", "deleted file mode ")) and not is_valid_git_mode(line.rsplit(" ", 1)[-1]):
+        raise ValueError("invalid Git mode value in stdin patch")
+    is_binary = is_binary_marker(line)
+    if line.startswith("Binary files ") and not is_binary:
+        raise ValueError("incomplete binary marker in stdin patch")
+    if line.startswith(_GIT_METADATA_PREFIXES) or is_binary:
         _assert_stdin_metadata_path_safe(line)
-        if line.startswith("Binary files ") or line == "GIT binary patch":
+        if is_binary:
             needs_content_diff = False
         return True, "text diff" if needs_content_diff else "", needs_content_diff
     if line.startswith(("rename from ", "copy from ")):
@@ -992,7 +1002,7 @@ def _stdin_patch_headers(text: str) -> Iterator[str]:
     """
     old_lines_remaining = new_lines_remaining = 0
     lines = iter(_patch_lines(text))
-    after_binary = False
+    binary_blocks = 0
     for line in lines:
         # Git prints this marker beside a source line. It consumes no line on either side.
         if line == r"\ No newline at end of file":
@@ -1010,47 +1020,44 @@ def _stdin_patch_headers(text: str) -> Iterator[str]:
             if old_lines_remaining < 0 or new_lines_remaining < 0:
                 raise ValueError("unified diff hunk exceeds its declared line count")
             continue
-        if after_binary and line.startswith(("literal ", "delta ")):
-            # Only a forward binary block can be followed by an optional reverse block.
-            _consume_binary_block(lines, line)
-            after_binary = False
+        if binary_blocks and line.startswith(("literal ", "delta ")):
+            # A valid GIT binary patch has at most one forward block and one optional reverse block.
+            if binary_blocks >= 2:
+                raise ValueError("incomplete unified diff file section on stdin (extra binary block)")
+            consume_binary_block(lines, line)
+            binary_blocks += 1
             continue
-        after_binary = line == "GIT binary patch"
-        if after_binary:
-            _consume_binary_block(lines, next(lines, ""))
+        binary_blocks = 1 if line == "GIT binary patch" else 0
+        if binary_blocks:
+            consume_binary_block(lines, next(lines, ""))
         # Let the file-section validator check the path before reading the hunk that belongs to it.
         yield line
         if line.startswith("@@"):
-            header = _HUNK_RE.match(line)
-            if header is None:
-                raise ValueError("stdin did not contain a unified diff with a valid hunk header")
-            old_lines_remaining = int(header.group(1) or 1)
-            new_lines_remaining = int(header.group(3) or 1)
+            old_lines_remaining, new_lines_remaining = _checked_hunk_counts(line)
     # A truncated final hunk could hide lines the caller expected to check.
     if old_lines_remaining or new_lines_remaining:
         raise ValueError("incomplete unified diff hunk on stdin")
 
 
-def _consume_binary_block(lines: Iterator[str], header: str) -> None:
-    """Check the framing of a Git binary block without applying its contents.
+def _checked_hunk_counts(line: str) -> tuple[int, int]:
+    """Check both sides of a unified diff hunk before reading its body.
 
     Args:
-        lines: Remaining patch lines, starting with the encoded data.
-        header: Literal or delta block header.
+        line: The hunk header supplied on stdin.
 
     Returns:
-        None. Consumes the block through the terminating empty line.
+        Old and new line counts. An omitted count means one, so only an explicit empty range can start at zero.
 
     Raises:
-        ValueError: The block lacks a header, encoded data or terminating blank line.
+        ValueError: The header is malformed or a nonempty range starts at zero.
     """
-    if re.fullmatch(r"(?:literal|delta) [0-9]+", header):
-        for count, data in enumerate(lines):
-            if not data and count:
-                return
-            if not re.fullmatch(r"[A-Za-z](?:[!-~]{5})+", data):
-                break
-    raise ValueError("incomplete unified diff file section on stdin (binary patch)")
+    header = _HUNK_RE.match(line)
+    if header:
+        old_count = int(header.group(2) or 1)
+        new_count = int(header.group(4) or 1)
+        if (old_count == 0 or int(header.group(1)) > 0) and (new_count == 0 or int(header.group(3)) > 0):
+            return old_count, new_count
+    raise ValueError("stdin did not contain a unified diff with a valid hunk header")
 
 
 def _patch_lines(text: str) -> list[str]:
@@ -1113,7 +1120,7 @@ def _did_consume_file_header(
             whole_files.add(state.current_path)
         return True
     # A pure rename or copy can bring a file into Python analysis without changing any lines, for example notes.txt to app.py.
-    if line.startswith(("rename to ", "copy to ")):
+    if state.in_git_metadata and line.startswith(("rename to ", "copy to ")):
         state.current_path = _normalise_path(_unquote_diff_path(line.split(" to ", 1)[1]))
         state.rename_target = state.current_path
         changed_files.add(state.current_path)
@@ -1159,6 +1166,7 @@ def _consume_diff_git_header(line: str, state: _PatchState) -> None:
     state.new_file = False
     state.deleted = False
     state.git_header = True
+    state.in_git_metadata = True
 
 
 def _consume_old_file_header(line: str, state: _PatchState) -> None:
@@ -1175,6 +1183,7 @@ def _consume_old_file_header(line: str, state: _PatchState) -> None:
     state.old_path = _diff_header_path(line[4:])
     state.new_file = state.old_path is None
     state.rename_target = None
+    state.in_git_metadata = False
 
 
 def _consume_new_file_header(
@@ -1239,10 +1248,10 @@ def _consume_hunk_header(
     if path is None:
         return
     changed_files.add(path)
-    start = int(match.group(2))
-    count = int(match.group(3) or "1")
+    start = int(match.group(3))
+    count = int(match.group(4) or "1")
     state.new_line = start
-    state.old_remaining = int(match.group(1) or "1")
+    state.old_remaining = int(match.group(2) or "1")
     state.new_remaining = count
     state.run_deleted = state.run_added = False
     state.hunk_path = path if count > 0 and path not in whole_files else None

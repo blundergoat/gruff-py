@@ -218,6 +218,8 @@ class SourceDiscovery:
         paths: list[str],
         include_ignored: bool = False,
         configured_ignore_patterns: Iterable[str] = (),
+        *,
+        validate_portable_paths: bool = True,
     ) -> SourceDiscoveryResult:
         """Find the files to open for the requested scan.
         Return the skips and invalid inputs alongside the files so the report can explain any gaps.
@@ -227,6 +229,8 @@ class SourceDiscovery:
             include_ignored: True to bypass gitignore and the third-party, minified and fallback exclusions.
                 Explicitly requested files bypass those exclusions in either mode. Configured globs and VCS directory exclusions still apply.
             configured_ignore_patterns: Project-config globs that exclude matching paths even when include_ignored is true.
+            validate_portable_paths: When True, reject non-portable source paths immediately during discovery; callers narrowing to a diff
+                may pass False and validate surviving files afterward via ``assert_portable_source_paths``.
 
         Returns:
             Discovered source files, missing requests, reported ignores and paths that resolve outside the project. Unsupported types can leave
@@ -254,7 +258,7 @@ class SourceDiscovery:
                 missing.append(missing_path)
             # Overlapping operands can find the same file. `_add_file` keeps a single source entry.
             for found_path in found_paths:
-                self._add_file(found_path, files)
+                self._add_file(found_path, files, validate_portable_paths=validate_portable_paths)
 
         sorted_files = tuple(files[k] for k in sorted(files))
         ignore_reasons_by_path: dict[str, IgnoredPath] = {}
@@ -475,7 +479,7 @@ class SourceDiscovery:
             return
         ignored_paths.append(IgnoredPath(decision.display_path, decision.reason.source, decision.reason.pattern))
 
-    def _add_file(self, path: Path, target: dict[str, SourceFile]) -> None:
+    def _add_file(self, path: Path, target: dict[str, SourceFile], *, validate_portable_paths: bool = True) -> None:
         """Register a supported file under its canonical path so repeated discoveries share one entry.
 
         Unsupported files reaching this helper are dropped without adding a source entry or a diagnostic.
@@ -483,19 +487,20 @@ class SourceDiscovery:
         Args:
             path: File to register; resolution is attempted first, with the original path used if resolution raises OSError.
             target: Mapping from canonical path to SourceFile, updated in place; an existing entry for the same path is replaced.
+            validate_portable_paths: When True, raise ``ConfigError`` immediately if the display path is not portable.
 
         Returns:
             None. Inserts or replaces the canonical-path entry for a supported file.
 
         Raises:
-            ConfigError: When the source name cannot be represented as a portable report path.
+            ConfigError: When ``validate_portable_paths`` is True and the source name cannot be represented as a portable report path.
         """
         canonical = self._canonical(path)
         source_type = self._source_type(canonical)
         if source_type is None:
             return
         display = self._display_path(canonical)
-        if not _is_portable_path(display):
+        if validate_portable_paths and not _is_portable_path(display):
             # Config initialization imports the analysis report, which depends on IgnoredPath above.
             from gruffpy.config.exceptions import ConfigError
 
@@ -835,6 +840,25 @@ class SourceDiscovery:
             if self._gitignore.is_ignored(self._gitignore_project_root / display, is_dir=is_dir):
                 return True
         return False
+
+
+def assert_portable_source_files(files: Iterable[SourceFile]) -> None:
+    """Reject any selected source file whose display path cannot be represented portably across platforms.
+
+    Args:
+        files: Source files surviving discovery and optional diff narrowing.
+
+    Returns:
+        None. Returns quietly when every selected display path is portable.
+
+    Raises:
+        ConfigError: When any file carries a drive prefix or literal backslash.
+    """
+    for source_file in files:
+        if not _is_portable_path(source_file.display_path):
+            from gruffpy.config.exceptions import ConfigError
+
+            raise ConfigError("A source path has a drive prefix or literal backslash. Rename it or exclude it from the scan.")
 
 
 def _is_portable_path(display: str) -> bool:

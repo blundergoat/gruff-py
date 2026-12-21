@@ -9,6 +9,7 @@ Covered paths include ``--diff`` with a Git base or a piped patch, baselines, su
 
 import ast
 import json
+import os
 import shutil
 import subprocess
 from pathlib import Path
@@ -408,6 +409,11 @@ def test_hook_size_crossings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) ->
     for options, kind in [
         ([], "usage-error"),
         (["--diff", "-"], "usage-error"),
+        (["--diff", "HEAD~1..HEAD"], "usage-error"),
+        (["--diff", "HEAD...topic"], "usage-error"),
+        (["--diff", "HEAD^!"], "usage-error"),
+        (["--diff", "HEAD^@"], "usage-error"),
+        (["--diff", "HEAD^-"], "usage-error"),
         (["--diff", "staged", "--diff", "HEAD"], "usage-error"),
         (["--diff=HEAD", "--diff=staged"], "usage-error"),
         (["--diff", "working-tree"], "changed-region"),
@@ -1483,6 +1489,10 @@ def test_hook_dir_diff_stdin_zero_match_skips_broken_file_and_refuses_malformed(
     assert unscoped.exit_code == 2
     assert any(diag["type"] == "parse-error" and diag["severity"] == "fatal" for diag in json.loads(unscoped.stdout)["diagnostics"])
 
+    # An unrelated non-portable filename must also stay ignored by zero-match diff runs.
+    if os.name != "nt":
+        (tmp_path / "pkg" / "bad\\name.py").write_text('"""Non-portable."""\nX = 1\n')
+
     deletion_patch = (
         "diff --git a/pkg/removed.py b/pkg/removed.py\ndeleted file mode 100644\n--- a/pkg/removed.py\n+++ /dev/null\n@@ -1 +0,0 @@\n-CLEAN = 1\n"
     )
@@ -1504,3 +1514,15 @@ def test_hook_dir_diff_stdin_zero_match_skips_broken_file_and_refuses_malformed(
     assert len(malformed_payload["diagnostics"]) == 1
     assert malformed_payload["diagnostics"][0]["type"] == "changed-region"
     assert malformed_payload["diagnostics"][0]["severity"] == "fatal"
+
+    # Analyse must also stop before opening either file when it rejects the supplied patch.
+    refused = CliRunner().invoke(
+        main,
+        ["analyse", "--no-config", "--diff", "-", "--format", "json", "pkg"],
+        input="diff --git a/pkg/clean.py b/pkg/clean.py\nnew mode 100755\n",
+    )
+    assert refused.exit_code == 2, refused.output
+    report = json.loads(refused.stdout)
+    assert [row["type"] for row in report["diagnostics"]] == ["changed-region"]
+    assert report["paths"]["analysedFiles"] == 0
+    assert report["findings"] == []

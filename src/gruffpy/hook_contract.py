@@ -633,7 +633,14 @@ def stable_identities_from_git_base(
                 source_file_scope=source_file_scope,
             )
         )
-        fatal = next((diagnostic for diagnostic in report.diagnostics if diagnostic.invalidates_run is not False), None)
+        fatal = next(
+            (
+                diagnostic
+                for diagnostic in report.diagnostics
+                if diagnostic.invalidates_run is not False or (base_sizes is not None and diagnostic.type == "bounded-deep-scan")
+            ),
+            None,
+        )
         # A failed base scan must not masquerade as clean history and flag every unchanged finding as new.
         if fatal is not None or report.exit_code == 2:
             detail = fatal.message if fatal is not None else "base analysis failed"

@@ -584,6 +584,12 @@ def test_stdin_accepts_suppressed_blank_context_and_format_patch_footer() -> Non
         "--- a/other.py\n",
         "--- a/other.py\n+++ b/other.py\n",
         "diff --git a/other.py b/other.py\nindex 123..456 100644\n",
+        "diff --git a/other.py b/other.py\nnew mode 100755\n",
+        "diff --git a/other.py b/other.py\nold mode \nnew mode 100755\n",
+        "diff --git a/other.py b/other.py\nold mode 100644\nnew mode \n",
+        "diff --git a/other.py b/other.py\nold mode 100644\n--- a/other.py\n+++ b/other.py\n@@ -1 +1 @@\n-a\n+b\n",
+        "diff --git a/other.py b/new.py\nrename to new.py\n",
+        "diff --git a/other.py b/new.py\ncopy from other.py\nrename to new.py\n",
         "diff --git a/other.py b/other.py\nnew file mode 100644\nindex 0000000..12ab345\n",
         "diff --git a/other.py b/other.py\ndeleted file mode 100644\nindex 12ab345..0000000\n",
         "diff --git a/other.py b/other.py\nindex 123..456 100644\nGIT binary patch\n",
@@ -603,6 +609,17 @@ def test_stdin_rejects_unfinished_file_after_a_complete_change(tail: str) -> Non
     """
     with pytest.raises(ValueError, match="incomplete unified diff file"):
         validate_stdin_patch("--- a/app.py\n+++ b/app.py\n@@ -1 +1 @@\n-old\n+new\n" + tail)
+
+
+def test_nonempty_hunk_requires_positive_starts() -> None:
+    """Check each side of a replacement before selecting any files.
+
+    Returns:
+        None. Both zero starts must raise an invalid hunk error.
+    """
+    for header in ("@@ -0 +1 @@", "@@ -1 +0 @@"):
+        with pytest.raises(ValueError, match="valid hunk header"):
+            validate_stdin_patch(f"--- a/app.py\n+++ b/app.py\n{header}\n-old\n+new\n")
 
 
 @pytest.mark.parametrize(("old_prefix", "new_prefix"), [("i", "w"), ("c", "i"), ("c", "w")])
@@ -942,6 +959,13 @@ def test_stdin_subdir_relative_patch_resolves_against_launch_directory(
         "diff --git a/my file.py b/../escape.py\n--- a/my file.py\n+++ b/../escape.py\n@@ -1 +1 @@\n-a\n+b\n",
         "--- ../outside.py\n+++ ../outside.py\n@@ -1 +1 @@\n-a\n+b\n",
         "--- /etc/passwd\n+++ /etc/passwd\n@@ -1 +1 @@\n-a\n+b\n",
+        "--- a.py\n+++ a.py\n@@ -1 +1 @@\n-a\n+b\nrename from a.py\nrename to ../escape.py\n",
+        "diff --git a/a.py b/a.py\nGIT binary patch\nliteral 3\nKcmZQzVg>*J\n\n",
+        "diff --git a/a.py b/a.py\nGIT binary patch\nliteral 0\nHcmV?d00001\n\nliteral 0\nHcmV?d00001\n\nliteral 0\nHcmV?d00001\n\n",
+        "GIT binary patch\nliteral 0\nHcmV?d00001\n\n",
+        "diff --git a/a.py b/a.py\nBinary files a/a.py\n",
+        "diff --git a/a.py b/a.py\nold mode 100644\nnew mode invalid\n",
+        "diff --git a/a.py b/a.py\nnew file mode 100649\nindex 0000000..e69de29\n",
     ],
 )
 def test_stdin_refuses_truncated_edited_rename_and_escaping_paths(patch: str) -> None:
@@ -979,3 +1003,10 @@ def test_deleted_file_patch_does_not_select_existing_old_path() -> None:
     spaced_dot_patch = "diff --git a/my . file.py b/my . file.py\n--- a/my . file.py\n+++ b/my . file.py\n@@ -1 +1 @@\n-a = 1\n+a = 2\n"
     validate_stdin_patch(spaced_dot_patch)
     assert parse_unified_diff("stdin", spaced_dot_patch).changed_files == ("my . file.py",)
+
+    format_patch = (
+        "From 1234 Mon Sep 17 00:00:00 2001\nSubject: [PATCH] mode\n\nnew mode keeps permissions.\n\n"
+        "diff --git a/app.py b/app.py\n--- a/app.py\n+++ b/app.py\n@@ -1 +1 @@\n-a = 1\n+a = 2\n"
+    )
+    validate_stdin_patch(format_patch)
+    assert parse_unified_diff("stdin", format_patch).changed_files == ("app.py",)

@@ -269,13 +269,7 @@ def _execute_hook(
 
     changed_ranges, hook_baseline_path = comparison.changed_ranges, comparison.baseline
     diff_ref = comparison.diff_refs[-1] if comparison.diff_refs else ""
-    if comparison.size_crossings and (
-        len(comparison.diff_refs) != 1
-        or diff_ref in {"", "-", "staged", "unstaged"}
-        or changed_ranges is not None
-        or hook_baseline_path is not None
-        or gate.fail_on_new
-    ):
+    if comparison.size_crossings and not _has_valid_size_comparison(comparison, gate, diff_ref):
         _write_stdout(render_json(fatal_payload("usage-error", "--report-size-crossings requires only --diff working-tree or a commit ref.")))
         sys.exit(2)
 
@@ -312,6 +306,8 @@ def _execute_hook(
         base_identities: Counter[str] | None = None
         # Preserve a fatal live diagnostic, such as a syntax error in a changed file, before attempting the Git comparison.
         if report.exit_code != 2:
+            if comparison.size_crossings and any(diagnostic.type == "bounded-deep-scan" for diagnostic in report.diagnostics):
+                raise ValueError("Current scan exceeded deep-scan budget; cannot compare function sizes.")
             base_identities = _hook_base_identities(
                 project_root=project_root,
                 paths=scan_paths,
@@ -362,6 +358,28 @@ def _execute_hook(
 
     _write_stdout(render_json(payload))
     sys.exit(_hook_exit_code(payload, gate, has_diff_comparison=base_identities is not None))
+
+
+def _has_valid_size_comparison(comparison: _HookComparison, gate: _ExitGate, diff_ref: str) -> bool:
+    """Report whether hook options request one unambiguous commit or working-tree base for size-crossing comparison.
+
+    Args:
+        comparison: Diff, range, and baseline options parsed for the hook command.
+        gate: Exit-gate options parsed for the hook command.
+        diff_ref: Last supplied ``--diff`` selector, or empty string when omitted.
+
+    Returns:
+        True only when one non-range commit or ``working-tree`` selector is supplied without incompatible options.
+    """
+    return (
+        len(comparison.diff_refs) == 1
+        and diff_ref not in {"", "-", "staged", "unstaged"}
+        and ".." not in diff_ref
+        and not diff_ref.endswith(("^!", "^@", "^-"))
+        and comparison.changed_ranges is None
+        and comparison.baseline is None
+        and not gate.fail_on_new
+    )
 
 
 def _hook_changed_regions(project_root: Path, diff_ref: str, paths: tuple[str, ...]) -> ChangedRegionSet | None:

@@ -58,7 +58,7 @@ from gruffpy.rule.registry import RuleRegistry
 from gruffpy.rule_ids import canonical_rule_id
 from gruffpy.scoring.score_calculator import ScoreCalculator
 from gruffpy.scoring.score_report import ScoreReport
-from gruffpy.source.discovery import SourceDiscovery, SourceDiscoveryResult
+from gruffpy.source.discovery import SourceDiscovery, SourceDiscoveryResult, assert_portable_source_files
 from gruffpy.source.source_file import SourceFile
 from gruffpy.suppression.filter import apply_suppressions
 from gruffpy.suppression.inline_suppression_filter import apply_inline_suppressions
@@ -145,7 +145,8 @@ def run_analysis(request: AnalysisRunRequest) -> AnalysisReport:
     config = _apply_deep_scan_budget_override(config, request.deep_scan_budget)
 
     discovery_result, units, scanned_paths, changed = _discover_and_parse_sources(request, config, diagnostics)
-    scan_scope = _resolve_scan_scope(request, changed, discovery_result, units)
+    scope_failed = any(diagnostic.type == CHANGED_REGION_DIAGNOSTIC_TYPE for diagnostic in diagnostics)
+    scan_scope = "partial-scope" if scope_failed else _resolve_scan_scope(request, changed, discovery_result, units)
     reference_trees = _reference_only_trees(request, config, registry, scan_scope, discovery_result)
     # If even one ignored Python file could not be parsed, unused-export checks lack a complete reference graph.
     if reference_trees is None:
@@ -187,7 +188,7 @@ def run_analysis(request: AnalysisRunRequest) -> AnalysisReport:
         request.changed_scope,
     )
     # If the requested scope fails to resolve, omit findings and suppressed results so the report cannot be mistaken for a scoped scan.
-    if any(diagnostic.type == CHANGED_REGION_DIAGNOSTIC_TYPE for diagnostic in diagnostics):
+    if scope_failed:
         findings = []
         suppressed_findings = ()
     score = ScoreCalculator().calculate(
@@ -515,8 +516,9 @@ def _discover_and_parse_sources(
     Returns:
         The discovery result, one unit per selected file, the paths of units without fatal parser diagnostics, and the changed-region set.
         A hook can supply a file set even without a diff selector. An empty set skips parsing, while None leaves discovery unrestricted.
-        An active Git diff or stdin patch further limits the files to parse. A failed selector records a diagnostic and adds no restriction.
+        An active Git diff or stdin patch further limits the files to parse. A failed selector records a diagnostic and skips parsing.
     """
+    has_diff_narrowing = request.source_file_scope is not None or bool(request.diff_mode or request.since or request.diff_patch)
     discovery = SourceDiscovery(
         request.project_root, launch_exclusions=request.launch_exclusions, gitignore_project_root=request.gitignore_project_root
     )
@@ -524,6 +526,7 @@ def _discover_and_parse_sources(
         list(request.paths),
         include_ignored=request.include_ignored,
         configured_ignore_patterns=config.ignored_path_patterns,
+        validate_portable_paths=not has_diff_narrowing,
     )
     changed = _resolve_changed_regions(
         project_root=request.project_root,
@@ -535,6 +538,9 @@ def _discover_and_parse_sources(
         diff_patch=request.diff_patch,
         diagnostics=diagnostics,
     )
+    # An invalid selector also returns an inactive filter. Parsing would then scan every discovered file.
+    if any(diagnostic.type == CHANGED_REGION_DIAGNOSTIC_TYPE for diagnostic in diagnostics):
+        return replace(discovery_result, files=()), [], (), changed
     # A supplied file set limits parsing. An empty patch must skip even a broken source file elsewhere in the project.
     source_file_scope = request.source_file_scope
     if source_file_scope is not None:
@@ -544,6 +550,8 @@ def _discover_and_parse_sources(
             discovery_result,
             files=filter_sources_for_changed_regions(discovery_result.files, changed),
         )
+    if has_diff_narrowing:
+        assert_portable_source_files(discovery_result.files)
     units, scanned_paths, parse_diagnostics = _parse_sources(
         discovery_result.files,
         config.deep_scan_budget,

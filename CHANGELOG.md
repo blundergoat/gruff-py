@@ -29,8 +29,9 @@ All notable changes to `gruff-py`, in [Keep a Changelog](https://keepachangelog.
 - Documentation checks no longer ask for a Raises section when a local handler catches the exception.
 - Scans limited to selected rules or pillars leave baseline findings for unchecked rules unresolved.
 - `docs.todo-density` counts markers in Python comments and ignores strings and identifiers.
-- `analyse --diff -` and `hook --diff -` resolve Git diffs from subdirectories with either `--relative` or `--no-relative`.
-  Ties favor the repository root. For a rename with no content changes, both commands scan the entire destination file.
+- `analyse --diff -` and `hook --diff -` resolve Git diffs from subdirectories with either `--relative` or `--no-relative` (ties favor the repository root), scan pure rename destinations whole-file, accept `git format-patch` preambles, and reject invalid octal modes, out-of-section metadata, and malformed binary blocks.
+- Diff scans now validate portable paths only on selected files, so unrelated non-portable filenames no longer fail zero-match runs.
+- `hook --report-size-crossings` now rejects `^!`, `^@`, and `^-` range shorthands as `usage-error` and fails closed when `bounded-deep-scan` skips structural analysis.
 
 ## v0.7.0 - 2026-12-12
 
