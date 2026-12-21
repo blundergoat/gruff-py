@@ -230,8 +230,9 @@ def parse_unified_diff(source: str, patch: str | bytes) -> ChangedRegionSet:
     )
 
 
-# Git header lines that change a file without a text hunk: an added or deleted file, a mode change, a rename, a copy or a binary file.
-_GIT_METADATA_PREFIXES = ("new file mode ", "deleted file mode ", "new mode ", "rename to ", "copy to ", "Binary files ")
+# These headers can complete a permission change, rename or copy without a hunk.
+# Additions and deletions need separate checks because a mode header alone can be the end of a truncated patch.
+_GIT_METADATA_ONLY_PREFIXES = ("new mode ", "rename to ", "copy to ")
 # A Git header whose two sides name one file under different one-letter prefixes, and the pairs diff.mnemonicPrefix writes:
 # commit, index, work tree and object, plus 1 and 2 for --no-index.
 _ONE_FILE_GIT_HEADER = re.compile(r'diff --git ("?)(\w)/(.+)\1 \1(\w)/\3\1')
@@ -315,31 +316,36 @@ def _launch_directory_prefix(repo_root: Path) -> str | None:
     return f"{rel.as_posix()}/"
 
 
-_INDEX_PAIR_RE = re.compile(r"^index ([0-9a-f]+)\.\.([0-9a-f]+)(?: [0-7]+)?$")
+_INDEX_PAIR_RE = re.compile(r"^index ([0-9a-f]{4,})\.\.([0-9a-f]{4,})(?: [0-7]{6})?$")
 _PARTIAL_INDEX_RE = re.compile(r"^index [0-9a-f]*\.{0,2}[0-9a-f]* ?$")
 # Git can abbreviate the empty blob in both SHA-1 and SHA-256 repositories.
 _EMPTY_BLOBS = ("e69de29bb2d1d6434b8b29ae775ad8c2e48c5391", "473a0f4c3be8a93681a267e3b1e9a7dcda1185436fe141f7749120a303721813")
 
 
-def _index_names_changed_content(line: str) -> bool:
-    """Report whether a Git ``index`` line promises a content diff or binary marker after metadata headers.
+def _index_needs_content(line: str, expected_patch_part: str) -> bool | None:
+    """Check whether an index line requires content or completes an empty file change.
 
     Args:
         line: Non-hunk header line inside a Git file section.
+        expected_patch_part: Outstanding header or change for the current file.
 
     Returns:
-        True when the content changed or the index line itself is truncated. Empty file additions and deletions have no hunks.
+        True for changed content or a partial index, False for a proven empty file change, otherwise None.
     """
+    if not line.startswith("index "):
+        return None
+    one_sided = expected_patch_part in ("new file", "deleted file")
     match = _INDEX_PAIR_RE.match(line)
     if match is None:
-        return _PARTIAL_INDEX_RE.match(line) is not None
+        return True if one_sided or _PARTIAL_INDEX_RE.match(line) else None
     old_blob, new_blob = match.group(1), match.group(2)
-    if old_blob == new_blob:
-        return False
-    if old_blob.strip("0") and new_blob.strip("0"):
-        return True
-    present = old_blob if old_blob.strip("0") else new_blob
-    return len(present) < 4 or not any(blob.startswith(present) for blob in _EMPTY_BLOBS)
+    if expected_patch_part == "new file" and not old_blob.strip("0"):
+        present_blob_id = new_blob
+    elif expected_patch_part == "deleted file" and not new_blob.strip("0"):
+        present_blob_id = old_blob
+    else:
+        return True if one_sided or old_blob != new_blob else None
+    return not any(blob.startswith(present_blob_id) for blob in _EMPTY_BLOBS)
 
 
 _INDEX_NEW_BLOB_RE = re.compile(r"^index [0-9a-f]+\.\.([0-9a-f]{4,})(?: [0-7]+)?$")
@@ -945,22 +951,30 @@ def _validate_stdin_git_metadata_line(
     Args:
         line: Non-hunk Git metadata line.
         expected_patch_part: Current unfinished section marker before reading ``line``.
-        needs_content_diff: Whether an earlier ``index`` or similarity line requires a following hunk or binary marker.
+        needs_content_diff: Whether earlier metadata still requires content or proof of an empty file.
 
     Returns:
         Triple ``(records_change, updated_expected_part, updated_needs_content_diff)``.
 
     Raises:
-        ValueError: When a rename or copy path escapes the project root.
+        ValueError: When a mode or binary marker is malformed or a rename or copy path escapes the project root.
     """
-    if _index_names_changed_content(line) or _similarity_needs_content_diff(line):
+    index_needs_content = _index_needs_content(line, expected_patch_part)
+    # Only False proves an empty file. None leaves any unfinished header or content requirement in place.
+    if index_needs_content is False:
+        return True, "", False
+    if index_needs_content or _similarity_needs_content_diff(line):
         return False, "text diff", True
-    if line.startswith(("new file mode ", "deleted file mode ")) and not is_valid_git_mode(line.rsplit(" ", 1)[-1]):
-        raise ValueError("invalid Git mode value in stdin patch")
+    if line.startswith(("new file mode ", "deleted file mode ")):
+        change, mode = line.split(" mode ", 1)
+        if not is_valid_git_mode(mode):
+            raise ValueError("invalid Git mode value in stdin patch")
+        # A second file mode cannot undo the first header's requirement for content.
+        return True, "text diff" if needs_content_diff else change, True
     is_binary = is_binary_marker(line)
     if line.startswith("Binary files ") and not is_binary:
         raise ValueError("incomplete binary marker in stdin patch")
-    if line.startswith(_GIT_METADATA_PREFIXES) or is_binary:
+    if line.startswith(_GIT_METADATA_ONLY_PREFIXES) or is_binary:
         _assert_stdin_metadata_path_safe(line)
         if is_binary:
             needs_content_diff = False

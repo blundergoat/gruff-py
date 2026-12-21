@@ -590,6 +590,13 @@ def test_stdin_accepts_suppressed_blank_context_and_format_patch_footer() -> Non
         "diff --git a/other.py b/other.py\nold mode 100644\n--- a/other.py\n+++ b/other.py\n@@ -1 +1 @@\n-a\n+b\n",
         "diff --git a/other.py b/new.py\nrename to new.py\n",
         "diff --git a/other.py b/new.py\ncopy from other.py\nrename to new.py\n",
+        "diff --git a/other.py b/other.py\nnew file mode 100644\n",
+        "diff --git a/other.py b/other.py\ndeleted file mode 100644\n",
+        "diff --git a/other.py b/other.py\nnew file mode 100644\nindex e69de29..0000000\n",
+        "diff --git a/other.py b/other.py\ndeleted file mode 100644\nindex 1234567..1234567\n",
+        # Even an empty blob needs a complete ID for the absent side of the deletion.
+        "diff --git a/other.py b/other.py\ndeleted file mode 100644\nindex 473a0f4..0",
+        "diff --git a/other.py b/other.py\nnew file mode 100644\nindex 1234567..1234567\nindex 0000000..e69de29\n",
         "diff --git a/other.py b/other.py\nnew file mode 100644\nindex 0000000..12ab345\n",
         "diff --git a/other.py b/other.py\ndeleted file mode 100644\nindex 12ab345..0000000\n",
         "diff --git a/other.py b/other.py\nindex 123..456 100644\nGIT binary patch\n",
