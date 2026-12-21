@@ -375,7 +375,8 @@ def _has_valid_size_comparison(comparison: _HookComparison, gate: _ExitGate, dif
         len(comparison.diff_refs) == 1
         and diff_ref not in {"", "-", "staged", "unstaged"}
         and ".." not in diff_ref
-        and not diff_ref.endswith(("^!", "^@", "^-"))
+        and not diff_ref.endswith(("^!", "^@"))
+        and not diff_ref.rstrip("0123456789").endswith("^-")
         and comparison.changed_ranges is None
         and comparison.baseline is None
         and not gate.fail_on_new

@@ -414,6 +414,8 @@ def test_hook_size_crossings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) ->
         (["--diff", "HEAD^!"], "usage-error"),
         (["--diff", "HEAD^@"], "usage-error"),
         (["--diff", "HEAD^-"], "usage-error"),
+        (["--diff", "HEAD^-1"], "usage-error"),
+        (["--diff", "HEAD^-12"], "usage-error"),
         (["--diff", "staged", "--diff", "HEAD"], "usage-error"),
         (["--diff=HEAD", "--diff=staged"], "usage-error"),
         (["--diff", "working-tree"], "changed-region"),

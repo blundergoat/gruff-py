@@ -432,8 +432,8 @@ def _extract_stdin_root_evidence(text: str) -> tuple[set[str], set[str], dict[st
         text: Validated unified diff text; hunk bodies are skipped by ``_stdin_patch_headers``.
 
     Returns:
-        A triple ``(all_paths, surviving_destinations, blob_by_dest)`` of all named paths, surviving destination paths,
-        and surviving destinations with an ``index`` line mapped to their lowercase new blob prefix.
+        A triple ``(all_paths, surviving_destinations, blob_by_dest)`` of all named paths, surviving non-link destinations,
+        and those destinations with an ``index`` line mapped to their lowercase new blob prefix.
     """
     all_paths: set[str] = set()
     surviving_destinations: set[str] = set()
@@ -441,6 +441,7 @@ def _extract_stdin_root_evidence(text: str) -> tuple[set[str], set[str], dict[st
     section_blob: str | None = None
     section_dest: str | None = None
     section_header_dest: str | None = None
+    section_link = False
     section_deleted = False
 
     def _flush() -> None:
@@ -449,13 +450,15 @@ def _extract_stdin_root_evidence(text: str) -> tuple[set[str], set[str], dict[st
         Returns:
             None. Updates ``surviving_destinations`` and ``blob_by_dest`` and resets per-section state variables in place.
         """
-        nonlocal section_blob, section_dest, section_header_dest, section_deleted
+        nonlocal section_blob, section_dest, section_header_dest, section_deleted, section_link
         dest = None if section_deleted else (section_dest or section_header_dest)
-        if dest:
+        # A regular file at a symlink destination is not evidence for that root, even if it contains the target name.
+        if dest and not section_link:
             surviving_destinations.add(dest)
             if section_blob:
                 blob_by_dest[dest] = section_blob
         section_blob = section_dest = section_header_dest = None
+        section_link = False
         section_deleted = False
 
     for line in _stdin_patch_headers(text):
@@ -468,6 +471,8 @@ def _extract_stdin_root_evidence(text: str) -> tuple[set[str], set[str], dict[st
                 all_paths.add(new_path)
                 section_header_dest = new_path
             continue
+        if line in {"new file mode 120000", "new mode 120000"} or (line.startswith("index ") and line.endswith(" 120000")):
+            section_link = True
         section_blob, section_dest, section_deleted = _record_evidence_header(
             line,
             all_paths,

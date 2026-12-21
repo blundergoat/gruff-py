@@ -898,6 +898,42 @@ def test_stdin_blob_evidence_breaks_filename_tie(tmp_path: Path, monkeypatch: py
     assert changed_regions_from_stdin(pkg, patch).changed_files == ("app.py",)
 
 
+def test_stdin_symlink_target_cannot_vote_for_a_regular_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A link's Git blob contains its target name, which can also be the text of a regular file.
+
+    Args:
+        tmp_path: Repository with identical Python files under both candidate roots.
+        monkeypatch: Runs the scan from the nested package.
+
+    Returns:
+        None. The tie between the Python files must still favor the repository root.
+    """
+    pkg = tmp_path / "pkg"
+    twin = pkg / "pkg"
+    twin.mkdir(parents=True)
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+    (pkg / "app.py").write_text("value = 0\n")
+    link = pkg / "link"
+    link.symlink_to("old")
+    subprocess.run(["git", "add", "app.py", "link"], cwd=pkg, check=True)
+    link.unlink()
+    link.symlink_to("target")
+    (twin / "link").write_text("target")
+    for folder in (pkg, twin):
+        (folder / "app.py").write_text("value = 1\n")
+    monkeypatch.chdir(pkg)
+    patch = subprocess.run(
+        ["git", "diff", "--src-prefix=a/", "--dst-prefix=b/", "--no-relative"], cwd=pkg, check=True, capture_output=True, text=True
+    ).stdout
+    assert "120000" in patch
+    assert "app.py" in changed_regions_from_stdin(pkg, patch).changed_files
+
+    # Once both files change again, only destination counts can break the tie.
+    for folder in (pkg, twin):
+        (folder / "app.py").write_text("value = 2\n")
+    assert "app.py" in changed_regions_from_stdin(pkg, patch).changed_files
+
+
 def test_stdin_ignores_files_below_a_linked_directory(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Keep a symlinked parent from supplying launch-directory evidence.
 
