@@ -59,7 +59,7 @@ uv build
 uv run gruff-py analyse src tests --fail-on advisory --no-baseline
 bash scripts/preflight-checks.sh
 ```
-CI (`.github/workflows/ci.yml`) runs every command above except the umbrella, plus `pip-audit` and `scripts/bump-version.sh --check`; the dogfood self-check (`analyse src tests --fail-on advisory`) fails CI on any finding, advisory included. `bash scripts/preflight-checks.sh` runs all CI gates locally plus shellcheck and docs-drift checks, writing only build output under `dist/` and tool caches. Use explicit non-mutating commands for release verification; `make lint` and `make check` may rewrite files.
+CI (`.github/workflows/ci.yml`) runs every command above except the umbrella, plus `bash -n` and shellcheck on `scripts/`, `pip-audit`, and `scripts/bump-version.sh --check`; the dogfood self-check (`analyse src tests --fail-on advisory`) fails CI on any finding, advisory included. `bash scripts/preflight-checks.sh` runs the same gates locally plus docs-drift checks, writing only build output under `dist/` and tool caches; it skips shellcheck when shellcheck is not installed, so CI can still fail there. Use explicit non-mutating commands for release verification; `make lint` and `make check` may rewrite files.
 
 ## Execution Loop: READ -> SCOPE -> ACT -> VERIFY
 When a goat-* skill is active, its Step 0 replaces READ and selects the skill's mode/depth. SCOPE still applies before writes: a skill may write when its selected mode permits writes or the user explicitly approves them. `/goat-plan` File-Write may create gitignored milestone files without a separate approval gate; `/goat-debug` D3 still requires approval before fixes. Resume at ACT after Step 0 output or when a blocking gate releases.
