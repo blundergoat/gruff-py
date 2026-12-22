@@ -17,6 +17,11 @@ All notable changes to `gruff-py`, in [Keep a Changelog](https://keepachangelog.
 
 - BREAKING: Python reports now use `security.wide-exception-suppression` in place of `security.error-suppression`. PHP keeps the old ID.
   [Update filters that read Python reports](UPGRADING.md). Existing CLI options, configs, suppressions and baselines still accept the old ID.
+- BREAKING: A scan now exits with code `2` if the path of a file it would check starts with a drive prefix such as `C:` or, on POSIX, contains a literal backslash.
+  Rename the file or add its full project path to `paths.ignore`, because reports cannot identify it reliably. Diff scans check only the changed files.
+- `hook --diff <ref>` and `hook --diff working-tree` now check only files that differ from the base, so a syntax error in an unrelated file no longer fails the hook.
+  Untracked files that Git ignores are no longer checked, even if you name them, and rules that need the whole project, such as
+  `design.single-implementor-protocol`, no longer run in these comparisons.
 - `docs.stale-param-doc` now reports medium confidence. A hook set to require high confidence no longer blocks on these warnings.
 - `gruff-py init` no longer adds `.github/` to `paths.ignore`, so new projects scan GitHub Actions workflows.
   `init --force` preserves existing `paths.ignore` entries.
@@ -30,7 +35,6 @@ All notable changes to `gruff-py`, in [Keep a Changelog](https://keepachangelog.
 - Scans limited to selected rules or pillars leave baseline findings for unchecked rules unresolved.
 - `docs.todo-density` counts markers in Python comments and ignores strings and identifiers.
 - `analyse --diff -` and `hook --diff -` resolve Git diffs from subdirectories with either `--relative` or `--no-relative` (ties favor the repository root), scan pure rename destinations whole-file, accept `git format-patch` preambles, and reject invalid octal modes, out-of-section metadata, and malformed binary blocks.
-- Diff scans now validate portable paths only on selected files, so unrelated non-portable filenames no longer fail zero-match runs.
 - `hook --report-size-crossings` now rejects `^!`, `^@`, and `^-` range shorthands as `usage-error` and fails closed when `bounded-deep-scan` skips structural analysis.
 
 ## v0.7.0 - 2026-12-12

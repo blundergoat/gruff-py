@@ -62,6 +62,13 @@ a named base, `--diff working-tree` or `--diff staged` for `HEAD`, or
 unstaged edits, including a file recreated after its deletion was staged. Before the first commit, a staged scan treats all findings in
 staged files as new. Keep the checkout and index stable until the hook exits
 so the changed lines, source files, and comparison base describe the same edit.
+Unless you also pass `--changed-ranges`, Git comparisons check only files that
+Git reports as changed. `--diff <ref>` and `--diff working-tree` also check
+untracked files, but skip those that Git ignores, even if you name them or pass
+`--include-ignored`. Run the hook separately inside a submodule or another
+nested Git repository. `--diff <ref>` and `--diff working-tree` also skip rules
+that need the whole project, such as `design.single-implementor-protocol`. Run
+the hook without `--diff` for those.
 Git comparisons apply the working tree's `.gitignore` rules to both scans,
 including rules above a nested package. They keep findings beyond the base occurrence count
 and publish them with `baselineStatus: null`.

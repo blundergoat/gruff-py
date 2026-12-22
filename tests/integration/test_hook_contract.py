@@ -1151,14 +1151,14 @@ def _git(*args: str) -> str:
     return subprocess.run([_GIT or "git", *args], check=True, capture_output=True, text=True).stdout
 
 
-@pytest.mark.parametrize("mode", ["staged", "unstaged"])
+@pytest.mark.parametrize("mode", ["staged", "unstaged", "HEAD", "working-tree"])
 def test_nested_hook_diff_limits_live_and_base_scans(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str) -> None:
     """Report a changed finding under a nested project while ignoring unrelated broken files in both trees.
 
     Args:
         tmp_path: Git repository containing the nested project.
         monkeypatch: Runs Git and the hook from the nested working directory.
-        mode: Checks either staged or unstaged edits.
+        mode: Checks staged edits, unstaged edits, or the working tree against HEAD.
 
     Returns:
         None. Checks that only the changed file is analysed and its new finding fails the hook.
@@ -1183,6 +1183,159 @@ def test_nested_hook_diff_limits_live_and_base_scans(tmp_path: Path, monkeypatch
     payload = json.loads(result.stdout)
     assert payload["run"]["analysedFiles"] == 1
     assert any(f["file"] == "app.py" for f in payload["findings"])
+
+
+@pytest.mark.skipif(_GIT is None or os.name == "nt", reason="needs git and POSIX file links")
+@pytest.mark.parametrize("operand", ["link", "link/app.py", "app-link.py"])
+def test_hook_ref_diff_checks_a_changed_file_reached_through_a_link(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, operand: str) -> None:
+    """Git lists the real file, so a path that goes through a link must still find it.
+
+    Args:
+        tmp_path: Git repository with one edited file and links to it and its directory.
+        monkeypatch: Runs Git and the hook from the repository.
+        operand: Linked directory, a file below it, or a link to the file.
+
+    Returns:
+        None. Checks that the new finding fails the hook under the real file name.
+    """
+    monkeypatch.chdir(tmp_path)
+    _git("init")
+    target = tmp_path / "src" / "app.py"
+    target.parent.mkdir()
+    target.write_text('"""Server."""\n')
+    (tmp_path / "link").symlink_to("src")
+    (tmp_path / "app-link.py").symlink_to("src/app.py")
+    _git("add", ".")
+    _git("-c", "user.name=Tests", "-c", "user.email=tests@example.invalid", "commit", "-m", "base")
+    target.write_text(target.read_text() + 'app.run(host="0.0.0.0")\n')
+
+    result = _invoke_hook("--no-config", "--diff", "HEAD", "--fail-on", "none", "--fail-on-new", operand)
+
+    assert result.exit_code == 1, result.output
+    assert {finding["file"] for finding in json.loads(result.stdout)["findings"]} == {"src/app.py"}
+
+
+@pytest.mark.skipif(_GIT is None, reason="git is required for hook --diff conformance")
+@pytest.mark.parametrize(("deleted_readme", "exit_code"), [("", 0), ("README.md", 1), ("README.rst", 1)])
+def test_hook_ref_diff_reports_a_missing_readme_only_when_the_diff_removes_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, deleted_readme: str, exit_code: int
+) -> None:
+    """Adding a clean file must not report an old project finding as new, while deleting the README must.
+
+    Args:
+        tmp_path: Git repository that has a README only when the test deletes it.
+        monkeypatch: Runs Git and the hook from the repository.
+        deleted_readme: README in the base that the working tree lacks, or an empty string for none.
+        exit_code: Expected result of ``--fail-on-new``.
+
+    Returns:
+        None. Checks the exit code for the project-level finding.
+    """
+    monkeypatch.chdir(tmp_path)
+    _git("init")
+    (tmp_path / "app.py").write_text('"""Server."""\n')
+    if deleted_readme:
+        (tmp_path / deleted_readme).write_text("# Server\n")
+    _git("add", ".")
+    _git("-c", "user.name=Tests", "-c", "user.email=tests@example.invalid", "commit", "-m", "base")
+    if deleted_readme:
+        (tmp_path / deleted_readme).unlink()
+    (tmp_path / "added.py").write_text('"""Client."""\n')
+
+    result = _invoke_hook("--no-config", "--diff", "HEAD", "--fail-on", "none", "--fail-on-new")
+
+    assert result.exit_code == exit_code, result.output
+
+
+@pytest.mark.skipif(_GIT is None, reason="git is required for hook --diff conformance")
+def test_hook_ref_diff_reports_only_the_problem_in_an_added_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Loose pytest settings are an old problem, and a protocol can have implementations outside the diff.
+
+    Args:
+        tmp_path: Git repository with loose pytest settings and a protocol that has two implementations.
+        monkeypatch: Runs Git and the hook from the repository.
+
+    Returns:
+        None. Checks that a new test and a new implementation report only the problem in the new file.
+    """
+    monkeypatch.chdir(tmp_path)
+    _git("init")
+    settings = tmp_path / "pyproject.toml"
+    settings.write_text('[project]\nversion = "1"\n[tool.pytest.ini_options]\ntestpaths = ["tests"]\n')
+    protocol = tmp_path / "store.py"
+    protocol.write_text('"""Stores."""\nfrom typing import Protocol\n\n\nclass Store(Protocol):\n    """Saves rows."""\n')
+    (tmp_path / "README.md").write_text("# Stores\n")
+    for name in ("disk", "cloud"):
+        (tmp_path / f"{name}.py").write_text(f'"""Store."""\nfrom store import Store\n\n\nclass {name.title()}(Store):\n    """Saves rows."""\n')
+    _git("add", ".")
+    _git("-c", "user.name=Tests", "-c", "user.email=tests@example.invalid", "commit", "-m", "base")
+    settings.write_text(settings.read_text().replace('"1"', '"2"'))
+    protocol.write_text(protocol.read_text().replace("Saves rows", "Keeps rows"))
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests" / "test_memory.py").write_text('"""Memory store tests."""\n')
+    (tmp_path / "memory.py").write_text(
+        '"""Memory store."""\nfrom store import Store\n\napp.run(host="0.0.0.0")\n\n\nclass Memory(Store):\n    """Saves rows."""\n'
+    )
+    _git("add", ".")
+
+    result = _invoke_hook("--no-config", "--diff", "HEAD", "--fail-on", "none", "--fail-on-new")
+
+    assert result.exit_code == 1, result.output
+    assert {finding["file"] for finding in json.loads(result.stdout)["findings"]} == {"memory.py"}
+
+
+@pytest.mark.skipif(_GIT is None, reason="git is required for hook --diff conformance")
+def test_hook_ref_diff_refuses_a_range_that_selects_no_files(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """An empty range must not look like a clean diff.
+
+    Args:
+        tmp_path: Git repository with one commit and an uncommitted finding.
+        monkeypatch: Runs Git and the hook from the repository.
+
+    Returns:
+        None. Checks that the hook exits 2 instead of passing with no files.
+    """
+    monkeypatch.chdir(tmp_path)
+    _git("init")
+    target = tmp_path / "app.py"
+    target.write_text('"""Server."""\n')
+    _git("add", ".")
+    _git("-c", "user.name=Tests", "-c", "user.email=tests@example.invalid", "commit", "-m", "base")
+    target.write_text(target.read_text() + 'app.run(host="0.0.0.0")\n')
+
+    result = _invoke_hook("--no-config", "--diff", "HEAD...HEAD", "--fail-on", "none", "--fail-on-new")
+
+    assert result.exit_code == 2, result.output
+    assert [diagnostic["type"] for diagnostic in json.loads(result.stdout)["diagnostics"]] == ["changed-region"]
+
+
+@pytest.mark.skipif(_GIT is None or os.name == "nt", reason="needs git and a filesystem that allows a backslash in a name")
+@pytest.mark.parametrize("mode", ["staged", "unstaged", "HEAD"])
+def test_hook_diff_refuses_a_changed_name_with_a_backslash(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str) -> None:
+    """A changed file whose name holds a literal backslash must stop the hook rather than go unchecked.
+
+    Args:
+        tmp_path: Git repository holding the oddly named file.
+        monkeypatch: Runs Git and the hook from the repository.
+        mode: Checks staged edits, unstaged edits, or the working tree against HEAD.
+
+    Returns:
+        None. Checks for exit 2 and a diagnostic that explains the name.
+    """
+    monkeypatch.chdir(tmp_path)
+    _git("init")
+    target = tmp_path / "dir\\name.py"
+    target.write_text('"""Server."""\n')
+    _git("add", ".")
+    _git("-c", "user.name=Tests", "-c", "user.email=tests@example.invalid", "commit", "-m", "base")
+    target.write_text(target.read_text() + 'app.run(host="0.0.0.0")\n')
+    if mode == "staged":
+        _git("add", ".")
+
+    result = _invoke_hook("--no-config", "--diff", mode, "--fail-on", "none")
+
+    assert result.exit_code == 2, result.output
+    assert "literal backslash" in json.loads(result.stdout)["diagnostics"][0]["message"]
 
 
 @pytest.mark.skipif(_GIT is None, reason="git is required for hook --diff conformance")

@@ -9,7 +9,9 @@ from __future__ import annotations
 import sys
 from collections import Counter
 from collections.abc import Callable
+from contextlib import suppress
 from dataclasses import dataclass, replace
+from functools import partial
 from pathlib import Path
 from typing import Any, cast
 
@@ -42,6 +44,7 @@ from gruffpy.finding.output_format import OutputFormat
 from gruffpy.finding.severity import Severity
 from gruffpy.hook_contract import (
     capabilities_payload,
+    changed_files_since_ref,
     config_error_payload,
     fatal_payload,
     hook_payload,
@@ -50,6 +53,7 @@ from gruffpy.hook_contract import (
     stable_identities_from_git_base,
 )
 from gruffpy.reporting.finding_display_filter import FindingDisplayFilter
+from gruffpy.rule.design.single_implementor_protocol_rule import SingleImplementorProtocolRule
 
 
 def _apply_hook_decorators(command: Callable[..., Any]) -> Callable[..., Any]:
@@ -292,7 +296,10 @@ def _execute_hook(
         if diff_ref == "-" and gate.fail_on_new:
             raise BaselineError("--fail-on-new requires a Git comparison or --baseline. A patch from stdin supplies changed lines only.")
         # A Git or stdin diff supplies the files to parse. Explicit line ranges use the requested scan paths.
-        changed_source_files = frozenset(changed_regions.changed_files) if changed_regions is not None and changed_ranges is None else None
+        changed_source_files = _hook_source_files(project_root, diff_ref, changed_regions) if changed_ranges is None else None
+        if changed_regions is None and changed_source_files is not None:
+            # Changed files alone cannot show how many classes implement a protocol.
+            exclude_rule = (*exclude_rule, SingleImplementorProtocolRule.ID)
         report = _run_hook_analysis(
             source_file_scope=changed_source_files,
             project_root=project_root,
@@ -406,6 +413,26 @@ def _hook_changed_regions(project_root: Path, diff_ref: str, paths: tuple[str, .
     if diff_ref in {"staged", "unstaged"}:
         return changed_regions_from_git(project_root, diff_ref, paths)
     return None
+
+
+def _hook_source_files(project_root: Path, diff_ref: str, changed_regions: ChangedRegionSet | None) -> frozenset[str] | None:
+    """Pick the changed files that a hook run may parse.
+
+    Args:
+        project_root: Reporting root used by the live scan and Git comparison.
+        diff_ref: Diff selector, or an empty string when omitted.
+        changed_regions: Files and lines already read for a staged, unstaged, stdin or size comparison.
+
+    Returns:
+        Project-relative names, or None when no diff was requested.
+
+    Raises:
+        ValueError: If the ref does not name one tree or Git cannot list the changes.
+    """
+    if changed_regions is not None:
+        return frozenset(changed_regions.changed_files)
+    # A comparison with a ref limits files, not lines, so changed_regions stays None and the base scan decides which findings are new.
+    return changed_files_since_ref(project_root, diff_ref) if diff_ref else None
 
 
 def _findings_before_display_filtering(report: AnalysisReport) -> tuple[Finding, ...]:
@@ -661,10 +688,10 @@ def _hook_base_identities(
         # An empty diff has no prior findings to subtract.
         if source_file_scope is not None and not source_file_scope:
             return Counter()
-        return stable_identities_from_git_base(
+        replay = partial(
+            stable_identities_from_git_base,
             project_root=project_root,
             paths=paths,
-            source_file_scope=source_file_scope,
             diff_ref=diff_ref,
             base_sizes=base_sizes,
             config_path=config_path,
@@ -673,4 +700,10 @@ def _hook_base_identities(
             deep_scan_budget=deep_scan_budget,
             execution_exclude_rules=_split_repeated_csv(exclude_rule),
         )
+        if source_file_scope is not None and base_sizes is None and diff_ref not in {"staged", "unstaged"}:
+            # Read every requested base file, so an old finding stays old when only part of its cause changed. An unrelated base file can be
+            # broken or have a name that reports cannot show. In that case, compare only the changed files.
+            with suppress(ConfigError, ValueError):
+                return replay(source_file_scope=None)
+        return replay(source_file_scope=source_file_scope)
     return None

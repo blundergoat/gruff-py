@@ -544,7 +544,11 @@ def _discover_and_parse_sources(
     # A supplied file set limits parsing. An empty patch must skip even a broken source file elsewhere in the project.
     source_file_scope = request.source_file_scope
     if source_file_scope is not None:
-        discovery_result = replace(discovery_result, files=tuple(file for file in discovery_result.files if file.display_path in source_file_scope))
+        # The diff scope spells every name with forward slashes. Match dir\name.py that way so the check below refuses it instead of skipping it.
+        discovery_result = replace(
+            discovery_result,
+            files=tuple(file for file in discovery_result.files if file.display_path.replace("\\", "/") in source_file_scope),
+        )
     if changed.active and request.changed_ranges is None:
         discovery_result = replace(
             discovery_result,

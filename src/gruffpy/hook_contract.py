@@ -544,6 +544,29 @@ def size_comparison_scope(project_root: Path, mode: str, paths: tuple[str, ...])
     return commit, working_tree_changes(project_root, commit, mode, paths)
 
 
+def changed_files_since_ref(project_root: Path, diff_ref: str) -> frozenset[str]:
+    """List the files that ``hook --diff <ref>`` or ``--diff working-tree`` may scan.
+
+    Discovery applies the requested paths afterwards. Passing them to Git would lose a changed file reached through a symlink.
+
+    Args:
+        project_root: Directory for Git operations.
+        diff_ref: The working-tree selector compares against HEAD. Any other value names the base itself.
+
+    Returns:
+        Project-relative names that differ from the base, with forward slashes. Includes deletions and non-ignored untracked files.
+
+    Raises:
+        ValueError: If the ref does not name one tree or Git cannot list the changes.
+    """
+    ref = "HEAD" if diff_ref == "working-tree" else diff_ref
+    # An empty range such as HEAD...HEAD also gives an empty diff. The base scan refuses ranges, but it does not run when no file changed.
+    _git_bytes(project_root, ["ls-tree", "--name-only", ref, "--"])
+    tracked = _git_paths(project_root, ["diff", "--relative", "--name-only", "--no-renames", "-z", ref, "--"])
+    untracked = _git_paths(project_root, ["ls-files", "--others", "--exclude-standard", "-z", "--"])
+    return frozenset(path.replace("\\", "/") for path in (*tracked, *untracked))
+
+
 def stable_identities_from_git_base(
     *,
     project_root: Path,
