@@ -115,10 +115,10 @@ def _is_test_file(display_path: str) -> bool:
         display_path: Display path to match without case or slash normalization.
 
     Returns:
-        True when the basename starts test_ and ends .py, or the path starts tests/ or contains /tests/; otherwise False.
+        True for a test_*.py or *_test.py name, or a path that starts tests/ or contains /tests/; otherwise False.
     """
     name = Path(display_path).name
-    if name.startswith("test_") and name.endswith(".py"):
+    if (name.startswith("test_") and name.endswith(".py")) or name.endswith("_test.py"):
         return True
     return "/tests/" in display_path or display_path.startswith("tests/")
 

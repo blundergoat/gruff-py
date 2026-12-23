@@ -696,7 +696,8 @@ def _machine_diff(value: Any, root: str) -> dict[str, Any] | None:
     native = _to_report_value(value)
     if not isinstance(native, dict) or not native.get("enabled"):
         return None
-    changed_files = _machine_paths(native.get("changedFiles", []), root)
+    # Discovery refuses to scan a file named like a drive, such as a:b.py. An ignored one can still change, and no report path can express it.
+    changed_files = _machine_inputs(native.get("changedFiles", []), root)
     payload: dict[str, Any] = {
         "changedFileCount": len(changed_files),
         "changedFiles": changed_files,

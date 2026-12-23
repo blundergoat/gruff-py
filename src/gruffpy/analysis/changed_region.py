@@ -240,6 +240,7 @@ def parse_unified_diff(source: str, patch: str | bytes) -> ChangedRegionSet:
 # These headers can complete a permission change, rename or copy without a hunk.
 # Additions and deletions need separate checks because a mode header alone can be the end of a truncated patch.
 _GIT_METADATA_ONLY_PREFIXES = ("new mode ", "rename to ", "copy to ")
+_GIT_MOVE_PREFIXES = ("rename from ", "rename to ", "copy from ", "copy to ")
 # A Git header whose two sides name one file under different one-letter prefixes.
 _ONE_FILE_GIT_HEADER = re.compile(r'diff --git ("?)(\w)/(.+)\1 \1(\w)/\3\1')
 
@@ -802,7 +803,8 @@ def validate_stdin_patch(patch: str | bytes) -> None:
                 needs_content_diff,
             )
             has_change = has_change or changed
-        elif line == "GIT binary patch" or line.startswith(("rename from ", "rename to ", "copy from ", "copy to ")):
+        # Text before the first file is prose, so a commit message may say "rename from the old layout".
+        elif line == "GIT binary patch" or ((has_git_header or has_file_pair) and line.startswith(_GIT_MOVE_PREFIXES)):
             raise ValueError("incomplete unified diff file metadata on stdin")
         elif has_file_pair and line != "-- " and line.startswith((" ", "-", "+")):
             raise ValueError("unified diff hunk exceeds its declared line count")
@@ -1000,7 +1002,7 @@ def _assert_stdin_metadata_path_safe(line: str) -> None:
     Raises:
         ValueError: When a rename/copy header names an outside or absolute path.
     """
-    for prefix in ("rename from ", "rename to ", "copy from ", "copy to "):
+    for prefix in _GIT_MOVE_PREFIXES:
         if line.startswith(prefix):
             _assert_stdin_header_path_safe(line[len(prefix) :].strip())
             return

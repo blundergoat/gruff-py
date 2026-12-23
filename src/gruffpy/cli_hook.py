@@ -297,7 +297,7 @@ def _execute_hook(
             raise BaselineError("--fail-on-new requires a Git comparison or --baseline. A patch from stdin supplies changed lines only.")
         # A Git or stdin diff supplies the files to parse. Explicit line ranges use the requested scan paths.
         changed_source_files = _hook_source_files(project_root, diff_ref, changed_regions) if changed_ranges is None else None
-        if changed_regions is None and changed_source_files is not None:
+        if changed_source_files is not None and (comparison.size_crossings or changed_regions is None):
             # Changed files alone cannot show how many classes implement a protocol.
             exclude_rule = (*exclude_rule, SingleImplementorProtocolRule.ID)
         report = _run_hook_analysis(
@@ -700,7 +700,7 @@ def _hook_base_identities(
             deep_scan_budget=deep_scan_budget,
             execution_exclude_rules=_split_repeated_csv(exclude_rule),
         )
-        if source_file_scope is not None and base_sizes is None and diff_ref not in {"staged", "unstaged"}:
+        if source_file_scope is not None and diff_ref not in {"staged", "unstaged"}:
             # Read every requested base file, so an old finding stays old when only part of its cause changed. An unrelated base file can be
             # broken or have a name that reports cannot show. In that case, compare only the changed files.
             with suppress(ConfigError, ValueError):

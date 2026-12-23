@@ -555,13 +555,18 @@ def metric_calibration(**kwargs: Any) -> None:
     calibration_format = cast(str, kwargs["calibration_format"])
     if top < 1:
         raise click.ClickException("--top must be greater than 0.")
-    report = build_metric_calibration_report(
-        paths=cast(tuple[str, ...], kwargs["paths"]),
-        config_path=cast(Path | None, kwargs["config_path"]),
-        no_config=cast(bool, kwargs["no_config"]),
-        include_ignored=cast(bool, kwargs["include_ignored"]),
-        project_root=Path.cwd(),
-    )
+    try:
+        report = build_metric_calibration_report(
+            paths=cast(tuple[str, ...], kwargs["paths"]),
+            config_path=cast(Path | None, kwargs["config_path"]),
+            no_config=cast(bool, kwargs["no_config"]),
+            include_ignored=cast(bool, kwargs["include_ignored"]),
+            project_root=Path.cwd(),
+        )
+    except ConfigError as exc:
+        # Discovery refuses an ambiguous source name with this error too.
+        click.echo(str(exc), err=True)
+        sys.exit(2)
     if calibration_format == "json":
         _write_stdout(json.dumps(metric_calibration_payload(report, top=top), indent=4))
         _write_stdout("\n")

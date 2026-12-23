@@ -22,7 +22,10 @@ JSON reports, hook findings, SARIF results and new baselines use the new `ruleId
 The old ID still works in CLI options, YAML, `pyproject.toml` and `# gruff:` comments.
 Gruff recognises existing `gruff.baseline.v3` reviews under the old ID. You can keep your baseline unchanged.
 
-`--diff -` now exits with code `2` for a patch from `git diff -R`, because its line numbers may not match your files. Pipe the patch without `-R`, or swap the two revisions.
+**BREAKING:** A scan now exits with code `2` if the path of a file it would check starts with a drive prefix such as `C:` or, on Linux or macOS, contains a literal backslash.
+Rename the file or add its full project path to `paths.ignore`.
+
+`--diff -` now exits with code `2` for a patch from `git diff -R`, because its line numbers may not match your files. Pipe the patch without `-R`, or swap the two revisions. Gruff cannot recognise a reversed patch made with `--no-prefix`.
 
 ## Upgrade workflow (`0.7.x` → `0.8.0`)
 

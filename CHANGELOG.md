@@ -30,10 +30,11 @@ All notable changes to `gruff-py`, in [Keep a Changelog](https://keepachangelog.
 ### Fixed
 
 - `docs.stale-param-doc` accepts options passed through `**kwargs` and ordinary parameters named `cls` or `self` on module functions.
-- Test functions and classes can share a file without a naming warning. Mixed function styles now produce just one finding.
+- Test functions and classes can share a file without a naming warning. Mixed function styles now produce just one finding, including in files named `*_test.py`.
 - Documentation checks no longer ask for a Raises section when a local handler catches the exception.
 - Scans limited to selected rules or pillars leave baseline findings for unchecked rules unresolved.
 - `docs.todo-density` counts markers in Python comments and ignores strings and identifiers.
+- JSON reports no longer crash when an ignored file has a name such as `a:b.py`. `metric-calibration` exits with code `2` and a message if it would have to read one.
 - `analyse --diff`, `analyse --since`, `hook --diff staged` and `hook --diff unstaged` now check changed files that you name through a symlink.
   They used to skip them without a message.
 - `analyse --diff -` and `hook --diff -` resolve Git diffs from subdirectories with either `--relative` or `--no-relative` (ties favor the repository root), scan pure rename destinations whole-file, accept `git format-patch` preambles, and reject invalid octal modes, out-of-section metadata, and malformed binary blocks.

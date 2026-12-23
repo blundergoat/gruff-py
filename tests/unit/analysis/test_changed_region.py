@@ -1066,7 +1066,7 @@ def test_deleted_file_patch_does_not_select_existing_old_path() -> None:
     assert parse_unified_diff("stdin", spaced_dot_patch).changed_files == ("my . file.py",)
 
     format_patch = (
-        "From 1234 Mon Sep 17 00:00:00 2001\nSubject: [PATCH] mode\n\nnew mode keeps permissions.\n\n"
+        "From 1234 Mon Sep 17 00:00:00 2001\nSubject: [PATCH] mode\n\nnew mode keeps permissions.\nrename from the old layout\nrename to app.py\n\n"
         "diff --git a/app.py b/app.py\n--- a/app.py\n+++ b/app.py\n@@ -1 +1 @@\n-a = 1\n+a = 2\n"
     )
     validate_stdin_patch(format_patch)

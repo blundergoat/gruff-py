@@ -347,6 +347,7 @@ def _filter_findings_for_hook(
     Args:
         findings: Full-scan findings in the order retained by this filter.
         changed_regions: Explicit ranges or the Git or stdin patch scope, shared with baseline matching.
+            With base_sizes it only shows which size crossings belong to the edit.
         base_stable_identities: Prior occurrence counts. None disables identity-based filtering.
         base_sizes: Prior sizes by declaration. None disables crossing checks and an empty dict means there are no sizes to compare.
         has_prior_base: Whether a Git comparison or applied baseline can attribute file and project findings to the edit.
@@ -358,12 +359,21 @@ def _filter_findings_for_hook(
     kept: list[Finding] = []
     suppressed_count = 0
     scopes = [_scope_for_finding(finding) for finding in findings]
-    covered = _base_covered_findings(findings, scopes, base_stable_identities, changed)
-    if base_sizes:
-        # Restore only the matching occurrence. The scope checks below still decide whether the edit includes it.
-        current_sizes = _function_sizes(findings)
-        crossing_ids = {id(row) for key, row in current_sizes.items() if row is not None and _crosses_size_band(base_sizes.get(key), row)}
-        covered = {index for index in covered if id(findings[index]) not in crossing_ids}
+    crossing_ids: set[int] = set()
+    if base_sizes is not None:
+        crossing_ids = {
+            id(row)
+            for key, row in _function_sizes(findings).items()
+            if row is not None and _crosses_size_band(base_sizes.get(key), row) and _is_finding_intersecting_changed_region(row, changed)
+        }
+        # An edit can cause a new finding on a line it did not touch. Ordinary findings must match the same request without the option.
+        changed = ChangedRegionSet(source="")
+    covered = {
+        index
+        for index in _base_covered_findings(findings, scopes, base_stable_identities, changed)
+        # Restore only the matching occurrence.
+        if id(findings[index]) not in crossing_ids
+    }
 
     for index, finding in enumerate(findings):
         scope = scopes[index]

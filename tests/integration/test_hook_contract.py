@@ -429,7 +429,11 @@ def test_hook_size_crossings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) ->
     sample = tmp_path / "growth.py"
     prefix = "def grow(value: int) -> int:\n"
     sample.write_text(prefix + "    value += 1\n" * 110 + "    return value\n")
-    _git("add", "growth.py")
+    client = tmp_path / "client.py"
+    client.write_text(
+        "class Client:\n    def __init__(self) -> None:\n        self._token = 1\n\n    def token(self) -> int | None:\n        return self._token\n"
+    )
+    _git("add", "growth.py", "client.py")
     _git("-c", "user.name=Test", "-c", "user.email=test@example.test", "commit", "-m", "lower band")
     # Git's terminal colours must never hide a changed file from the patch parser.
     _git("config", "color.ui", "always")
@@ -441,6 +445,12 @@ def test_hook_size_crossings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) ->
         for mode in ("HEAD", "working-tree"):
             rows = [row for row in _hook(flag, "--diff", mode, "growth.py")["findings"] if row["ruleId"] == "size.function-length"]
             assert [row["metadata"]["measured"] for row in rows] == ([150] if lines == 150 else [])
+
+    # Removing the only read leaves the assignment unused. The option must keep that finding although its line was not edited.
+    client.write_text(client.read_text().replace("return self._token", "return None"))
+    ordinary = _hook("--diff", "HEAD", "client.py")
+    assert "dead-code.unused-private-attribute" in _rule_ids(ordinary)
+    assert _hook(flag, "--diff", "HEAD", "client.py")["findings"] == ordinary["findings"]
 
 
 @pytest.mark.skipif(_GIT is None, reason="git is required for size comparisons")
@@ -1317,6 +1327,34 @@ def test_hook_ref_diff_refuses_a_range_that_selects_no_files(tmp_path: Path, mon
 
     assert result.exit_code == 2, result.output
     assert [diagnostic["type"] for diagnostic in json.loads(result.stdout)["diagnostics"]] == ["changed-region"]
+
+
+@pytest.mark.skipif(_GIT is None or os.name == "nt", reason="needs git and a filesystem that allows a colon in a name")
+def test_changed_file_named_like_a_drive_does_not_crash_reports(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Leave an ignored a:b.py out of a diff report, and exit 2 with a message when the metric command would have to read it.
+
+    Args:
+        tmp_path: Git project whose ignored file also changed.
+        monkeypatch: Runs both commands inside that project.
+
+    Returns:
+        None. The JSON report names only the ordinary changed file.
+    """
+    monkeypatch.chdir(tmp_path)
+    _git("init")
+    (tmp_path / ".gruff-py.yaml").write_text("schemaVersion: gruff-py.config.v0.1\npaths:\n  ignore: ['a:b.py']\n")
+    for text in ("X = 1\n", "X = 2\n"):
+        for name in ("a:b.py", "ok.py"):
+            (tmp_path / name).write_text(text)
+        if text == "X = 1\n":
+            _git("add", ".")
+    report = CliRunner().invoke(main, ["analyse", "--diff", "unstaged", "--format", "json", "--fail-on", "none", "."])
+    assert report.exit_code == 0, report.output
+    assert json.loads(report.stdout)["diff"]["changedFiles"] == ["ok.py"]
+
+    refused = CliRunner().invoke(main, ["metric-calibration", "--no-config", "."])
+    assert refused.exit_code == 2
+    assert "drive prefix" in refused.stderr
 
 
 @pytest.mark.skipif(_GIT is None or os.name == "nt", reason="needs git and a filesystem that allows a backslash in a name")
