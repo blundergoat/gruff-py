@@ -83,7 +83,7 @@ If neither root matches a blob, it counts surviving destination files.
 Ties go to the repository root. Gruff then keeps only paths in the selected project.
 
 If your Git config sets `diff.mnemonicPrefix`, add `--src-prefix=a/ --dst-prefix=b/` before `-- .`.
-A patch with Git's `i/` and `w/` style prefixes exits `2`.
+A patch with Git's `i/` and `w/` style prefixes exits `2`. So does a reversed patch from `git diff -R`.
 Plain unified patches without `diff --git` headers use project-relative paths. A valid empty patch selects no lines. Only added lines count as changed. A change that only deletes lines marks the line above it, and a file Git shows as binary counts in full. When piping a patch, check the
 producer's exit status (for example, with Bash `set -o pipefail`) and analyze
 the checkout used to generate it. With a piped patch, use

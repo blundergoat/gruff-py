@@ -629,9 +629,14 @@ def test_nonempty_hunk_requires_positive_starts() -> None:
             validate_stdin_patch(f"--- a/app.py\n+++ b/app.py\n{header}\n-old\n+new\n")
 
 
-@pytest.mark.parametrize(("old_prefix", "new_prefix"), [("i", "w"), ("c", "i"), ("c", "w")])
-def test_stdin_refuses_a_patch_with_mnemonic_prefixes(old_prefix: str, new_prefix: str) -> None:
+@pytest.mark.parametrize(
+    ("old_prefix", "new_prefix"),
+    [("i", "w"), ("c", "i"), ("c", "w"), ("b", "a"), ("w", "i"), ("i", "c"), ("w", "c"), ("w", "o"), ("2", "1")],
+)
+def test_stdin_refuses_a_patch_with_mnemonic_or_reversed_prefixes(old_prefix: str, new_prefix: str) -> None:
     """Refuse a piped patch written under diff.mnemonicPrefix, whose paths would match no project file and pass as clean.
+
+    ``git diff -R`` swaps the two letters, or the usual ``a/`` and ``b/``, so both orders are covered.
 
     Args:
         old_prefix: Letter Git wrote before the old path.
@@ -659,13 +664,26 @@ def test_prefixless_move_between_mnemonic_directories(kind: str, old: str, new: 
         new: Destination filename under w/.
 
     Returns:
-        None. Only the matching pair selects the destination.
+        None. Only the matching pair selects the destination, in either direction.
     """
-    patch = f"diff --git i/{old} w/{new}\nsimilarity index 100%\n{kind} from i/{old}\n{kind} to w/{new}\n"
+    for source, target in (("i", "w"), ("w", "i"), ("b", "a")):
+        patch = f"diff --git {source}/{old} {target}/{new}\nsimilarity index 100%\n{kind} from {source}/{old}\n{kind} to {target}/{new}\n"
+        validate_stdin_patch(patch)
+        assert parse_unified_diff("stdin", patch).whole_files == {f"{target}/{new}"}
+        with pytest.raises(ValueError, match="--src-prefix=a/"):
+            validate_stdin_patch(patch.replace(f"to {target}/{new}", f"to {new}"))
+
+
+def test_prefixless_edit_in_a_folder_that_looks_like_two_prefixes() -> None:
+    """Accept an edit below ``b/my a/``, because ``--no-prefix`` repeats one path on both sides of the header.
+
+    Returns:
+        None. The edited file is selected under its full name.
+    """
+    path = "b/my a/app.py"
+    patch = f"diff --git {path} {path}\n--- {path}\n+++ {path}\n@@ -1 +1 @@\n-old\n+new\n"
     validate_stdin_patch(patch)
-    assert parse_unified_diff("stdin", patch).whole_files == {f"w/{new}"}
-    with pytest.raises(ValueError, match="mnemonic"):
-        validate_stdin_patch(patch.replace(f"to w/{new}", f"to {new}"))
+    assert set(parse_unified_diff("stdin", patch).ranges_by_file) == {path}
 
 
 @pytest.mark.parametrize("change", ["rename", "chmod", "delete"])

@@ -22,6 +22,8 @@ JSON reports, hook findings, SARIF results and new baselines use the new `ruleId
 The old ID still works in CLI options, YAML, `pyproject.toml` and `# gruff:` comments.
 Gruff recognises existing `gruff.baseline.v3` reviews under the old ID. You can keep your baseline unchanged.
 
+`--diff -` now exits with code `2` for a patch from `git diff -R`, because its line numbers may not match your files. Pipe the patch without `-R`, or swap the two revisions.
+
 ## Upgrade workflow (`0.7.x` → `0.8.0`)
 
 1. Update CI filters and dashboards that compare Python findings by `ruleId`.

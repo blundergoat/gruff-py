@@ -288,7 +288,7 @@ def _execute_hook(
         base_sizes: dict[str, Finding | None] | None = None
         changed_regions: ChangedRegionSet | None
         if comparison.size_crossings:
-            diff_ref, changed_regions = size_comparison_scope(project_root, diff_ref, scan_paths)
+            diff_ref, changed_regions = size_comparison_scope(project_root, diff_ref)
             base_sizes = {}
         else:
             changed_regions = _hook_changed_regions(project_root, diff_ref, scan_paths)

@@ -523,13 +523,14 @@ def _crosses_size_band(before: Finding | None, after: Finding) -> bool:
     )
 
 
-def size_comparison_scope(project_root: Path, mode: str, paths: tuple[str, ...]) -> tuple[str, ChangedRegionSet]:
+def size_comparison_scope(project_root: Path, mode: str) -> tuple[str, ChangedRegionSet]:
     """Resolve the base once so file selection and prior function lengths use the same commit.
+
+    Discovery applies the requested paths afterwards, as it does for ``changed_files_since_ref``.
 
     Args:
         project_root: Directory for Git operations.
         mode: The working-tree selector compares against HEAD. An explicit ref selects its commit directly.
-        paths: Requested operands relative to the project.
 
     Returns:
         The verified commit ID and the changes to scan, including whole-file coverage for non-ignored untracked files.
@@ -541,7 +542,7 @@ def size_comparison_scope(project_root: Path, mode: str, paths: tuple[str, ...])
     # A branch and tag can share a name. Force Git to warn even if the user disabled ambiguity warnings, so the hook can reject the ref.
     verify = ["-c", "core.warnAmbiguousRefs=true", "rev-parse", "--verify", "--end-of-options", ref + "^{commit}"]
     commit = _git_bytes(project_root, verify, reject_warnings=True).decode("ascii").strip()
-    return commit, working_tree_changes(project_root, commit, mode, paths)
+    return commit, working_tree_changes(project_root, commit, mode, ())
 
 
 def changed_files_since_ref(project_root: Path, diff_ref: str) -> frozenset[str]:

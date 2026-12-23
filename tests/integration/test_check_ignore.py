@@ -214,6 +214,7 @@ def test_ignored_tests_still_count_as_references_for_dead_code(tmp_path: Path, m
     """Keep a symbol used only from an ignored test tree out of dead-code findings, and report a truly unused one.
 
     The rule is opt-in, so a default run reports nothing from it and the configured run enables it.
+    An ignored file whose name reports cannot show must not stop the configured run.
 
     Args:
         tmp_path: Temporary project root populated with a package, ignored test tree and rule config.
@@ -231,6 +232,9 @@ def test_ignored_tests_still_count_as_references_for_dead_code(tmp_path: Path, m
         'def used_by_nobody() -> int:\n    """Return two."""\n    return 2\n',
     )
     _write(tmp_path / "tests" / "test_api.py", "from pkg.api import used_only_by_tests\n\n\ndef test_one():\n    assert used_only_by_tests() == 1\n")
+
+    # On POSIX this is one file name with a backslash in it.
+    _write(tmp_path / "tests" / "odd\\name.py")
 
     default_run = CliRunner().invoke(main, ["analyse", "--format", "json", "--fail-on", "none", "--no-baseline"])
     _write(

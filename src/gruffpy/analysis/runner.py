@@ -799,7 +799,10 @@ def _reference_only_trees(
     if scan_scope != "full-project" or not config.ignored_path_patterns or ExportedButUnreferencedRule.ID not in enabled_rule_ids:
         return ()
     analysed = {source_file.absolute_path for source_file in discovery_result.files}
-    unfiltered = SourceDiscovery(request.project_root).discover(list(request.paths), include_ignored=request.include_ignored)
+    # These files never appear in a report, so a name that reports cannot show must not stop the scan.
+    unfiltered = SourceDiscovery(request.project_root).discover(
+        list(request.paths), include_ignored=request.include_ignored, validate_portable_paths=False
+    )
     parser = PythonFileParser()
     trees: list[ast.Module] = []
     # Successfully parsed Python files removed by the configured globs contribute references, and nothing else is parsed twice.

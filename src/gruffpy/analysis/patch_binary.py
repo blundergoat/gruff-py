@@ -6,6 +6,42 @@ from collections.abc import Iterator
 _GIT_MODE_RE = re.compile(r"^[0-7]{6}$")
 _BINARY_HEADER_RE = re.compile(r"(?:literal|delta) [0-9]+")
 _BINARY_ROW_RE = re.compile(r"[A-Za-z](?:[!-~]{5})+")
+# The pairs diff.mnemonicPrefix writes: commit, index, work tree and object, plus 1 and 2 for --no-index.
+_MNEMONIC_PAIRS = frozenset({("c", "i"), ("i", "w"), ("c", "w"), ("o", "w"), ("1", "2")})
+# git diff -R swaps each of those pairs, and the usual a/ and b/.
+_REVERSED_PAIRS = frozenset({("b", "a"), *((new, old) for old, new in _MNEMONIC_PAIRS)})
+
+
+def has_unconfirmed_prefixes(paths: str, pairs: frozenset[tuple[str, str]] = _MNEMONIC_PAIRS | _REVERSED_PAIRS) -> bool:
+    """Report whether the paths in a Git header may carry mnemonic or reversed prefixes instead of real folder names.
+
+    Args:
+        paths: Text after ``diff --git``, with both paths still joined.
+        pairs: Source and destination letters to look for.
+
+    Returns:
+        True when one pair fits. Only rename or copy metadata can then prove that the letters are folders.
+    """
+    # With --no-prefix an edit repeats one path, and a folder such as "b/my a/" can look like two prefixes.
+    if paths[: len(paths) // 2] == paths[len(paths) // 2 + 1 :]:
+        return False
+    return any(paths.startswith((f"{old}/", f'"{old}/')) and (f" {new}/" in paths or f' "{new}/' in paths) for old, new in pairs)
+
+
+def prefix_error(paths: str) -> ValueError:
+    """Explain why a header's prefixes were refused and which command writes a usable patch.
+
+    Args:
+        paths: Header paths that no rename or copy metadata confirmed.
+
+    Returns:
+        Error that names either the reversed direction or the mnemonic prefixes.
+    """
+    if has_unconfirmed_prefixes(paths, _REVERSED_PAIRS):
+        return ValueError("stdin patch is reversed; pipe git diff --src-prefix=a/ --dst-prefix=b/ without -R, or swap the two revisions")
+    return ValueError(
+        "stdin patch uses Git's mnemonic path prefixes (diff.mnemonicPrefix); pipe the output of git diff --src-prefix=a/ --dst-prefix=b/ instead"
+    )
 
 
 def is_valid_git_mode(mode_value: str) -> bool:

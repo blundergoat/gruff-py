@@ -1187,16 +1187,18 @@ def test_nested_hook_diff_limits_live_and_base_scans(tmp_path: Path, monkeypatch
 
 @pytest.mark.skipif(_GIT is None or os.name == "nt", reason="needs git and POSIX file links")
 @pytest.mark.parametrize("operand", ["link", "link/app.py", "app-link.py"])
-def test_hook_ref_diff_checks_a_changed_file_reached_through_a_link(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, operand: str) -> None:
+@pytest.mark.parametrize("mode", ["HEAD", "staged", "unstaged"])
+def test_hook_diff_checks_a_changed_file_reached_through_a_link(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str, operand: str) -> None:
     """Git lists the real file, so a path that goes through a link must still find it.
 
     Args:
         tmp_path: Git repository with one edited file and links to it and its directory.
         monkeypatch: Runs Git and the hook from the repository.
+        mode: Commit, index or working-tree comparison.
         operand: Linked directory, a file below it, or a link to the file.
 
     Returns:
-        None. Checks that the new finding fails the hook under the real file name.
+        None. Checks that the new finding fails the hook under the real file name, and that a size comparison reports it too.
     """
     monkeypatch.chdir(tmp_path)
     _git("init")
@@ -1209,10 +1211,18 @@ def test_hook_ref_diff_checks_a_changed_file_reached_through_a_link(tmp_path: Pa
     _git("-c", "user.name=Tests", "-c", "user.email=tests@example.invalid", "commit", "-m", "base")
     target.write_text(target.read_text() + 'app.run(host="0.0.0.0")\n')
 
-    result = _invoke_hook("--no-config", "--diff", "HEAD", "--fail-on", "none", "--fail-on-new", operand)
+    # Only the staged comparison reads the edit from the index.
+    if mode == "staged":
+        _git("add", "src/app.py")
+
+    result = _invoke_hook("--no-config", "--diff", mode, "--fail-on", "none", "--fail-on-new", operand)
 
     assert result.exit_code == 1, result.output
     assert {finding["file"] for finding in json.loads(result.stdout)["findings"]} == {"src/app.py"}
+    # A size comparison selects its files separately and accepts only a commit or the working tree.
+    if mode == "HEAD":
+        sized = _invoke_hook("--no-config", "--diff", mode, "--report-size-crossings", operand)
+        assert {finding["file"] for finding in json.loads(sized.stdout)["findings"]} == {"src/app.py"}
 
 
 @pytest.mark.skipif(_GIT is None, reason="git is required for hook --diff conformance")

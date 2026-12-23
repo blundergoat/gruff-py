@@ -15,7 +15,14 @@ from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 
-from gruffpy.analysis.patch_binary import consume_binary_block, is_binary_marker, is_valid_git_mode, step_git_metadata_pair
+from gruffpy.analysis.patch_binary import (
+    consume_binary_block,
+    has_unconfirmed_prefixes,
+    is_binary_marker,
+    is_valid_git_mode,
+    prefix_error,
+    step_git_metadata_pair,
+)
 from gruffpy.finding.finding import Finding
 from gruffpy.parser.analysis_unit import AnalysisUnit
 from gruffpy.parser.node_index import walk_nodes
@@ -233,10 +240,8 @@ def parse_unified_diff(source: str, patch: str | bytes) -> ChangedRegionSet:
 # These headers can complete a permission change, rename or copy without a hunk.
 # Additions and deletions need separate checks because a mode header alone can be the end of a truncated patch.
 _GIT_METADATA_ONLY_PREFIXES = ("new mode ", "rename to ", "copy to ")
-# A Git header whose two sides name one file under different one-letter prefixes, and the pairs diff.mnemonicPrefix writes:
-# commit, index, work tree and object, plus 1 and 2 for --no-index.
+# A Git header whose two sides name one file under different one-letter prefixes.
 _ONE_FILE_GIT_HEADER = re.compile(r'diff --git ("?)(\w)/(.+)\1 \1(\w)/\3\1')
-_MNEMONIC_PREFIX_PAIRS = frozenset({("c", "i"), ("i", "w"), ("c", "w"), ("o", "w"), ("1", "2")})
 
 
 def changed_regions_from_stdin(project_root: Path, patch: str | bytes) -> ChangedRegionSet:
@@ -849,13 +854,8 @@ def _assert_stdin_header_path_safe(raw_token: str, *, strip_prefix: str = "") ->
         raise ValueError(f"stdin patch contains a path outside the project: {decoded}")
 
 
-_MNEMONIC_ERROR = (
-    "stdin patch uses Git's mnemonic path prefixes (diff.mnemonicPrefix); pipe the output of git diff --src-prefix=a/ --dst-prefix=b/ instead"
-)
-
-
 def _checked_patch_headers(text: str) -> Iterator[str]:
-    """Use rename or copy metadata to distinguish literal directories from Git's mnemonic prefixes.
+    """Use rename or copy metadata to distinguish literal directories from mnemonic or reversed Git prefixes.
 
     For example, a move from i/old.py to w/new file.py names both directories in its metadata.
     Without that evidence, treating i/ and w/ as directories could silently select no files.
@@ -867,7 +867,7 @@ def _checked_patch_headers(text: str) -> Iterator[str]:
         Header lines in their original order, excluding hunk bodies.
 
     Raises:
-        ValueError: A metadata pair is incomplete or a possible mnemonic pair lacks matching metadata in its own section.
+        ValueError: A metadata pair is incomplete or a possible prefix pair lacks matching metadata in its own section.
     """
     unconfirmed_paths = None
     expected = source = ""
@@ -875,7 +875,7 @@ def _checked_patch_headers(text: str) -> Iterator[str]:
     for line in _stdin_patch_headers(text):
         # Only metadata from this section can confirm the paths before the first text hunk.
         if unconfirmed_paths and line.startswith(("diff --git ", "--- ")):
-            raise ValueError(_MNEMONIC_ERROR)
+            raise prefix_error(unconfirmed_paths)
         if line.startswith(("diff --git ", "--- ", "+++ ", "@@")):
             if expected:
                 raise ValueError("incomplete unified diff file metadata on stdin")
@@ -888,17 +888,17 @@ def _checked_patch_headers(text: str) -> Iterator[str]:
     if expected:
         raise ValueError("incomplete unified diff file metadata on stdin")
     if unconfirmed_paths:
-        raise ValueError(_MNEMONIC_ERROR)
+        raise prefix_error(unconfirmed_paths)
 
 
 def _check_stdin_git_header(line: str) -> str | None:
-    """Check paths and flag possible mnemonic prefixes for comparison with rename or copy metadata.
+    """Check paths and flag possible mnemonic or reversed prefixes for comparison with rename or copy metadata.
 
     Args:
         line: Full ``diff --git ...`` header line read from stdin.
 
     Returns:
-        The unsplit paths for a possible mnemonic pair that needs matching move metadata, otherwise None.
+        The unsplit paths for a possible prefix pair that needs matching move metadata, otherwise None.
 
     Raises:
         ValueError: When either path escapes root.
@@ -910,9 +910,8 @@ def _check_stdin_git_header(line: str) -> str | None:
         return None
     rest = line[len("diff --git ") :]
     # Defer the split until the move metadata gives us both filenames, including any spaces.
-    for old, new in _MNEMONIC_PREFIX_PAIRS:
-        if rest.startswith((f"{old}/", f'"{old}/')) and (f" {new}/" in rest or f' "{new}/' in rest):
-            return rest
+    if has_unconfirmed_prefixes(rest):
+        return rest
     first, cursor = _read_git_header_token(rest, 0)
     second, tail_cursor = _read_git_header_token(rest, cursor) if first is not None else (None, cursor)
     if rest[tail_cursor:].strip():
@@ -1382,6 +1381,7 @@ def changed_regions_from_git(
         ValueError: Git could not produce the diff or, in working-tree mode, list untracked files.
             Also raised in staged mode when a staged file has unstaged edits.
     """
+    paths = _with_link_targets(project_root, paths)
     if mode == "working-tree":
         return working_tree_changes(project_root, "HEAD", mode, paths)
     if mode == "staged":
@@ -1411,6 +1411,23 @@ def changed_regions_from_git(
             ["diff", "--merge-base", *GIT_PATCH_OPTIONS, "--end-of-options", mode, "--", *paths],
         ),
     )
+
+
+def _with_link_targets(project_root: Path, paths: tuple[str, ...]) -> tuple[str, ...]:
+    """Add the real path of each requested path, because Git matches names and never follows links.
+
+    Args:
+        project_root: Root that relative paths start from.
+        paths: Requested paths, which may name a link or go through one.
+
+    Returns:
+        The requested paths followed by their targets inside the project, without repeats.
+    """
+    root = Path(os.path.realpath(project_root))
+    # realpath also accepts a link that points to itself; discovery reports that one.
+    resolved = [Path(os.path.realpath(root / path)) for path in paths]
+    targets = [path.relative_to(root).as_posix() for path in resolved if path.is_relative_to(root)]
+    return tuple(dict.fromkeys((*paths, *targets)))
 
 
 def _refuse_unstaged_edits(project_root: Path, paths: tuple[str, ...]) -> None:
