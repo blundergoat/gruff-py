@@ -22,6 +22,8 @@ All notable changes to `gruff-py`, in [Keep a Changelog](https://keepachangelog.
 - `hook --diff <ref>` and `hook --diff working-tree` now check only files that differ from the base, so a syntax error in an unrelated file no longer fails the hook.
   Untracked files that Git ignores are no longer checked, even if you name them, and rules that need the whole project, such as
   `design.single-implementor-protocol`, no longer run in these comparisons.
+- BREAKING: `analyse --diff`, `analyse --since` and `hook --diff staged` now report every finding in a file that you move or rename without editing, as `hook --diff <ref>` already did.
+  A gate that used to pass can now fail. If you use a baseline, regenerate it after the move to accept the old findings.
 - `docs.stale-param-doc` now reports medium confidence. A hook set to require high confidence no longer blocks on these warnings.
 - `gruff-py init` no longer adds `.github/` to `paths.ignore`, so new projects scan GitHub Actions workflows.
   `init --force` preserves existing `paths.ignore` entries.
