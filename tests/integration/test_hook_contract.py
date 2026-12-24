@@ -9,6 +9,7 @@ Covered paths include ``--diff`` with a Git base or a piped patch, baselines, su
 
 import ast
 import json
+import os
 import shutil
 import subprocess
 from pathlib import Path
@@ -36,6 +37,7 @@ _ADVERTISED_SUPPORTS = {
     "metadata": True,
     "newOnly": True,
     "scopeField": True,
+    "sizeBandCrossings": True,
     "stableIdentity": True,
 }
 _SCOPES = {"line", "symbol", "file", "project"}
@@ -89,6 +91,7 @@ def test_hook_capabilities_advertise_contract() -> None:
         "diff": "--diff",
         "failOnDiagnostics": "--fail-on-diagnostics",
         "minConfidence": "--min-confidence",
+        "sizeBandCrossings": "--report-size-crossings",
     }
     assert payload["flagOrder"] == "any"
 
@@ -388,6 +391,97 @@ def test_hook_diff_new_only_uses_stable_identity(
     _write_long_file(sample, total_lines=1020)
     grown = _hook("--diff", "HEAD", "src/sample.py")
     assert "size.file-length" not in _rule_ids(grown)
+
+
+def test_hook_size_crossings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Check an already oversized function at and below the upper boundary and refuse a missing base.
+
+    Args:
+        tmp_path: Isolated Git project.
+        monkeypatch: Runs the hook inside that project.
+
+    Returns:
+        None. Checks refusal diagnostics and the measured crossing.
+    """
+    monkeypatch.chdir(tmp_path)
+    _git("init")
+    flag = "--report-size-crossings"
+    for options, kind in [
+        ([], "usage-error"),
+        (["--diff", "-"], "usage-error"),
+        (["--diff", "HEAD~1..HEAD"], "usage-error"),
+        (["--diff", "HEAD...topic"], "usage-error"),
+        (["--diff", "HEAD^!"], "usage-error"),
+        (["--diff", "HEAD^@"], "usage-error"),
+        (["--diff", "HEAD^-"], "usage-error"),
+        (["--diff", "HEAD^-1"], "usage-error"),
+        (["--diff", "HEAD^-12"], "usage-error"),
+        (["--diff", "staged", "--diff", "HEAD"], "usage-error"),
+        (["--diff=HEAD", "--diff=staged"], "usage-error"),
+        (["--diff", "working-tree"], "changed-region"),
+    ]:
+        result = CliRunner().invoke(main, ["hook", flag, *options])
+        assert result.exit_code == 2
+        payload = json.loads(result.stdout)
+        assert payload["findings"] == []
+        assert [row["type"] for row in payload["diagnostics"]] == [kind]
+
+    sample = tmp_path / "growth.py"
+    prefix = "def grow(value: int) -> int:\n"
+    sample.write_text(prefix + "    value += 1\n" * 110 + "    return value\n")
+    client = tmp_path / "client.py"
+    client.write_text(
+        "class Client:\n    def __init__(self) -> None:\n        self._token = 1\n\n    def token(self) -> int | None:\n        return self._token\n"
+    )
+    _git("add", "growth.py", "client.py")
+    _git("-c", "user.name=Test", "-c", "user.email=test@example.test", "commit", "-m", "lower band")
+    # Git's terminal colours must never hide a changed file from the patch parser.
+    _git("config", "color.ui", "always")
+    # The definition and return each count as one line. Only the 150-line version reaches the upper band.
+    for lines in (149, 150):
+        sample.write_text(prefix + "    value += 1\n" * (lines - 2) + "    return value\n")
+        args = ("--diff", "HEAD", "growth.py")
+        assert "size.function-length" not in _rule_ids(_hook(*args))
+        for mode in ("HEAD", "working-tree"):
+            rows = [row for row in _hook(flag, "--diff", mode, "growth.py")["findings"] if row["ruleId"] == "size.function-length"]
+            assert [row["metadata"]["measured"] for row in rows] == ([150] if lines == 150 else [])
+
+    # Removing the only read leaves the assignment unused. The option must keep that finding although its line was not edited.
+    client.write_text(client.read_text().replace("return self._token", "return None"))
+    ordinary = _hook("--diff", "HEAD", "client.py")
+    assert "dead-code.unused-private-attribute" in _rule_ids(ordinary)
+    assert _hook(flag, "--diff", "HEAD", "client.py")["findings"] == ordinary["findings"]
+
+
+@pytest.mark.skipif(_GIT is None, reason="git is required for size comparisons")
+def test_size_comparison_keeps_untracked_files_and_rejects_ambiguous_refs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep an untracked file's first size violation visible and reject a ref shared by a branch and a tag.
+
+    Args:
+        tmp_path: Git project with a new oversized function.
+        monkeypatch: Runs the hook inside that project.
+
+    Returns:
+        None. Both HEAD and working-tree report the violation with exit 1. An ambiguous ref produces a changed-region diagnostic and exit 2.
+    """
+    monkeypatch.chdir(tmp_path)
+    _git("init")
+    _git("-c", "user.name=Test", "-c", "user.email=test@example.test", "commit", "--allow-empty", "-m", "base")
+    # The accented name exposes Git path quoting when the hook lists untracked files.
+    (tmp_path / "café.py").write_text("def grow(value: int) -> int:\n" + "    value += 1\n" * 148 + "    return value\n")
+    flag = "--report-size-crossings"
+    for mode in ("HEAD", "working-tree"):
+        result = _invoke_hook(flag, "--diff", mode, "--fail-on", "error", ".")
+        assert result.exit_code == 1, result.output
+        row = _finding_by_rule(json.loads(result.stdout), "size.function-length")
+        assert row["metadata"]["measured"] == 150
+
+    _git("branch", "same")
+    _git("tag", "same")
+    _git("config", "core.warnAmbiguousRefs", "false")
+    refused = _invoke_hook(flag, "--diff", "same", ".")
+    assert refused.exit_code == 2
+    assert json.loads(refused.stdout)["diagnostics"][0]["type"] == "changed-region"
 
 
 def test_hook_missing_source_is_fatal(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1067,14 +1161,14 @@ def _git(*args: str) -> str:
     return subprocess.run([_GIT or "git", *args], check=True, capture_output=True, text=True).stdout
 
 
-@pytest.mark.parametrize("mode", ["staged", "unstaged"])
+@pytest.mark.parametrize("mode", ["staged", "unstaged", "HEAD", "working-tree"])
 def test_nested_hook_diff_limits_live_and_base_scans(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str) -> None:
     """Report a changed finding under a nested project while ignoring unrelated broken files in both trees.
 
     Args:
         tmp_path: Git repository containing the nested project.
         monkeypatch: Runs Git and the hook from the nested working directory.
-        mode: Checks either staged or unstaged edits.
+        mode: Checks staged edits, unstaged edits, or the working tree against HEAD.
 
     Returns:
         None. Checks that only the changed file is analysed and its new finding fails the hook.
@@ -1099,6 +1193,197 @@ def test_nested_hook_diff_limits_live_and_base_scans(tmp_path: Path, monkeypatch
     payload = json.loads(result.stdout)
     assert payload["run"]["analysedFiles"] == 1
     assert any(f["file"] == "app.py" for f in payload["findings"])
+
+
+@pytest.mark.skipif(_GIT is None or os.name == "nt", reason="needs git and POSIX file links")
+@pytest.mark.parametrize("operand", ["link", "link/app.py", "app-link.py"])
+@pytest.mark.parametrize("mode", ["HEAD", "staged", "unstaged"])
+def test_hook_diff_checks_a_changed_file_reached_through_a_link(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str, operand: str) -> None:
+    """Git lists the real file, so a path that goes through a link must still find it.
+
+    Args:
+        tmp_path: Git repository with one edited file and links to it and its directory.
+        monkeypatch: Runs Git and the hook from the repository.
+        mode: Commit, index or working-tree comparison.
+        operand: Linked directory, a file below it, or a link to the file.
+
+    Returns:
+        None. Checks that the new finding fails the hook under the real file name, and that a size comparison reports it too.
+    """
+    monkeypatch.chdir(tmp_path)
+    _git("init")
+    target = tmp_path / "src" / "app.py"
+    target.parent.mkdir()
+    target.write_text('"""Server."""\n')
+    (tmp_path / "link").symlink_to("src")
+    (tmp_path / "app-link.py").symlink_to("src/app.py")
+    _git("add", ".")
+    _git("-c", "user.name=Tests", "-c", "user.email=tests@example.invalid", "commit", "-m", "base")
+    target.write_text(target.read_text() + 'app.run(host="0.0.0.0")\n')
+
+    # Only the staged comparison reads the edit from the index.
+    if mode == "staged":
+        _git("add", "src/app.py")
+
+    result = _invoke_hook("--no-config", "--diff", mode, "--fail-on", "none", "--fail-on-new", operand)
+
+    assert result.exit_code == 1, result.output
+    assert {finding["file"] for finding in json.loads(result.stdout)["findings"]} == {"src/app.py"}
+    # A size comparison selects its files separately and accepts only a commit or the working tree.
+    if mode == "HEAD":
+        sized = _invoke_hook("--no-config", "--diff", mode, "--report-size-crossings", operand)
+        assert {finding["file"] for finding in json.loads(sized.stdout)["findings"]} == {"src/app.py"}
+
+
+@pytest.mark.skipif(_GIT is None, reason="git is required for hook --diff conformance")
+@pytest.mark.parametrize(("deleted_readme", "exit_code"), [("", 0), ("README.md", 1), ("README.rst", 1)])
+def test_hook_ref_diff_reports_a_missing_readme_only_when_the_diff_removes_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, deleted_readme: str, exit_code: int
+) -> None:
+    """Adding a clean file must not report an old project finding as new, while deleting the README must.
+
+    Args:
+        tmp_path: Git repository that has a README only when the test deletes it.
+        monkeypatch: Runs Git and the hook from the repository.
+        deleted_readme: README in the base that the working tree lacks, or an empty string for none.
+        exit_code: Expected result of ``--fail-on-new``.
+
+    Returns:
+        None. Checks the exit code for the project-level finding.
+    """
+    monkeypatch.chdir(tmp_path)
+    _git("init")
+    (tmp_path / "app.py").write_text('"""Server."""\n')
+    if deleted_readme:
+        (tmp_path / deleted_readme).write_text("# Server\n")
+    _git("add", ".")
+    _git("-c", "user.name=Tests", "-c", "user.email=tests@example.invalid", "commit", "-m", "base")
+    if deleted_readme:
+        (tmp_path / deleted_readme).unlink()
+    (tmp_path / "added.py").write_text('"""Client."""\n')
+
+    result = _invoke_hook("--no-config", "--diff", "HEAD", "--fail-on", "none", "--fail-on-new")
+
+    assert result.exit_code == exit_code, result.output
+
+
+@pytest.mark.skipif(_GIT is None, reason="git is required for hook --diff conformance")
+def test_hook_ref_diff_reports_only_the_problem_in_an_added_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Loose pytest settings are an old problem, and a protocol can have implementations outside the diff.
+
+    Args:
+        tmp_path: Git repository with loose pytest settings and a protocol that has two implementations.
+        monkeypatch: Runs Git and the hook from the repository.
+
+    Returns:
+        None. Checks that a new test and a new implementation report only the problem in the new file.
+    """
+    monkeypatch.chdir(tmp_path)
+    _git("init")
+    settings = tmp_path / "pyproject.toml"
+    settings.write_text('[project]\nversion = "1"\n[tool.pytest.ini_options]\ntestpaths = ["tests"]\n')
+    protocol = tmp_path / "store.py"
+    protocol.write_text('"""Stores."""\nfrom typing import Protocol\n\n\nclass Store(Protocol):\n    """Saves rows."""\n')
+    (tmp_path / "README.md").write_text("# Stores\n")
+    for name in ("disk", "cloud"):
+        (tmp_path / f"{name}.py").write_text(f'"""Store."""\nfrom store import Store\n\n\nclass {name.title()}(Store):\n    """Saves rows."""\n')
+    _git("add", ".")
+    _git("-c", "user.name=Tests", "-c", "user.email=tests@example.invalid", "commit", "-m", "base")
+    settings.write_text(settings.read_text().replace('"1"', '"2"'))
+    protocol.write_text(protocol.read_text().replace("Saves rows", "Keeps rows"))
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests" / "test_memory.py").write_text('"""Memory store tests."""\n')
+    (tmp_path / "memory.py").write_text(
+        '"""Memory store."""\nfrom store import Store\n\napp.run(host="0.0.0.0")\n\n\nclass Memory(Store):\n    """Saves rows."""\n'
+    )
+    _git("add", ".")
+
+    result = _invoke_hook("--no-config", "--diff", "HEAD", "--fail-on", "none", "--fail-on-new")
+
+    assert result.exit_code == 1, result.output
+    assert {finding["file"] for finding in json.loads(result.stdout)["findings"]} == {"memory.py"}
+
+
+@pytest.mark.skipif(_GIT is None, reason="git is required for hook --diff conformance")
+def test_hook_ref_diff_refuses_a_range_that_selects_no_files(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """An empty range must not look like a clean diff.
+
+    Args:
+        tmp_path: Git repository with one commit and an uncommitted finding.
+        monkeypatch: Runs Git and the hook from the repository.
+
+    Returns:
+        None. Checks that the hook exits 2 instead of passing with no files.
+    """
+    monkeypatch.chdir(tmp_path)
+    _git("init")
+    target = tmp_path / "app.py"
+    target.write_text('"""Server."""\n')
+    _git("add", ".")
+    _git("-c", "user.name=Tests", "-c", "user.email=tests@example.invalid", "commit", "-m", "base")
+    target.write_text(target.read_text() + 'app.run(host="0.0.0.0")\n')
+
+    result = _invoke_hook("--no-config", "--diff", "HEAD...HEAD", "--fail-on", "none", "--fail-on-new")
+
+    assert result.exit_code == 2, result.output
+    assert [diagnostic["type"] for diagnostic in json.loads(result.stdout)["diagnostics"]] == ["changed-region"]
+
+
+@pytest.mark.skipif(_GIT is None or os.name == "nt", reason="needs git and a filesystem that allows a colon in a name")
+def test_changed_file_named_like_a_drive_does_not_crash_reports(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Leave an ignored a:b.py out of a diff report, and exit 2 with a message when the metric command would have to read it.
+
+    Args:
+        tmp_path: Git project whose ignored file also changed.
+        monkeypatch: Runs both commands inside that project.
+
+    Returns:
+        None. The JSON report names only the ordinary changed file.
+    """
+    monkeypatch.chdir(tmp_path)
+    _git("init")
+    (tmp_path / ".gruff-py.yaml").write_text("schemaVersion: gruff-py.config.v0.1\npaths:\n  ignore: ['a:b.py']\n")
+    for text in ("X = 1\n", "X = 2\n"):
+        for name in ("a:b.py", "ok.py"):
+            (tmp_path / name).write_text(text)
+        if text == "X = 1\n":
+            _git("add", ".")
+    report = CliRunner().invoke(main, ["analyse", "--diff", "unstaged", "--format", "json", "--fail-on", "none", "."])
+    assert report.exit_code == 0, report.output
+    assert json.loads(report.stdout)["diff"]["changedFiles"] == ["ok.py"]
+
+    refused = CliRunner().invoke(main, ["metric-calibration", "--no-config", "."])
+    assert refused.exit_code == 2
+    assert "drive prefix" in refused.stderr
+
+
+@pytest.mark.skipif(_GIT is None or os.name == "nt", reason="needs git and a filesystem that allows a backslash in a name")
+@pytest.mark.parametrize("mode", ["staged", "unstaged", "HEAD"])
+def test_hook_diff_refuses_a_changed_name_with_a_backslash(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str) -> None:
+    """A changed file whose name holds a literal backslash must stop the hook rather than go unchecked.
+
+    Args:
+        tmp_path: Git repository holding the oddly named file.
+        monkeypatch: Runs Git and the hook from the repository.
+        mode: Checks staged edits, unstaged edits, or the working tree against HEAD.
+
+    Returns:
+        None. Checks for exit 2 and a diagnostic that explains the name.
+    """
+    monkeypatch.chdir(tmp_path)
+    _git("init")
+    target = tmp_path / "dir\\name.py"
+    target.write_text('"""Server."""\n')
+    _git("add", ".")
+    _git("-c", "user.name=Tests", "-c", "user.email=tests@example.invalid", "commit", "-m", "base")
+    target.write_text(target.read_text() + 'app.run(host="0.0.0.0")\n')
+    if mode == "staged":
+        _git("add", ".")
+
+    result = _invoke_hook("--no-config", "--diff", mode, "--fail-on", "none")
+
+    assert result.exit_code == 2, result.output
+    assert "literal backslash" in json.loads(result.stdout)["diagnostics"][0]["message"]
 
 
 @pytest.mark.skipif(_GIT is None, reason="git is required for hook --diff conformance")
@@ -1384,3 +1669,63 @@ def test_piped_git_patch_selects_only_the_nested_package(
     assert result.exit_code == 0, result.output
     findings = json.loads(result.stdout)["findings"]
     assert {row["file"] for row in findings} == expected
+
+
+def test_hook_dir_diff_stdin_zero_match_skips_broken_file_and_refuses_malformed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Zero-match ``hook <dir> --diff -`` runs skip unrelated syntax-broken files with exit 0 and zero diagnostics.
+
+    Args:
+        tmp_path: Directory containing ``pkg/`` with a clean and syntax-broken file plus ``other/outside.py``.
+        monkeypatch: Runs the hook from ``tmp_path``.
+
+    Returns:
+        None. Verifies unscoped fatal parse control, empty/deletion/outside zero-match passes, and malformed refusal.
+    """
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "pkg").mkdir()
+    (tmp_path / "other").mkdir()
+    (tmp_path / "pkg" / "clean.py").write_text('"""Clean."""\nCLEAN = 1\n')
+    (tmp_path / "pkg" / "broken.py").write_text("def broken(:\n    pass\n")
+    (tmp_path / "other" / "outside.py").write_text('"""Outside."""\nOUTSIDE = 1\n')
+
+    unscoped = _invoke_hook("--no-config", "--format", "json", "pkg")
+    assert unscoped.exit_code == 2
+    assert any(diag["type"] == "parse-error" and diag["severity"] == "fatal" for diag in json.loads(unscoped.stdout)["diagnostics"])
+
+    # An unrelated non-portable filename must also stay ignored by zero-match diff runs.
+    if os.name != "nt":
+        (tmp_path / "pkg" / "bad\\name.py").write_text('"""Non-portable."""\nX = 1\n')
+
+    deletion_patch = (
+        "diff --git a/pkg/removed.py b/pkg/removed.py\ndeleted file mode 100644\n--- a/pkg/removed.py\n+++ /dev/null\n@@ -1 +0,0 @@\n-CLEAN = 1\n"
+    )
+    outside_patch = (
+        "diff --git a/other/outside.py b/other/outside.py\n--- a/other/outside.py\n+++ b/other/outside.py\n@@ -2 +2 @@\n-OUTSIDE = 1\n+OUTSIDE = 2\n"
+    )
+    for patch in ("", deletion_patch, outside_patch):
+        result = _invoke_hook("--no-config", "--diff", "-", "--format", "json", "--fail-on-diagnostics", "pkg", stdin=patch)
+        assert result.exit_code == 0, result.output
+        payload = json.loads(result.stdout)
+        assert payload["run"]["analysedFiles"] == 0
+        assert payload["findings"] == []
+        assert payload["diagnostics"] == []
+
+    malformed = _invoke_hook("--no-config", "--diff", "-", "--format", "json", "pkg", stdin="upstream patch unavailable\n")
+    assert malformed.exit_code == 2
+    malformed_payload = json.loads(malformed.stdout)
+    assert malformed_payload["findings"] == []
+    assert len(malformed_payload["diagnostics"]) == 1
+    assert malformed_payload["diagnostics"][0]["type"] == "changed-region"
+    assert malformed_payload["diagnostics"][0]["severity"] == "fatal"
+
+    # Analyse must also stop before opening either file when it rejects the supplied patch.
+    refused = CliRunner().invoke(
+        main,
+        ["analyse", "--no-config", "--diff", "-", "--format", "json", "pkg"],
+        input="diff --git a/pkg/clean.py b/pkg/clean.py\nnew mode 100755\n",
+    )
+    assert refused.exit_code == 2, refused.output
+    report = json.loads(refused.stdout)
+    assert [row["type"] for row in report["diagnostics"]] == ["changed-region"]
+    assert report["paths"]["analysedFiles"] == 0
+    assert report["findings"] == []

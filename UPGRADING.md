@@ -14,6 +14,40 @@ After upgrading `gruff-py`, save a copy of `.gruff-py.yaml` and run `gruff-py in
 - Configuration filenames, documented keys, and severity-gate exit codes stay stable across patch releases.
 - Machine-output schema versions change only on a minor release (`0.5.x` → `0.6.0`).
 
+## What changes in `0.8.0`
+
+**BREAKING:** Python renames `security.error-suppression` to `security.wide-exception-suppression`.
+JSON reports, hook findings, SARIF results and new baselines use the new `ruleId`. PHP keeps `security.error-suppression`.
+
+The old ID still works in CLI options, YAML, `pyproject.toml` and `# gruff:` comments.
+Gruff recognises existing `gruff.baseline.v3` reviews under the old ID. You can keep your baseline unchanged.
+
+**BREAKING:** A scan now exits with code `2` if the path of a file it would check starts with a drive prefix such as `C:` or, on Linux or macOS, contains a literal backslash.
+Rename the file or add its full project path to `paths.ignore`.
+
+**BREAKING:** `analyse --diff`, `analyse --since` and `hook --diff staged` now report every finding in a file that you move or rename without editing, so a gate that used to pass can now fail.
+If you use a baseline, regenerate it after the move to accept the old findings.
+
+**BREAKING:** `analyse --generate-baseline` now exits with code `2` with `--diff`, `--diff-base`, `--since` or `--changed-ranges`, because it would drop every review outside the changed code.
+Save the baseline from a run without those options.
+
+`--diff -` now exits with code `2` for a patch from `git diff -R`, because its line numbers may not match your files. Pipe the patch without `-R`, or swap the two revisions. Gruff cannot recognise a reversed patch made with `--no-prefix`.
+
+It also exits with code `2` if the patch names an added or deleted file without its content, as `git diff -D` does for deletions. Pipe the patch without `-D`.
+
+## Upgrade workflow (`0.7.x` → `0.8.0`)
+
+1. Update CI filters and dashboards that compare Python findings by `ruleId`.
+   Accept both IDs while you read reports from both versions. Once all Python reports come from `0.8.0`, match `security.wide-exception-suppression`.
+2. Upgrade the package and check that the old ID resolves to the new one. If your project pins PyYAML, allow version 6.0.5 or later first.
+
+   ```bash
+   uv add --dev 'gruff-py>=0.8,<0.9'
+   uv run gruff-py list-rules security.error-suppression --format json
+   ```
+
+   The returned `id` must be `security.wide-exception-suppression`.
+
 ## What changes in `0.7.0`
 
 1. **Five security rules are removed.** The retired IDs are `security.dangerous-function-call`, `security.django-raw-sql`, `security.github-actions-secrets-in-pr`, `security.header-injection` and `security.variable-import`. A config written by `gruff-py init` in `0.6.0` names all five under `rules:`. On `0.7.0` those blocks warn and are ignored, but `init --force` and `--strict-config` refuse the file. A `selection` list, a `sensitiveExclusions` entry, or an `--include-rule`, `--exclude-rule`, `--show-rule` or `--hide-rule` flag that names one exits `2`. `migrate-config` leaves them in place, so delete them by hand.
@@ -99,13 +133,14 @@ After upgrading `gruff-py`, save a copy of `.gruff-py.yaml` and run `gruff-py in
 
 ## Retreat
 
-If the upgrade costs more than it is worth today, pin the previous line and come back later. From `0.7.0`, that is:
+To return from `0.8.0` to `0.7.x`, pin the previous release line and restore your pre-upgrade config and baseline.
 
 ```bash
-uv add --dev 'gruff-py>=0.6,<0.7'
+uv add --dev 'gruff-py>=0.7,<0.8'
 ```
 
-From `0.6.0`, pin `'gruff-py>=0.5,<0.6'` instead. Keep your pre-upgrade config and baseline files, because the pinned version still reads them. After a retreat to `0.5.x`, `--migrate-baseline` remains available whenever you return.
+From `0.7.0`, pin `'gruff-py>=0.6,<0.7'`. From `0.6.0`, pin `'gruff-py>=0.5,<0.6'`.
+After a retreat to `0.5.x`, `--migrate-baseline` remains available whenever you return.
 
 ## Reporting an upgrade regression
 

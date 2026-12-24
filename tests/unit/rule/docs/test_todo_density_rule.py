@@ -1,36 +1,8 @@
 from gruffpy.rule.docs.todo_density_rule import TodoDensityRule
 from tests.unit.rule.docs._helpers import default_ctx, make_unit
 
-
-def _marker(*parts: str) -> str:
-    """Join parts into one marker word without writing the marker in this file.
-
-    Args:
-        parts: Fragments of the marker word.
-
-    Returns:
-        The joined marker.
-    """
-    return "".join(parts)
-
-
-_DENSE_MARKERS = (
-    _marker("TO", "DO"),
-    _marker("FIX", "ME"),
-    _marker("HAC", "K"),
-    _marker("XX", "X"),
-    _marker("BU", "G"),
-)
+_DENSE_MARKERS = ("TODO", "FIXME", "HACK", "XXX", "BUG")
 _DEFAULT_TODO_DENSITY_THRESHOLD = 10
-
-
-def _todo_marker() -> str:
-    """Return the first marker for use in a fixture with one marker comment.
-
-    Returns:
-        That marker word.
-    """
-    return _DENSE_MARKERS[0]
 
 
 def _dense_marker_source() -> str:
@@ -60,7 +32,7 @@ def test_low_density_emits_nothing():
         None. Checks that the below-threshold marker density produces no finding.
     """
     body = "\n".join(f"x{i} = {i}" for i in range(100))
-    src = f"# {_todo_marker()}: refactor\n{body}\n"
+    src = f"# TODO: refactor\n{body}\n"
     findings = TodoDensityRule().analyse(make_unit(src), default_ctx())
     # One marker across more than 100 lines stays below 10 per thousand, so no finding is expected.
     assert findings == []
@@ -77,6 +49,19 @@ def test_high_density_emits():
     assert len(findings) == 1
     assert findings[0].metadata["markers"] == 5
     assert findings[0].metadata["densityPer1000"] > 10
+
+
+def test_only_comment_markers_count() -> None:
+    """Distinguish a real reminder from the same word in a string or identifier.
+
+    Returns:
+        None. Adding a trailing comment changes the count from zero to one.
+    """
+    source = 'TODO = "# TODO: sample text"\nlabel = TODO'
+    rule = TodoDensityRule()
+    assert rule.analyse(make_unit(source), default_ctx()) == []
+    findings = rule.analyse(make_unit(source + "  # TODO: localise the label\n"), default_ctx())
+    assert [item.metadata["markers"] for item in findings] == [1]
 
 
 def test_rule_defining_docs_file_is_exempt():

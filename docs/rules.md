@@ -1,6 +1,6 @@
 # Rules
 
-gruff-py `0.7.0` registers 92 rules across 10 pillars in `RuleRegistry.defaults()`.
+gruff-py `0.8.0` registers 92 rules across 10 pillars in `RuleRegistry.defaults()`.
 
 This file is generated from the first-party built-in rule catalog.
 Run `uv run python -m gruffpy.command.rule_docs --check docs/rules.md` to verify it.
@@ -79,7 +79,6 @@ Run `uv run python -m gruffpy.command.rule_docs --check docs/rules.md` to verify
 - `security.dependency-local-path`
 - `security.dependency-url-reference`
 - `security.disabled-ssl-verification`
-- `security.error-suppression`
 - `security.extract-compact-user-input`
 - `security.flask-debug-enabled`
 - `security.github-actions-broad-permissions`
@@ -103,6 +102,7 @@ Run `uv run python -m gruffpy.command.rule_docs --check docs/rules.md` to verify
 - `security.unsafe-pickle`
 - `security.unsafe-yaml-load`
 - `security.weak-crypto`
+- `security.wide-exception-suppression`
 - `security.xxe`
 
 ### Sensitive Data
@@ -473,11 +473,16 @@ except ValueError:
 - Pillar: `documentation`
 - Tier: `v0.1`
 - Default severity: `warning`
-- Confidence: `high`
+- Confidence: `medium`
 - Default enabled: yes
 - Rationale: `docs.stale-param-doc` protects the documentation pillar by flagging stale parameter documentation before it becomes costly to review, maintain, or trust.
 - Fix guidance: Address the reported stale parameter documentation directly.
-- Confidence rationale: High confidence: the rule matches precise AST or source patterns.
+- Confidence rationale: Medium confidence: the rule uses bounded heuristics with known safe escapes.
+- Common false-positive shapes:
+  - A wrapper can document an option it reads or forwards through `**kwargs`.
+    Mitigation: Check the option against the keyword mapping and the receiving function before removing it.
+  - A module function can use `self` or `cls` as an ordinary first parameter.
+    Mitigation: Check the enclosing declaration before treating the parameter as a method receiver.
 - Bad example: Code that triggers `docs.stale-param-doc` leaves stale parameter documentation unaddressed.
 - Good example: Code that satisfies `docs.stale-param-doc` makes stale parameter documentation explicit or simpler.
 
@@ -665,23 +670,6 @@ except ValueError:
 - Security metadata: `cwe` = `['CWE-295']`, `owasp` = `['A07:2025-Authentication Failures']`, `securitySeverity` = `'high'`
 - Bad example: Code that triggers `security.disabled-ssl-verification` leaves disabled ssl verification unaddressed.
 - Good example: Code that satisfies `security.disabled-ssl-verification` makes disabled ssl verification explicit or simpler.
-
-### `security.error-suppression`
-
-- Name: Wide error suppression
-- Pillar: `security`
-- Tier: `v0.1`
-- Default severity: `advisory`
-- Confidence: `medium`
-- Default enabled: yes
-- Rationale: `security.error-suppression` protects the security pillar by flagging wide error suppression before it becomes costly to review, maintain, or trust.
-- Fix guidance: Address the reported wide error suppression directly.
-- Confidence rationale: Medium confidence: the rule uses bounded heuristics with known safe escapes.
-- Common false-positive shapes:
-  - A best-effort cleanup or telemetry path can deliberately suppress every exception because failure must not replace the primary result.
-    Mitigation: Catch the narrow expected exceptions, or suppress this rule at the reviewed boundary with the reason the fallback is intentionally fail-open.
-- Bad example: Code that triggers `security.error-suppression` leaves wide error suppression unaddressed.
-- Good example: Code that satisfies `security.error-suppression` makes wide error suppression explicit or simpler.
 
 ### `security.extract-compact-user-input`
 
@@ -1053,6 +1041,23 @@ except ValueError:
     Mitigation: Fast password hashing is covered separately: SHA-256 and SHA-512 on password material still report regardless of the keyword, because no non-security reading of that call exists. Review `usedforsecurity=False` on MD5 in code review rather than expecting this rule to reject it.
 - Bad example: `hashlib.md5(session_token.encode()).hexdigest()`
 - Good example: `hashlib.md5(cache_key.encode(), usedforsecurity=False).hexdigest()` for a non-security digest, or a KDF for password material.
+
+### `security.wide-exception-suppression`
+
+- Name: Wide error suppression
+- Pillar: `security`
+- Tier: `v0.1`
+- Default severity: `advisory`
+- Confidence: `medium`
+- Default enabled: yes
+- Rationale: `security.wide-exception-suppression` protects the security pillar by flagging wide error suppression before it becomes costly to review, maintain, or trust.
+- Fix guidance: Address the reported wide error suppression directly.
+- Confidence rationale: Medium confidence: the rule uses bounded heuristics with known safe escapes.
+- Common false-positive shapes:
+  - A best-effort cleanup or telemetry path can deliberately suppress every exception because failure must not replace the primary result.
+    Mitigation: Catch the narrow expected exceptions, or suppress this rule at the reviewed boundary with the reason the fallback is intentionally fail-open.
+- Bad example: Code that triggers `security.wide-exception-suppression` leaves wide error suppression unaddressed.
+- Good example: Code that satisfies `security.wide-exception-suppression` makes wide error suppression explicit or simpler.
 
 ### `security.xxe`
 
@@ -1437,7 +1442,7 @@ except ValueError:
 - Fix guidance: Address the reported test-naming consistency directly.
 - Confidence rationale: Medium confidence: the rule uses bounded heuristics with known safe escapes.
 - Common false-positive shapes:
-  - A compatibility or staged migration suite can intentionally mix pytest function names with unittest-style function or class names.
+  - A test suite in migration can intentionally mix class names such as `TestOrder` and `InvoiceTest`.
     Mitigation: Complete the rename when compatibility permits, or suppress the file-level advisory with the migration reason.
 - Bad example: Code that triggers `test-quality.naming-consistency` leaves test-naming consistency unaddressed.
 - Good example: Code that satisfies `test-quality.naming-consistency` makes test-naming consistency explicit or simpler.
@@ -1696,7 +1701,7 @@ A rule's confidence follows its measured precision: high at an error-adjusted sc
 | `design.runtime-sys-path-mutation` | high | unmeasured |
 | `design.single-implementor-protocol` | medium | unmeasured |
 | `docs.missing-readme` | medium | unmeasured |
-| `docs.stale-param-doc` | high | insufficient |
+| `docs.stale-param-doc` | medium | insufficient |
 | `docs.todo-density` | medium | insufficient |
 | `naming.test-naming-consistency` | medium | unmeasured |
 | `security.cors-wildcard-with-credentials` | high | unmeasured |
@@ -1704,7 +1709,6 @@ A rule's confidence follows its measured precision: high at an error-adjusted sc
 | `security.dependency-local-path` | high | unmeasured |
 | `security.dependency-url-reference` | high | unmeasured |
 | `security.disabled-ssl-verification` | high | too-few |
-| `security.error-suppression` | medium | too-few |
 | `security.extract-compact-user-input` | medium | unmeasured |
 | `security.flask-debug-enabled` | high | too-few |
 | `security.github-actions-broad-permissions` | high | unmeasured |
@@ -1717,6 +1721,7 @@ A rule's confidence follows its measured precision: high at an error-adjusted sc
 | `security.paramiko-no-host-key-check` | high | too-few |
 | `security.path-traversal` | high | unmeasured |
 | `security.ssrf` | high | too-few |
+| `security.wide-exception-suppression` | medium | too-few |
 | `sensitive-data.aws-access-key` | high | too-few |
 | `sensitive-data.gcp-service-account-key` | high | too-few |
 | `sensitive-data.hardcoded-env-value` | medium | unmeasured |

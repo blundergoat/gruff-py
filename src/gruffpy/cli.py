@@ -218,6 +218,7 @@ class _AnalysisCliRequest:
     hide_pillar: tuple[str, ...] = ()
     min_confidence: str | None = None
     fail_on_new: bool = False
+    security_profile: bool = False
 
 
 _ROOT_COMMAND_DECORATORS: tuple[ClickDecorator, ...] = (
@@ -554,13 +555,18 @@ def metric_calibration(**kwargs: Any) -> None:
     calibration_format = cast(str, kwargs["calibration_format"])
     if top < 1:
         raise click.ClickException("--top must be greater than 0.")
-    report = build_metric_calibration_report(
-        paths=cast(tuple[str, ...], kwargs["paths"]),
-        config_path=cast(Path | None, kwargs["config_path"]),
-        no_config=cast(bool, kwargs["no_config"]),
-        include_ignored=cast(bool, kwargs["include_ignored"]),
-        project_root=Path.cwd(),
-    )
+    try:
+        report = build_metric_calibration_report(
+            paths=cast(tuple[str, ...], kwargs["paths"]),
+            config_path=cast(Path | None, kwargs["config_path"]),
+            no_config=cast(bool, kwargs["no_config"]),
+            include_ignored=cast(bool, kwargs["include_ignored"]),
+            project_root=Path.cwd(),
+        )
+    except ConfigError as exc:
+        # Discovery refuses an ambiguous source name with this error too.
+        click.echo(str(exc), err=True)
+        sys.exit(2)
     if calibration_format == "json":
         _write_stdout(json.dumps(metric_calibration_payload(report, top=top), indent=4))
         _write_stdout("\n")
@@ -720,6 +726,7 @@ def _analysis_request(
         fail_on=FailThreshold(cast(str, kwargs["fail_on"])),
         was_fail_on_set_on_cli=was_fail_on_set_on_cli(),
         command_name=command_name,
+        security_profile=kwargs["profile"] == "security",
         report_editor_link=cast(str, kwargs["report_editor_link"]),
         should_render_interactive=cast(bool, kwargs["report_interactive"]),
         should_include_ignored=cast(bool, kwargs["include_ignored"]),
@@ -1132,6 +1139,8 @@ def _run_analysis_for_cli(request: _AnalysisCliRequest) -> AnalysisReport:
         SystemExit: A handled target or configuration error prevents a non-JSON run; the exit code is 2.
         click.BadParameter: A supplied display or execution pillar is not recognized.
     """
+    if request.security_profile:
+        _validate_security_includes(request)
     # Presentation flags control what readers see without changing the checks, score or verdict.
     display_filter = FindingDisplayFilter(
         min_severity=Severity(request.min_severity) if request.min_severity is not None else None,
@@ -1179,6 +1188,7 @@ def _run_analysis_for_cli(request: _AnalysisCliRequest) -> AnalysisReport:
                 since=request.since,
                 changed_ranges=request.changed_ranges,
                 changed_scope=request.changed_scope,
+                security_profile=request.security_profile,
                 execution_include_rules=_split_repeated_csv(request.include_rule),
                 execution_exclude_rules=_split_repeated_csv(request.exclude_rule),
                 execution_include_pillars=tuple(pillar.value for pillar in _parse_pillar_values("--include-pillar", request.include_pillar)),
@@ -1198,6 +1208,29 @@ def _run_analysis_for_cli(request: _AnalysisCliRequest) -> AnalysisReport:
         raise SystemExit(2) from exc
     _echo_config_warnings(report)
     return report
+
+
+def _validate_security_includes(request: _AnalysisCliRequest) -> None:
+    """Reject explicit inclusions that would put unscored findings in a security scan.
+
+    Args:
+        request: The security run's rule and pillar selectors.
+
+    Returns:
+        None when all includes belong to the profile.
+
+    Raises:
+        click.UsageError: An included rule or pillar falls outside the profile.
+    """
+    allowed = (Pillar.SECURITY, Pillar.SENSITIVE_DATA)
+    for pillar in _parse_pillar_values("--include-pillar", request.include_pillar):
+        if pillar not in allowed:
+            raise click.UsageError(f"--include-pillar {pillar.value} is outside --profile security.")
+    if request.include_rule:
+        registry = RuleRegistry.defaults()
+        for rule_id in _split_repeated_csv(request.include_rule):
+            if not registry.has(rule_id) or registry.get(rule_id).definition().pillar not in allowed:
+                raise click.UsageError(f"--include-rule {rule_id} is outside --profile security.")
 
 
 def _echo_config_warnings(report: AnalysisReport) -> None:

@@ -16,6 +16,7 @@ from gruffpy.analysis.changed_region import (
     ChangedRegionSet,
     LineRange,
     changed_regions_from_git,
+    changed_regions_from_stdin,
     filter_findings_for_changed_regions,
     parse_explicit_ranges,
     parse_unified_diff,
@@ -275,10 +276,10 @@ def test_symbol_scope_keeps_findings_for_deletion_only_hunk() -> None:
 
 
 def test_metadata_only_changes_select_surviving_files_without_inventing_lines() -> None:
-    """Review a changed mode, rename, copy or empty addition even when Git supplies no line numbers.
+    """Check which files survive metadata-only changes, including empty file additions and deletions.
 
     Returns:
-        None. Checks the selected filenames and whole-file scope of an empty addition.
+        None. Mode changes have no changed lines. Renames, copies and empty additions select whole files, and deletions select nothing.
     """
     patch = (
         "diff --git a/run b/tool.py b/run b/tool.py\nold mode 100644\nnew mode 100755\n"
@@ -286,11 +287,12 @@ def test_metadata_only_changes_select_surviving_files_without_inventing_lines() 
         "diff --git a/old.txt b/b/copied.py\nsimilarity index 100%\ncopy from old.txt\ncopy to b/copied.py\n"
         "diff --git a/new.py b/new.py\nnew file mode 100644\nindex 0000000..e69de29\n"
         "diff --git a/gone.py b/gone.py\ndeleted file mode 100644\nindex e69de29..0000000\n"
+        "diff --git a/empty.py b/empty.py\ndeleted file mode 100644\nindex 473a0f4..0000000\n"
     )
     validate_stdin_patch(patch)
     changed = parse_unified_diff("stdin", patch)
     assert changed.ranges_by_file == {"run b/tool.py": (), "a/café.py": (), "b/copied.py": (), "new.py": ()}
-    assert changed.whole_files == frozenset({"new.py"})
+    assert changed.whole_files == frozenset({"new.py", "a/café.py", "b/copied.py"})
 
 
 @pytest.mark.parametrize("marker", ["Binary files a/app.py and b/app.py differ\n", "GIT binary patch\nliteral 12\nKcmZQzU|?Wi00961\n\n"])
@@ -582,6 +584,24 @@ def test_stdin_accepts_suppressed_blank_context_and_format_patch_footer() -> Non
         "--- a/other.py\n",
         "--- a/other.py\n+++ b/other.py\n",
         "diff --git a/other.py b/other.py\nindex 123..456 100644\n",
+        "diff --git a/other.py b/other.py\nnew mode 100755\n",
+        "diff --git a/other.py b/other.py\nold mode \nnew mode 100755\n",
+        "diff --git a/other.py b/other.py\nold mode 100644\nnew mode \n",
+        "diff --git a/other.py b/other.py\nold mode 100644\n--- a/other.py\n+++ b/other.py\n@@ -1 +1 @@\n-a\n+b\n",
+        "diff --git a/other.py b/new.py\nrename to new.py\n",
+        "diff --git a/other.py b/new.py\ncopy from other.py\nrename to new.py\n",
+        "diff --git a/other.py b/other.py\nnew file mode 100644\n",
+        "diff --git a/other.py b/other.py\ndeleted file mode 100644\n",
+        "diff --git a/other.py b/other.py\nnew file mode 100644\nindex e69de29..0000000\n",
+        "diff --git a/other.py b/other.py\ndeleted file mode 100644\nindex 1234567..1234567\n",
+        # Even an empty blob needs a complete ID for the absent side of the deletion.
+        "diff --git a/other.py b/other.py\ndeleted file mode 100644\nindex 473a0f4..0",
+        "diff --git a/other.py b/other.py\nnew file mode 100644\nindex 1234567..1234567\nindex 0000000..e69de29\n",
+        "diff --git a/other.py b/other.py\nnew file mode 100644\nindex 0000000..12ab345\n",
+        "diff --git a/other.py b/other.py\ndeleted file mode 100644\nindex 12ab345..0000000\n",
+        "diff --git a/other.py b/other.py\nindex 123..456 100644\nGIT binary patch\n",
+        "diff --git a/other.py b/other.py\nGIT binary patch\nliteral 12\n",
+        "diff --git a/other.py b/other.py\nGIT binary patch\nliteral 12\nKcmZQzU|?Wi00961\n",
         "--- a/other.py\n+++ b/other.py\ndiff --git a/third.py b/third.py\nold mode 100644\nnew mode 100755\n",
     ],
 )
@@ -598,9 +618,25 @@ def test_stdin_rejects_unfinished_file_after_a_complete_change(tail: str) -> Non
         validate_stdin_patch("--- a/app.py\n+++ b/app.py\n@@ -1 +1 @@\n-old\n+new\n" + tail)
 
 
-@pytest.mark.parametrize(("old_prefix", "new_prefix"), [("i", "w"), ("c", "i"), ("c", "w")])
-def test_stdin_refuses_a_patch_with_mnemonic_prefixes(old_prefix: str, new_prefix: str) -> None:
+def test_nonempty_hunk_requires_positive_starts() -> None:
+    """Check each side of a replacement before selecting any files.
+
+    Returns:
+        None. Both zero starts must raise an invalid hunk error.
+    """
+    for header in ("@@ -0 +1 @@", "@@ -1 +0 @@"):
+        with pytest.raises(ValueError, match="valid hunk header"):
+            validate_stdin_patch(f"--- a/app.py\n+++ b/app.py\n{header}\n-old\n+new\n")
+
+
+@pytest.mark.parametrize(
+    ("old_prefix", "new_prefix"),
+    [("i", "w"), ("c", "i"), ("c", "w"), ("b", "a"), ("w", "i"), ("i", "c"), ("w", "c"), ("w", "o"), ("2", "1")],
+)
+def test_stdin_refuses_a_patch_with_mnemonic_or_reversed_prefixes(old_prefix: str, new_prefix: str) -> None:
     """Refuse a piped patch written under diff.mnemonicPrefix, whose paths would match no project file and pass as clean.
+
+    ``git diff -R`` swaps the two letters, or the usual ``a/`` and ``b/``, so both orders are covered.
 
     Args:
         old_prefix: Letter Git wrote before the old path.
@@ -612,6 +648,42 @@ def test_stdin_refuses_a_patch_with_mnemonic_prefixes(old_prefix: str, new_prefi
     patch = f"diff --git {old_prefix}/app.py {new_prefix}/app.py\n--- {old_prefix}/app.py\n+++ {new_prefix}/app.py\n@@ -1 +1 @@\n-old\n+new\n"
     with pytest.raises(ValueError, match="--src-prefix=a/ --dst-prefix=b/"):
         validate_stdin_patch(patch)
+
+
+@pytest.mark.parametrize("kind", ["rename", "copy"])
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [("old.py", "new.py"), ("app.py", "app.py"), ("my app.py", "my app.py"), ("old.py", "new file.py"), ("old file.py", "new file.py")],
+)
+def test_prefixless_move_between_mnemonic_directories(kind: str, old: str, new: str) -> None:
+    """Require both metadata paths to match the header, including spaces in either filename.
+
+    Args:
+        kind: Git move metadata to check.
+        old: Original filename under i/.
+        new: Destination filename under w/.
+
+    Returns:
+        None. Only the matching pair selects the destination, in either direction.
+    """
+    for source, target in (("i", "w"), ("w", "i"), ("b", "a")):
+        patch = f"diff --git {source}/{old} {target}/{new}\nsimilarity index 100%\n{kind} from {source}/{old}\n{kind} to {target}/{new}\n"
+        validate_stdin_patch(patch)
+        assert parse_unified_diff("stdin", patch).whole_files == {f"{target}/{new}"}
+        with pytest.raises(ValueError, match="--src-prefix=a/"):
+            validate_stdin_patch(patch.replace(f"to {target}/{new}", f"to {new}"))
+
+
+def test_prefixless_edit_in_a_folder_that_looks_like_two_prefixes() -> None:
+    """Accept an edit below ``b/my a/``, because ``--no-prefix`` repeats one path on both sides of the header.
+
+    Returns:
+        None. The edited file is selected under its full name.
+    """
+    path = "b/my a/app.py"
+    patch = f"diff --git {path} {path}\n--- {path}\n+++ {path}\n@@ -1 +1 @@\n-old\n+new\n"
+    validate_stdin_patch(patch)
+    assert set(parse_unified_diff("stdin", patch).ranges_by_file) == {path}
 
 
 @pytest.mark.parametrize("change", ["rename", "chmod", "delete"])
@@ -677,3 +749,325 @@ def test_git_diff_modes_ignore_the_users_prefix_setting(tmp_path: Path, mode: st
         (tmp_path / "sample.py").write_text("VALUE = 3\n")
     changed = changed_regions_from_git(tmp_path, mode, ("sample.py",))
     assert changed.changed_files == ("sample.py",)
+
+
+def test_nested_stdin_patches_resolve_relative_no_relative_blobs_and_ties(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Resolve nested Git stdin patches by blob match and surviving destinations, with ties going to repository root.
+
+    Args:
+        tmp_path: Temporary Git repository containing a nested package and colliding paths.
+        monkeypatch: Pytest fixture used to switch working directory for relative project_root verification.
+
+    Returns:
+        None. Verifies --relative, --no-relative, pure rename-only, collision tie, distinct blob match, and mixed-root tie.
+    """
+    pkg = tmp_path / "pkg"
+    (pkg / "src").mkdir(parents=True)
+    (tmp_path / "src").mkdir()
+    (pkg / "edited.py").write_text("VALUE = 1\n")
+    (pkg / "rename_old.py").write_text("def renamed_helper():\n    return 1\n")
+    (tmp_path / "src" / "twin.py").write_text("VALUE = 1\n")
+    (pkg / "src" / "twin.py").write_text("VALUE = 1\n")
+    (tmp_path / "src" / "distinct.py").write_text("CLEAN = 1\n")
+    (pkg / "src" / "distinct.py").write_text("VALUE = 1\n")
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+    subprocess.run(["git", "add", "."], cwd=tmp_path, check=True)
+    subprocess.run(
+        ["git", "-c", "user.name=Tests", "-c", "user.email=tests@example.invalid", "commit", "-qm", "base"],
+        cwd=tmp_path,
+        check=True,
+    )
+
+    edited_after = "VALUE = 1\ndef edited():\n    return 2\n"
+    (pkg / "edited.py").write_text(edited_after)
+    rel_patch = subprocess.run(
+        ["git", "diff", "--relative", "--unified=0", "--", "edited.py"], cwd=pkg, check=True, capture_output=True, text=True
+    ).stdout
+    repo_patch = subprocess.run(
+        ["git", "diff", "--no-relative", "--unified=0", "--", "edited.py"], cwd=pkg, check=True, capture_output=True, text=True
+    ).stdout
+    assert changed_regions_from_stdin(pkg, rel_patch).changed_files == ("edited.py",)
+    assert changed_regions_from_stdin(pkg, repo_patch).changed_files == ("edited.py",)
+
+    # Pure rename-only selects destination whole-file under both --relative and --no-relative.
+    subprocess.run(["git", "mv", "pkg/rename_old.py", "pkg/rename_new.py"], cwd=tmp_path, check=True)
+    rel_rename = subprocess.run(["git", "diff", "--cached", "-M100%", "--relative"], cwd=pkg, check=True, capture_output=True, text=True).stdout
+    repo_rename = subprocess.run(["git", "diff", "--cached", "-M100%", "--no-relative"], cwd=pkg, check=True, capture_output=True, text=True).stdout
+    assert changed_regions_from_stdin(pkg, rel_rename).whole_files == frozenset({"rename_new.py"})
+    assert changed_regions_from_stdin(pkg, repo_rename).whole_files == frozenset({"rename_new.py"})
+    subprocess.run(["git", "reset", "--hard", "-q", "HEAD"], cwd=tmp_path, check=True)
+
+    # Collision tie resolves to repo root (empty inside pkg).
+    (tmp_path / "src" / "twin.py").write_text(edited_after)
+    (pkg / "src" / "twin.py").write_text(edited_after)
+    tie_patch = subprocess.run(
+        ["git", "diff", "--relative", "--unified=0", "--", "src/twin.py"], cwd=pkg, check=True, capture_output=True, text=True
+    ).stdout
+    assert changed_regions_from_stdin(pkg, tie_patch).changed_files == ()
+
+    # Mixed-root tie (1 blob match at root vs 1 in pkg, even with 2 paths in pkg) resolves straight to repo root (empty inside pkg).
+    (pkg / "src" / "twin.py").write_text("VALUE = 1\n")
+    (pkg / "edited.py").write_text(edited_after)
+    mixed_patch = (
+        subprocess.run(
+            ["git", "diff", "--no-relative", "--unified=0", "--", "src/twin.py"], cwd=tmp_path, check=True, capture_output=True, text=True
+        ).stdout
+        + subprocess.run(["git", "diff", "--relative", "--unified=0", "--", "edited.py"], cwd=pkg, check=True, capture_output=True, text=True).stdout
+    )
+    assert changed_regions_from_stdin(pkg, mixed_patch).changed_files == ()
+
+    # Distinct blob match in pkg resolves to pkg/src/distinct.py.
+    (pkg / "src" / "distinct.py").write_text(edited_after)
+    distinct_patch = subprocess.run(
+        ["git", "diff", "--relative", "--unified=0", "--", "src/distinct.py"], cwd=pkg, check=True, capture_output=True, text=True
+    ).stdout
+    assert changed_regions_from_stdin(pkg, distinct_patch).changed_files == ("src/distinct.py",)
+
+    # Relative project_root resolves disk blob matches accurately instead of hashing relative to repo_root.
+    monkeypatch.chdir(pkg)
+    assert changed_regions_from_stdin(Path("."), distinct_patch).changed_files == ("src/distinct.py",)
+
+    # Step 3 counts surviving destinations only: a deleted path colliding at repo_root must not force a tie.
+    (tmp_path / "gone.py").write_text("X = 1\n")
+    (pkg / "kept.py").write_text("X = 2\n")
+    rename_and_delete = (
+        "diff --git a/old_kept.py b/kept.py\n"
+        "similarity index 100%\n"
+        "rename from old_kept.py\n"
+        "rename to kept.py\n"
+        "diff --git a/gone.py b/gone.py\n"
+        "deleted file mode 100644\n"
+        "--- a/gone.py\n"
+        "+++ /dev/null\n"
+        "@@ -1 +0,0 @@\n"
+        "-X = 1\n"
+    )
+    assert changed_regions_from_stdin(pkg, rename_and_delete).whole_files == frozenset({"kept.py"})
+
+    # Hyphen-prefixed Git refs are rejected before invoking git diff.
+    with pytest.raises(ValueError, match="cannot start with"):
+        changed_regions_from_git(tmp_path, "--ext-diff", ())
+
+
+def test_stdin_relative_patch_from_parent_of_selected_package(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Resolve both Git path formats when the scan selects a package below the launch directory.
+
+    Args:
+        tmp_path: Repository with work/pkg/ and an unrelated file at work/other.py.
+        monkeypatch: Runs the scan from work/, one level above the selected package.
+
+    Returns:
+        None. Both patches keep the edited line and the whole new file in pkg/ while excluding other.py.
+    """
+    launch = tmp_path / "work"
+    pkg = launch / "pkg"
+    pkg.mkdir(parents=True)
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+    (pkg / "app.py").write_text("value = 1\n")
+    subprocess.run(["git", "add", "."], cwd=tmp_path, check=True)
+    (pkg / "app.py").write_text("value = 2\n")
+    (pkg / "added.py").write_text("new = 1\n")
+    (launch / "other.py").write_text("other = 1\n")
+    monkeypatch.chdir(launch)
+    subprocess.run(["git", "add", "-N", "."], check=True)
+    for option in ("--relative", "--no-relative"):
+        patch = subprocess.run(["git", "diff", option], check=True, capture_output=True).stdout
+        changed = changed_regions_from_stdin(pkg, patch)
+        assert changed.changed_files == ("added.py", "app.py")
+        assert changed.ranges_by_file["app.py"] == (LineRange(1, 1),)
+        assert changed.whole_files == {"added.py"}
+
+
+@pytest.mark.parametrize("evidence", ["crlf", "sha256-index", "missing", "unset", "unspecified"])
+def test_stdin_blob_evidence_breaks_filename_tie(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, evidence: str) -> None:
+    """Identify the changed file by content when both candidate directories contain app.py.
+
+    Args:
+        tmp_path: Repository with duplicate filenames.
+        monkeypatch: Enters the nested package.
+        evidence: Which of the normalized file, staged SHA-256 blob or raw file matches the patch.
+
+    Returns:
+        None. The nested file wins over a same-named file at the repository root.
+    """
+    pkg = tmp_path / "pkg"
+    pkg.mkdir()
+    options = ["--object-format=sha256"] if evidence == "sha256-index" else []
+    init = subprocess.run(["git", "init", "-q", *options], cwd=tmp_path, capture_output=True)
+    if options and init.returncode:
+        pytest.skip("This Git does not support SHA-256 repositories")
+    assert init.returncode == 0, init.stderr
+    (tmp_path / ".gitattributes").write_text("*.py text eol=lf\n")
+    (tmp_path / "app.py").write_bytes(b"root = 1\n")
+    target = pkg / "app.py"
+    target.write_bytes(b"value = 1\n")
+    subprocess.run(["git", "add", "."], cwd=tmp_path, check=True)
+    monkeypatch.chdir(pkg)
+    target.write_bytes(b"value = 2\r\n" if evidence == "crlf" else b"value = 2\n")
+    patch = subprocess.run(["git", "diff", "--relative"], check=True, capture_output=True).stdout
+    if evidence == "sha256-index":
+        subprocess.run(["git", "add", "app.py"], check=True)
+        # Leave the patch contents only in the index so a disk match cannot hide a missed SHA-256 lookup.
+        target.write_bytes(b"value = 3\n")
+    elif evidence in {"missing", "unset", "unspecified"}:
+        # The required driver is missing. Even when its name looks like an attribute state, raw bytes must still break the tie.
+        (pkg / ".gitattributes").write_text(f"app.py filter={evidence}\n")
+        subprocess.run(["git", "config", f"filter.{evidence}.required", "true"], check=True)
+    assert changed_regions_from_stdin(pkg, patch).changed_files == ("app.py",)
+
+
+def test_stdin_symlink_target_cannot_vote_for_a_regular_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A link's Git blob contains its target name, which can also be the text of a regular file.
+
+    Args:
+        tmp_path: Repository with identical Python files under both candidate roots.
+        monkeypatch: Runs the scan from the nested package.
+
+    Returns:
+        None. The tie between the Python files must still favor the repository root.
+    """
+    pkg = tmp_path / "pkg"
+    twin = pkg / "pkg"
+    twin.mkdir(parents=True)
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+    (pkg / "app.py").write_text("value = 0\n")
+    link = pkg / "link"
+    link.symlink_to("old")
+    subprocess.run(["git", "add", "app.py", "link"], cwd=pkg, check=True)
+    link.unlink()
+    link.symlink_to("target")
+    (twin / "link").write_text("target")
+    for folder in (pkg, twin):
+        (folder / "app.py").write_text("value = 1\n")
+    monkeypatch.chdir(pkg)
+    patch = subprocess.run(
+        ["git", "diff", "--src-prefix=a/", "--dst-prefix=b/", "--no-relative"], cwd=pkg, check=True, capture_output=True, text=True
+    ).stdout
+    assert "120000" in patch
+    assert "app.py" in changed_regions_from_stdin(pkg, patch).changed_files
+
+    # Once both files change again, only destination counts can break the tie.
+    for folder in (pkg, twin):
+        (folder / "app.py").write_text("value = 2\n")
+    assert "app.py" in changed_regions_from_stdin(pkg, patch).changed_files
+
+
+def test_stdin_ignores_files_below_a_linked_directory(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep a symlinked parent from supplying launch-directory evidence.
+
+    Args:
+        tmp_path: Repository with a nested path linked to a sibling directory.
+        monkeypatch: Runs the scan in the nested package.
+
+    Returns:
+        None. A rename into the link cannot select files inside the package.
+    """
+    pkg = tmp_path / "pkg"
+    pkg.mkdir()
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+    (tmp_path / "app.py").write_text("value = 1\n")
+    (pkg / "link").symlink_to(tmp_path, target_is_directory=True)
+    monkeypatch.chdir(pkg)
+    patch = "diff --git a/old.py b/link/app.py\nsimilarity index 100%\nrename from old.py\nrename to link/app.py\n"
+    assert changed_regions_from_stdin(pkg, patch).changed_files == ()
+
+
+def test_stdin_subdir_relative_patch_resolves_against_launch_directory(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Resolve ``git diff --relative`` from an unmarked subdirectory inside a marked project root.
+
+    Args:
+        tmp_path: Temporary Git repository holding a ``pyproject.toml`` root and ``src/`` subdirectory.
+        monkeypatch: Pytest fixture shifting the working directory into ``src/``.
+
+    Returns:
+        None. Asserts that the relative diff path maps to ``src/app.py`` under ``project_root``.
+    """
+    (tmp_path / "pyproject.toml").write_text('[project]\nname = "demo"\n')
+    src_dir = tmp_path / "src"
+    src_dir.mkdir()
+    (src_dir / "app.py").write_text("VALUE = 1\n")
+    for args in (
+        ["git", "init", "-q"],
+        ["git", "config", "user.email", "test@example.com"],
+        ["git", "config", "user.name", "Test User"],
+        ["git", "add", "."],
+        ["git", "commit", "-q", "-m", "initial"],
+    ):
+        subprocess.run(args, cwd=tmp_path, check=True)
+    (src_dir / "app.py").write_text("VALUE = 2\n")
+
+    rel_patch = subprocess.run(
+        ["git", "diff", "--relative", "--unified=0"],
+        cwd=src_dir,
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout
+    monkeypatch.chdir(src_dir)
+    changed = changed_regions_from_stdin(tmp_path, rel_patch)
+    assert changed.changed_files == ("src/app.py",)
+
+
+@pytest.mark.parametrize(
+    "patch",
+    [
+        "diff --git a/old.py b/new.py\nsimilarity index 81%\nrename from old.py\nrename to new.py\nindex 1111111..2222222 100644\n",
+        "diff --git a/old.py b/new.py\nsimilarity index 74%\nrename from old.py\nrename to new.py\n",
+        "diff --git a/../outside.py b/../outside.py\n--- a/../outside.py\n+++ b/../outside.py\n@@ -1 +1 @@\n-a\n+b\n",
+        "diff --git a/my file.py b/../escape.py\n--- a/my file.py\n+++ b/../escape.py\n@@ -1 +1 @@\n-a\n+b\n",
+        "--- ../outside.py\n+++ ../outside.py\n@@ -1 +1 @@\n-a\n+b\n",
+        "--- /etc/passwd\n+++ /etc/passwd\n@@ -1 +1 @@\n-a\n+b\n",
+        "--- a.py\n+++ a.py\n@@ -1 +1 @@\n-a\n+b\nrename from a.py\nrename to ../escape.py\n",
+        "diff --git a/a.py b/a.py\nGIT binary patch\nliteral 3\nKcmZQzVg>*J\n\n",
+        "diff --git a/a.py b/a.py\nGIT binary patch\nliteral 0\nHcmV?d00001\n\nliteral 0\nHcmV?d00001\n\nliteral 0\nHcmV?d00001\n\n",
+        "GIT binary patch\nliteral 0\nHcmV?d00001\n\n",
+        "diff --git a/a.py b/a.py\nBinary files a/a.py\n",
+        "diff --git a/a.py b/a.py\nold mode 100644\nnew mode invalid\n",
+        "diff --git a/a.py b/a.py\nnew file mode 100649\nindex 0000000..e69de29\n",
+    ],
+)
+def test_stdin_refuses_truncated_edited_rename_and_escaping_paths(patch: str) -> None:
+    """Fail closed on truncated edited-rename sections and header paths that escape the project root.
+
+    Args:
+        patch: Malformed or escaping stdin unified diff.
+
+    Returns:
+        None. Expects ``ValueError`` from ``validate_stdin_patch``.
+    """
+    with pytest.raises(ValueError):
+        validate_stdin_patch(patch)
+
+
+def test_deleted_file_patch_does_not_select_existing_old_path() -> None:
+    """Ensure saved text and binary deletion patches select no surviving destination path and spaced dot paths stay accepted.
+
+    Returns:
+        None. Asserts deletion patches yield no changed files and ``a/my . file.py`` passes validation.
+    """
+    deletion_patch = "diff --git a/old.py b/old.py\ndeleted file mode 100644\n--- a/old.py\n+++ /dev/null\n@@ -1 +0,0 @@\n-VALUE = 1\n"
+    changed = parse_unified_diff("stdin", deletion_patch)
+    assert changed.changed_files == ()
+    assert changed.whole_files == frozenset()
+
+    binary_deletion = (
+        "diff --git a/blob.bin b/blob.bin\ndeleted file mode 100644\nindex 1111111..0000000\nBinary files a/blob.bin and /dev/null differ\n"
+    )
+    validate_stdin_patch(binary_deletion)
+    binary_changed = parse_unified_diff("stdin", binary_deletion)
+    assert binary_changed.changed_files == ()
+    assert binary_changed.whole_files == frozenset()
+
+    spaced_dot_patch = "diff --git a/my . file.py b/my . file.py\n--- a/my . file.py\n+++ b/my . file.py\n@@ -1 +1 @@\n-a = 1\n+a = 2\n"
+    validate_stdin_patch(spaced_dot_patch)
+    assert parse_unified_diff("stdin", spaced_dot_patch).changed_files == ("my . file.py",)
+
+    format_patch = (
+        "From 1234 Mon Sep 17 00:00:00 2001\nSubject: [PATCH] mode\n\nnew mode keeps permissions.\nrename from the old layout\nrename to app.py\n\n"
+        "diff --git a/app.py b/app.py\n--- a/app.py\n+++ b/app.py\n@@ -1 +1 @@\n-a = 1\n+a = 2\n"
+    )
+    validate_stdin_patch(format_patch)
+    assert parse_unified_diff("stdin", format_patch).changed_files == ("app.py",)

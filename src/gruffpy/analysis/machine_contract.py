@@ -127,6 +127,9 @@ def _analysis_envelope(report: AnalysisReport) -> dict[str, Any]:
         "paths": {
             "analysedFiles": report.files_parsed,
             "details": details,
+            "extensions": {
+                "py": {"paths": {"scanned": sorted(_machine_paths(report.machine_context.scanned_paths, report.machine_context.project_root))}}
+            },
             "ignoredPaths": ignored_paths,
             # An unresolved symlink still has a diagnostic, even when its location cannot be published.
             "missingPaths": _machine_inputs(
@@ -693,7 +696,8 @@ def _machine_diff(value: Any, root: str) -> dict[str, Any] | None:
     native = _to_report_value(value)
     if not isinstance(native, dict) or not native.get("enabled"):
         return None
-    changed_files = _machine_paths(native.get("changedFiles", []), root)
+    # Discovery refuses to scan a file named like a drive, such as a:b.py. An ignored one can still change, and no report path can express it.
+    changed_files = _machine_inputs(native.get("changedFiles", []), root)
     payload: dict[str, Any] = {
         "changedFileCount": len(changed_files),
         "changedFiles": changed_files,

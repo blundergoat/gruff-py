@@ -420,7 +420,7 @@ _REVIEWED_FALSE_POSITIVE_GUIDANCE: dict[str, tuple[str, str]] = {
         "A compatibility or migration test file can intentionally preserve both unittest-style camelCase names and pytest-style snake_case names.",
         "Finish the rename when compatibility permits, or suppress the file-level advisory with the migration reason.",
     ),
-    "security.error-suppression": (
+    "security.wide-exception-suppression": (
         "A best-effort cleanup or telemetry path can deliberately suppress every exception because failure must not replace the primary result.",
         "Catch the narrow expected exceptions, or suppress this rule at the reviewed boundary "
         "with the reason the fallback is intentionally fail-open.",
@@ -487,7 +487,7 @@ _REVIEWED_FALSE_POSITIVE_GUIDANCE: dict[str, tuple[str, str]] = {
         "Narrow `options.domain_namespaces` to concrete domain-object packages or use a small fake for the reviewed port.",
     ),
     "test-quality.naming-consistency": (
-        "A compatibility or staged migration suite can intentionally mix pytest function names with unittest-style function or class names.",
+        "A test suite in migration can intentionally mix class names such as `TestOrder` and `InvoiceTest`.",
         "Complete the rename when compatibility permits, or suppress the file-level advisory with the migration reason.",
     ),
     "test-quality.pytest-coverage-source-missing": (
@@ -537,6 +537,16 @@ _MEASURED_FALSE_POSITIVE_GUIDANCE: dict[str, tuple[tuple[str, str], ...]] = {
             "Branches and loops across a buffered read, an ordered parser, or a section-by-section renderer can exceed the "
             "limit even when the stages are visible in execution order.",
             "Keep buffering and truncation together, and preserve the documented parsing sequence or scorecard section order.",
+        ),
+    ),
+    "docs.stale-param-doc": (
+        (
+            "A wrapper can document an option it reads or forwards through `**kwargs`.",
+            "Check the option against the keyword mapping and the receiving function before removing it.",
+        ),
+        (
+            "A module function can use `self` or `cls` as an ordinary first parameter.",
+            "Check the enclosing declaration before treating the parameter as a method receiver.",
         ),
     ),
     "naming.identifier-quality": (

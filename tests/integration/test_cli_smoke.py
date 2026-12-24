@@ -56,6 +56,63 @@ _GIT = shutil.which("git")
 _DASHBOARD_COMPAT_HELP_PHRASE = "accepted for cross-port compatibility; not implemented in gruff-py"
 
 
+@pytest.mark.parametrize("command", ["analyse", "report"])
+def test_security_profile_overrides_project_selection(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, command: str) -> None:
+    """Keep coverage and scoring aligned when a configuration disables a security rule.
+
+    Args:
+        tmp_path: Project with a disabled TLS check.
+        monkeypatch: Changes to the fixture project.
+        command: Command producing the analysis envelope.
+
+    Returns:
+        None.
+    """
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "client.py").write_text("import requests\nrequests.get('https://example.com', verify=False)\n")
+    (tmp_path / ".gruff-py.yaml").write_text(
+        "schemaVersion: gruff-py.config.v0.1\nrules:\n  security.disabled-ssl-verification:\n    enabled: false\n"
+    )
+    args = [command, "--format", "json", "--fail-on", "none", "client.py"]
+    runner = CliRunner()
+    normal = json.loads(runner.invoke(main, args).stdout)
+    default = json.loads(runner.invoke(main, [*args, "--profile", "default"]).stdout)
+    assert default["findings"] == normal["findings"]
+    assert default["score"] == normal["score"]
+    assert all(item["ruleId"] != "security.disabled-ssl-verification" for item in normal["findings"])
+    security = json.loads(runner.invoke(main, [*args, "--profile", "security"]).stdout)
+    assert security["score"]["scoredPillars"] == ["security", "sensitive-data"]
+    assert security["paths"]["extensions"]["py"]["paths"]["scanned"] == ["client.py"]
+    assert "security.disabled-ssl-verification" in {item["ruleId"] for item in security["findings"]}
+    rejected = runner.invoke(main, [*args, "--profile", "security", "--include-rule", "docs.missing-readme"])
+    assert rejected.exit_code == 2
+    assert "--include-rule" in rejected.stderr
+
+
+@pytest.mark.skipif(os.name == "nt", reason="These filenames require POSIX semantics.")
+@pytest.mark.parametrize("name", ["a:b.py", "dir\\name.py"])
+def test_nonportable_source_is_a_controlled_refusal(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str) -> None:
+    """Reject ambiguous paths before two names can collapse into one report entry.
+
+    Args:
+        tmp_path: Project containing a normal and an ambiguous filename.
+        monkeypatch: Launch the command inside the project.
+        name: Nonportable name to reject.
+
+    Returns:
+        None.
+    """
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "dir").mkdir()
+    (tmp_path / "dir/name.py").write_text("pass\n")
+    (tmp_path / name).write_text("pass\n")
+    result = CliRunner().invoke(main, ["analyse", "--no-config", "--format", "json", "."])
+    assert result.exit_code == 2
+    payload = json.loads(result.stdout)
+    assert payload["paths"]["extensions"]["py"]["paths"]["scanned"] == []
+    assert payload["diagnostics"][0]["invalidatesRun"] is True
+
+
 def test_cli_help_lists_analyse_command():
     """Guard the root help contract across visible commands and global options.
 
@@ -1716,6 +1773,34 @@ def test_cli_failed_generation_preserves_existing_baseline(
     assert baseline.read_text() == original
 
 
+@pytest.mark.parametrize("selector", [("--diff", "-"), ("--changed-ranges", "1-1")])
+def test_cli_changed_line_run_cannot_replace_a_baseline(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, selector: tuple[str, ...]) -> None:
+    """Refuse to save from a changed-line run, even with --force, because it would drop every review outside the change.
+
+    Args:
+        tmp_path: Project with one reviewed source file.
+        monkeypatch: Changes to the fixture project.
+        selector: Option that limits the run to changed lines.
+
+    Returns:
+        None.
+    """
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "sample.py").write_text("def undocumented(value):\n    return value\n")
+    save = ["analyse", "--no-config", "--fail-on", "none", "--format", "json", "--generate-baseline=gruff-baseline.json"]
+    assert CliRunner().invoke(main, [*save, "sample.py"]).exit_code == 0
+    reviewed = (tmp_path / "gruff-baseline.json").read_bytes()
+    assert json.loads(reviewed)["occurrences"]
+
+    result = CliRunner().invoke(main, [*save, "--force", *selector, "sample.py"], input="")
+
+    assert result.exit_code == 2, result.output
+    diagnostic = json.loads(result.stdout)["diagnostics"][0]
+    assert diagnostic["type"] == "baseline-error"
+    assert "cannot be combined with --diff" in diagnostic["message"]
+    assert (tmp_path / "gruff-baseline.json").read_bytes() == reviewed
+
+
 @pytest.mark.parametrize(
     ("gate", "expected_exit"),
     [
@@ -3308,6 +3393,7 @@ def test_analyse_parse_error_exits_2_even_with_fail_on_none(
     assert result.exit_code == 2, result.output
     payload = json.loads(result.output)
     assert payload["summary"]["parseErrors"] >= 1
+    assert payload["paths"]["extensions"]["py"]["paths"]["scanned"] == []
 
 
 def test_cli_parse_error_keeps_redacted_source_text_finding(

@@ -1,6 +1,14 @@
-"""Tests for ignore-reason reporting and the shared ``SourceDiscovery.classify`` engine."""
+"""Check which paths discovery skips and which reasons reach the report.
 
+The tests compare directly requested files with entries found during a directory walk.
+They also cover how check-ignore classifies a path before the file exists.
+"""
+
+import subprocess
+import sys
 from pathlib import Path
+
+import pytest
 
 from gruffpy.source.discovery import IgnoredPath, SourceDiscovery
 
@@ -138,6 +146,34 @@ def test_classify_works_on_hypothetical_path_not_on_disk(tmp_path: Path) -> None
 
     assert result is not None
     assert result.source == "config"
+
+
+def test_source_can_be_the_first_package_imported() -> None:
+    """Exercise source initialization without modules cached by test collection.
+
+    Returns:
+        None. The fresh interpreter must be able to import discovery directly.
+    """
+    result = subprocess.run([sys.executable, "-c", "from gruffpy.source import SourceDiscovery"], capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Requires literal backslashes and colons in filenames")
+def test_ignored_nonportable_names_do_not_alias_report_paths(tmp_path: Path) -> None:
+    """Exclude unrepresentable names while preserving reportable ignore reasons.
+
+    Args:
+        tmp_path: Project with ignored files and one ordinary Python source.
+
+    Returns:
+        None. Both report lists contain only skip.py, and discovery still selects keep.py.
+    """
+    for name in ("keep.py", "skip.py", "x:y.py", r"skip\me.py"):
+        _write(tmp_path / name)
+    result = SourceDiscovery(tmp_path).discover(["."], configured_ignore_patterns=["skip.py", "x:y.py", "skip/me.py"])
+    assert [source.display_path for source in result.files] == ["keep.py"]
+    assert result.ignored_paths == ("skip.py",)
+    assert result.ignored_path_reasons == (IgnoredPath(path="skip.py", source="config", pattern="skip.py"),)
 
 
 def test_discover_records_ignore_reason_for_explicit_config_match(tmp_path: Path) -> None:

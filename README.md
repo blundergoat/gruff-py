@@ -18,7 +18,7 @@ gruff-py is heuristic static analysis. It complements `ruff`, `mypy`, `pytest`, 
 
 | Field | Value |
 | --- | --- |
-| Release line | `0.6.0` package line |
+| Release line | `0.8.0` |
 | Runtime | Python `3.11+` |
 | Package | `gruff-py` |
 | Import package | `gruffpy` with `py.typed` |
@@ -101,7 +101,11 @@ Open `http://127.0.0.1:8765/` for the dashboard.
 
 Global options mirror the broader gruff CLI surface: `--silent`, `--quiet`, `--version`, `--ansi` / `--no-ansi`, `--no-interaction`, and `--verbose`.
 
+On `analyse` and `report`, `--profile default` keeps the configured rules and score, just like omitting the flag. `--profile security` enables security and sensitive-data rules even when project settings disable them. CLI filters then narrow the selection. Only pillars with active rules count toward the grade. The command exits with code `2` if the filters remove every rule or `--include-rule` names a rule outside the profile. Don't save your usual baseline with `--profile security` or `--include-rule`. The save replaces the whole file with only what that run found, so every other review is lost. Use a separate file name instead.
+
 ## Output Formats
+
+In the JSON analysis report, `paths.extensions.py.paths.scanned` lists the project-relative paths counted in `paths.analysedFiles`, sorted with each file listed once.
 
 `analyse --format <fmt>` accepts:
 
@@ -194,7 +198,11 @@ See [Configuration](https://github.com/blundergoat/gruff-py/blob/main/docs/confi
 uv run python -m gruffpy.command.rule_docs --check docs/rules.md
 ```
 
-`coupling`, `architecture`, and `mutation` are reserved schema names with no shipping rules in `0.6.0`. `modernisation` and `maintainability` lost their last rules in `0.6.0` but still count toward the composite, scoring 100 whenever files are evaluated.
+The schema reserves `coupling`, `architecture` and `mutation`. None has built-in rules in `0.8.0`.
+
+`modernisation` and `maintainability` also have no built-in rules.
+Under the default profile, both score 100 and count toward the composite whenever the scan evaluates at least one file.
+The security profile excludes both.
 
 ## Baselines And Changed-Code Scans
 

@@ -67,7 +67,7 @@ app.run(host="0.0.0.0", debug=True)
 _EXPECTED_RULE_IDS = {
     "security.cors-wildcard-with-credentials",
     "security.disabled-ssl-verification",
-    "security.error-suppression",
+    "security.wide-exception-suppression",
     "security.extract-compact-user-input",
     "security.flask-debug-enabled",
     "security.hardcoded-bind-all-interfaces",

@@ -1,7 +1,7 @@
-"""``docs.stale-param-doc`` - docstring documents a parameter not in the signature.
+"""Report obsolete parameter names when the signature rules them out.
 
-High-confidence rename / leftover detector. Skips ``*args``/``**kwargs`` wildcard
-matches and the implicit ``self`` / ``cls`` slot.
+A function may accept documented options through **kwargs. For a direct wrapper we can sometimes
+check those names against the local function that receives them.
 """
 
 import ast
@@ -20,6 +20,7 @@ from gruffpy.rule.definition import RuleDefinition
 from gruffpy.rule.docs._docstring_parser import DocstringStyle, extract_docstring, parse_docstring
 from gruffpy.rule.docs._helpers import is_property_setter_or_deleter, signature_param_names
 from gruffpy.rule.rule import Rule
+from gruffpy.rule.security._security_node_helper import binds_name, scope_nodes
 from gruffpy.rule.size._lines import parent_chain, qualified_symbol
 
 FunctionNode = ast.FunctionDef | ast.AsyncFunctionDef
@@ -52,7 +53,7 @@ class StaleParamDocRule(Rule):
             pillar=Pillar.DOCUMENTATION,
             tier=RuleTier.V01,
             default_severity=Severity.WARNING,
-            confidence=Confidence.HIGH,
+            confidence=Confidence.MEDIUM,
         )
 
     def analyse(self, unit: AnalysisUnit, context: RuleContext) -> list[Finding]:
@@ -91,17 +92,14 @@ def _stale_parameters(tree: ast.AST) -> list[_StaleParam]:
 
 
 def _stale_parameters_for_function(node: FunctionNode) -> list[_StaleParam]:
-    """Find the documented parameter names of one function that match no name in its signature.
-
-    Overloads, property setters and deleters, and missing, blank or unparseable docstrings are skipped; None names are ignored.
-    Leading asterisks are removed before documented names are compared with signature_param_names.
+    """Check documented names against the function and any known destination for forwarded keywords.
 
     Args:
         node: Function or async function definition whose docstring entries are compared with its signature.
 
     Returns:
-        One stale parameter entry per unmatched documented name, carrying the node, its qualified symbol, the name as the docstring parser returned it
-        and the detected docstring style; empty when the function is skipped or every documented name matches.
+        One entry per unsupported name with its function, qualified symbol, original spelling and docstring style.
+        No entries when the function is skipped, all names match or the accepted keywords are unknown.
     """
     if is_overload_stub(node) or is_property_setter_or_deleter(node):
         return []
@@ -112,13 +110,73 @@ def _stale_parameters_for_function(node: FunctionNode) -> list[_StaleParam]:
     if parsed is None or not parsed.params:
         return []
 
-    signature_names = set(signature_param_names(node))
+    signature_names = _accepted_names(node)
+    if signature_names is None:
+        return []
     symbol = qualified_symbol(node, parent_chain(node))
     return [
         _StaleParam(node=node, symbol=symbol, name=param.name, style=parsed.style)
         for param in parsed.params
         if param.name is not None and _normalise_param_name(param.name) not in signature_names
     ]
+
+
+def _accepted_names(node: FunctionNode) -> set[str] | None:
+    """Find the names a docstring may describe without changing which parameters need documentation.
+
+    Args:
+        node: Documented function or method.
+
+    Returns:
+        Accepted names, or None when the rule cannot tell which keyword options the function accepts.
+    """
+    names = set(signature_param_names(node))
+    positional = node.args.posonlyargs or node.args.args
+    # The shared helper omits leading self and cls. At module scope these are ordinary parameters.
+    if positional and not isinstance(getattr(node, "parent", None), ast.ClassDef):
+        names.add(positional[0].arg)
+    if node.args.kwarg is None:
+        return names
+
+    target = _forwarding_target(node, node.args.kwarg.arg)
+    # A wrapper parameter can supply a different callable with the same name as a module function.
+    if target is None or target.name in names:
+        return None
+    names.update(arg.arg for arg in (*target.args.args, *target.args.kwonlyargs))
+    return names
+
+
+def _forwarding_target(node: FunctionNode, options: str) -> FunctionNode | None:
+    """Recognise a direct return such as ``return invoice(**options)`` after the docstring.
+
+    Args:
+        node: Wrapper whose keyword arguments may be documented individually.
+        options: Name of the keyword mapping.
+
+    Returns:
+        A local callee with a closed signature, or None if the wrapper might handle keys itself or the target is uncertain.
+    """
+    module = getattr(node, "parent", None)
+    if not isinstance(module, ast.Module):
+        return None
+    if len(node.body) != 2 or not isinstance(node.body[1], ast.Return):
+        return None
+    call = node.body[1].value
+    # An argument such as options.pop("erase") can consume a documented key before the callee sees it.
+    if not isinstance(call, ast.Call) or not isinstance(call.func, ast.Name) or call.args or len(call.keywords) != 1:
+        return None
+    keyword = call.keywords[0]
+    if keyword.arg is not None or not isinstance(keyword.value, ast.Name) or keyword.value.id != options:
+        return None
+
+    # An import or reassignment can replace a function even when there is only one def with that name.
+    bindings = [item for item in scope_nodes(module) if binds_name(item, call.func.id)]
+    if len(bindings) != 1 or not isinstance(bindings[0], FunctionNode):
+        return None
+    target = bindings[0]
+    if target not in module.body or target.decorator_list or target.args.kwarg is not None:
+        return None
+    return target
 
 
 def _normalise_param_name(name: str) -> str:

@@ -46,8 +46,8 @@ def list_rules_detail(
             lines.append(f"Did you mean: {', '.join(suggestions)}?")
         raise click.ClickException("\n".join(lines))
     definition = registry.get(rule_id).definition()
-    docs = documentation_for_rule(rule_id)
-    related = RELATED_RULES.get(rule_id, ())
+    docs = documentation_for_rule(definition.id)
+    related = RELATED_RULES.get(definition.id, ())
     if rule_format == "json":
         write_stdout(json.dumps(_rule_detail_payload(definition, docs, related), indent=4))
         write_stdout("\n")

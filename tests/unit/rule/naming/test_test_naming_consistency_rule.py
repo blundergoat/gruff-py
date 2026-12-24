@@ -1,5 +1,7 @@
 import ast
 
+import pytest
+
 from gruffpy.config.analysis_config import AnalysisConfig
 from gruffpy.config.rule_settings import RuleSettings
 from gruffpy.parser.analysis_unit import AnalysisUnit
@@ -100,12 +102,16 @@ def test_non_test_file_does_not_fire():
     assert findings == []
 
 
-def test_test_dir_path_recognised():
-    """Report mixed test names once in a file under tests whose name lacks the test_ prefix.
+@pytest.mark.parametrize("path", ["tests/integration/something.py", "src/client_test.py"])
+def test_test_dir_and_test_suffix_paths_recognised(path: str) -> None:
+    """Report mixed test names once in a file recognised by its folder or its _test.py ending.
+
+    Args:
+        path: Test file whose name lacks the test_ prefix.
 
     Returns:
-        None after checking that the mixed names in tests/integration/something.py produce one finding.
+        None after checking that the mixed names produce one finding.
     """
     src = "def test_foo(): pass\ndef testBar(): pass\n"
-    findings = TestNamingConsistencyRule().analyse(_unit(src, display_path="tests/integration/something.py"), _ctx())
+    findings = TestNamingConsistencyRule().analyse(_unit(src, display_path=path), _ctx())
     assert len(findings) == 1

@@ -52,6 +52,7 @@ class AnalysisRunRequest:
             of downgrading to warnings.
         deep_scan_budget: Atomic CLI override in ``LINES:BYTES`` or ``off`` form.
         min_confidence: Lowest confidence that can trigger the severity gate.
+        security_profile: Replace configured rule selection and scoring with security and sensitive-data.
         fail_on_new: Exit 1 for a finding the applied baseline classifies as new.
     """
 
@@ -78,6 +79,7 @@ class AnalysisRunRequest:
     deep_scan_budget: str = ""
     min_confidence: Confidence = Confidence.LOW
     fail_on_new: bool = False
+    security_profile: bool = False
     source_file_scope: frozenset[str] | None = None
     retain_source_paths: bool = False
     launch_exclusions: LaunchExclusions | None = None

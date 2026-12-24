@@ -1,11 +1,11 @@
-"""Protect three runner steps: the scan-scope label, the changed regions read from stdin and the declarations collected per file.
+"""Check how the runner selects files, handles piped patches and evaluates reviewed findings.
 
-_scan_scope labels a run full-project or partial-scope from the paths the user passes; "." and the project root count as full-project.
-_resolve_changed_regions reads ``--diff -`` stdin: text with no patch gets a changed-region diagnostic; an empty or rename-only patch is accepted.
-run_analysis collects each parsed file's declaration spans once, for both baseline identities and baseline matching.
+A project-wide scan can still skip rules, which limits what the runner can mark as resolved.
+The tests also cover invalid and empty patches and the reuse of declaration spans for baseline identities and matching.
 """
 
 import ast
+import json
 from pathlib import Path
 
 import pytest
@@ -67,6 +67,42 @@ def test_scan_scope_treats_absolute_project_root_as_full_project(tmp_path: Path)
     """
     assert _scan_scope((str(tmp_path),), tmp_path) == "full-project"
     assert _scan_scope((str(tmp_path / "src"),), tmp_path) == "partial-scope"
+
+
+def test_execution_selectors_leave_unchecked_reviews_unresolved(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Separate partial rule coverage from display filtering during baseline evaluation.
+
+    Args:
+        tmp_path: Project containing both documentation and security findings.
+        monkeypatch: Runs the CLI in the temporary project.
+
+    Returns:
+        None. A narrowed run still matches active reviews and a full run detects genuinely removed findings.
+    """
+    monkeypatch.chdir(tmp_path)
+    source = tmp_path / "app.py"
+    code = "import contextlib\n\nwith contextlib.suppress(Exception):\n    cleanup()\n"
+    source.write_text(code + "\ndef total(x):\n    return x + 1\n")
+    runner = CliRunner()
+    scan = ["analyse", ".", "--format=json", "--fail-on=none", "--no-config"]
+    generated = runner.invoke(main, [*scan, "--generate-baseline=review.json"])
+    assert generated.exit_code == 0, generated.output
+    scan.append("--baseline=review.json")
+    for selector in ("--profile=security", "--include-rule=security.wide-exception-suppression", "--exclude-pillar=documentation"):
+        result = runner.invoke(main, [*scan, selector])
+        assert result.exit_code == 0, result.output
+        baseline = json.loads(result.stdout)["baseline"]
+        assert baseline["staleEvaluation"] == "partial-scope"
+        assert baseline["stale"] == []
+        assert baseline["suppressedFindings"] > 0
+
+    # Removing total resolves its documentation finding. A display filter still lets the documentation rules run.
+    source.write_text(code)
+    full = runner.invoke(main, [*scan, "--show-rule=security.wide-exception-suppression"])
+    assert full.exit_code == 0, full.output
+    baseline = json.loads(full.stdout)["baseline"]
+    assert baseline["staleEvaluation"] == "full-project"
+    assert any(row["ruleId"].startswith("docs.") for row in baseline["stale"])
 
 
 _RENAME_ONLY_PATCH = "diff --git a/old.py b/sample.py\nsimilarity index 100%\nrename from old.py\nrename to sample.py\n"

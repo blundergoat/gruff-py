@@ -2,7 +2,7 @@
 
 gruff-py - Python 3.11+ Click CLI quality analyser built with uv, ruff, mypy, pytest, and Hatchling. Primary invariant: finding fingerprints reproduce gruff-php bytes, and the shared schema strings `gruff.analysis.v3`, `gruff.summary.v3`, `gruff.baseline.v3` and `gruff.hook.v2` match the sibling implementations. `gruff-py.hotspot.v1` and `gruff-py.config.v0.1` are language-prefixed outliers that do NOT match sibling output; read `.goat-flow/learning-loop/footguns/compatibility.md` before changing either.
 
-goat-flow version: 1.21.0
+goat-flow version: 1.22.0
 
 ## Workspace Boundary
 
@@ -56,7 +56,7 @@ uv build
 uv run gruff-py analyse src tests --fail-on advisory --no-baseline
 bash scripts/preflight-checks.sh
 ```
-CI (`.github/workflows/ci.yml`) runs every command above except the umbrella, plus `pip-audit` and `scripts/bump-version.sh --check`; the dogfood self-check (`analyse src tests --fail-on advisory`) fails CI on any finding, advisory included. `bash scripts/preflight-checks.sh` runs all CI gates locally plus shellcheck and docs-drift checks, writing only build output under `dist/` and tool caches. Use explicit non-mutating commands for release verification; `make lint` and `make check` may rewrite files.
+CI (`.github/workflows/ci.yml`) runs every command above except the umbrella, plus `bash -n` and shellcheck on `scripts/`, `pip-audit`, and `scripts/bump-version.sh --check`; the dogfood self-check (`analyse src tests --fail-on advisory`) fails CI on any finding, advisory included. `bash scripts/preflight-checks.sh` runs the same gates locally plus docs-drift checks, writing only build output under `dist/` and tool caches; it skips shellcheck when shellcheck is not installed, so CI can still fail there. Use explicit non-mutating commands for release verification; `make lint` and `make check` may rewrite files.
 
 ## Commit Messages
 When the user asks for a draft commit message, use Conventional `type(scope): subject` - imperative, ≤72 chars, concrete verbs not weak ones (*enhance, improve, update*); one change per subject. On a `<type>/<digits>` branch - feat, fix, chore, refactor, docs, test, perf, build, ci, or security - the subject starts `#<digits> `, from the branch name only; otherwise no prefix. Full rules: `docs/coding-standards/git-commit-message.md`.

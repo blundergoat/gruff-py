@@ -50,12 +50,14 @@ class MachineReportContext:
     Attributes:
         project_root: Absolute root used to make every machine path portable.
         include_ignored: Whether discovery crossed default and Git ignore boundaries.
+        scanned_paths: Display paths of inputs counted as analysed.
         summary_findings: Full findings before presentation-only filtering, when different.
     """
 
     project_root: str = "."
     include_ignored: bool = False
     summary_findings: tuple[Finding, ...] | None = None
+    scanned_paths: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)

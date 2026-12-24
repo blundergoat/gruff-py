@@ -4,9 +4,47 @@ All notable changes to `gruff-py`, in [Keep a Changelog](https://keepachangelog.
 
 ## [Unreleased]
 
+## v0.8.0 - 2026-12-24
+
+### Added
+
+- `hook --report-size-crossings` reports oversized functions that reach the upper size band. It includes untracked files and exits with code `2` if a branch and a tag share the requested name.
+- `analyse` and `report` accept `--profile security` to run and score only security and sensitive-data rules.
+  `--profile default` preserves the configured selection.
+- JSON analysis reports list the files counted in `paths.analysedFiles` under `paths.extensions.py.paths.scanned`.
+
 ### Changed
 
-- `gruff-py init` no longer seeds `.github/` into `paths.ignore`, so GitHub Actions workflow security rules run on newly initialized projects. Existing `paths.ignore` entries stay preserved on `init --force`.
+- BREAKING: Python reports now use `security.wide-exception-suppression` in place of `security.error-suppression`. PHP keeps the old ID.
+  [Update filters that read Python reports](UPGRADING.md). Existing CLI options, configs, suppressions and baselines still accept the old ID.
+- BREAKING: A scan now exits with code `2` if the path of a file it would check starts with a drive prefix such as `C:` or, on POSIX, contains a literal backslash.
+  Rename the file or add its full project path to `paths.ignore`, because reports cannot identify it reliably. Diff scans check only the changed files.
+- `hook --diff <ref>` and `hook --diff working-tree` now check only files that differ from the base, so a syntax error in an unrelated file no longer fails the hook.
+  Untracked files that Git ignores are no longer checked, even if you name them, and rules that need the whole project, such as
+  `design.single-implementor-protocol`, no longer run in these comparisons.
+- BREAKING: `analyse --diff`, `analyse --since` and `hook --diff staged` now report every finding in a file that you move or rename without editing, as `hook --diff <ref>` already did.
+  A gate that used to pass can now fail. If you use a baseline, regenerate it after the move to accept the old findings.
+- BREAKING: `analyse --generate-baseline` now exits with code `2` with `--diff`, `--diff-base`, `--since` or `--changed-ranges` and leaves the file unchanged.
+  It used to replace the whole baseline with only the findings in the changed code. Save from a run without those options.
+- `docs.stale-param-doc` now reports medium confidence. A hook set to require high confidence no longer blocks on these warnings.
+- `gruff-py init` no longer adds `.github/` to `paths.ignore`, so new projects scan GitHub Actions workflows.
+  `init --force` preserves existing `paths.ignore` entries.
+- `gruff-py` now requires PyYAML 6.0.5 or later. If your project pins an older version, update that pin before upgrading.
+
+### Fixed
+
+- `docs.stale-param-doc` accepts options passed through `**kwargs` and ordinary parameters named `cls` or `self` on module functions.
+- Test functions and classes can share a file without a naming warning. Mixed function styles now produce just one finding, including in files named `*_test.py`.
+- Documentation checks no longer ask for a Raises section when a local handler catches the exception.
+- Scans limited to selected rules or pillars leave baseline findings for unchecked rules unresolved.
+- `docs.todo-density` counts markers in Python comments and ignores strings and identifiers.
+- JSON reports no longer crash when an ignored file has a name such as `a:b.py`. `metric-calibration` exits with code `2` and a message if it would have to read one.
+- `analyse --diff`, `analyse --since`, `hook --diff staged` and `hook --diff unstaged` now check changed files that you name through a symlink.
+  They used to skip them without a message.
+- `analyse --diff -` and `hook --diff -` resolve Git diffs from subdirectories with either `--relative` or `--no-relative` (ties favor the repository root), scan pure rename destinations whole-file, accept `git format-patch` preambles, and reject invalid octal modes, out-of-section metadata, and malformed binary blocks.
+- `analyse --diff -` and `hook --diff -` now exit with code `2` for a reversed Git patch (`git diff -R`). Its line numbers may not match your files. Pipe the patch without `-R`, or swap the two revisions.
+- `analyse --diff -` and `hook --diff -` now exit with code `2` if the patch names an added or deleted file without its content, as `git diff -D` does for deletions. Pipe the patch without `-D`. Empty files still pass.
+- `hook --report-size-crossings` now rejects `^!`, `^@`, and `^-` range shorthands as `usage-error` and fails closed when `bounded-deep-scan` skips structural analysis.
 
 ## v0.7.0 - 2026-12-12
 

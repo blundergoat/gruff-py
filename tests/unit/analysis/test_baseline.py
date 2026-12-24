@@ -142,6 +142,58 @@ def test_a_line_shifted_finding_stays_hidden_and_a_new_sibling_does_not(tmp_path
     assert result.report.absent_count == 0
 
 
+def test_renamed_rule_spends_a_review_once_without_optional_labels(tmp_path: Path) -> None:
+    """Use the old v3 identity even when a baseline omits the readable rule, path and subject.
+
+    Args:
+        tmp_path: Project root for the review file.
+
+    Returns:
+        None. One of two occurrences stays new even if both spellings have a saved review.
+    """
+    previous = _finding(rule_id="security.error-suppression", symbol=None)
+    first = _finding(rule_id="security.wide-exception-suppression", symbol=None)
+    second = _finding(rule_id=first.rule_id, symbol=None, line=30)
+    path = tmp_path / "review.json"
+    generate_baseline(project_root=tmp_path, path=path, findings=[previous])
+    payload = json.loads(path.read_text())
+    old_id = payload["occurrences"][0]["identity"]
+    payload["occurrences"] = [{"identity": old_id, "count": 1}]
+    for include_current in (False, True):
+        if include_current:
+            payload["occurrences"][0]["count"] = 2
+            payload["occurrences"].append({"identity": compute_identity_for("py", first.rule_id, first.file_path, first.message), "count": 1})
+        path.write_text(json.dumps(payload))
+        result = apply_baseline(project_root=tmp_path, path=path, findings=[first, second], source="explicit")
+        assert result.findings == [second]
+        assert result.report.unchanged_count == 1 and result.report.absent_count == 0
+        assert json.loads(path.read_text()) == payload
+
+
+def test_migration_matches_the_old_fingerprint_before_using_a_file_review(tmp_path: Path) -> None:
+    """Carry the reviewed declaration forward when a different finding now appears earlier in the file.
+
+    Args:
+        tmp_path: Project root for the original and migrated baselines.
+
+    Returns:
+        None. Both exact and symbol-only reviews migrate under the current ID and the original stays intact.
+    """
+    old = _finding(rule_id="security.error-suppression", symbol="close_stream")
+    current = "security.wide-exception-suppression"
+    rows = [
+        {"ruleId": old.rule_id, "file": old.file_path, "fingerprint": old.fingerprint()},
+        {"ruleId": old.rule_id, "file": old.file_path, "symbol": "flush_stream"},
+    ]
+    original = json.dumps({"schemaVersion": "gruff-py.baseline.v1", "findings": rows})
+    (tmp_path / "old.json").write_text(original)
+    findings = [_finding(rule_id=current, symbol=name, line=line) for name, line in (("open_stream", 1), ("close_stream", 12), ("flush_stream", 20))]
+    migrate_baseline(project_root=tmp_path, input_path="old.json", output_path="new.json", findings=findings)
+    entries = BaselineStore(tmp_path).read("new.json").entries
+    assert sorted((entry.rule_id, entry.subject) for entry in entries) == [(current, "close_stream#1"), (current, "flush_stream#1")]
+    assert (tmp_path / "old.json").read_text() == original
+
+
 def test_an_earlier_same_named_declaration_that_starts_warning_does_not_inherit_the_review(tmp_path: Path) -> None:
     """Keep a stored review on its own declaration when a clean same-named declaration above it starts warning.
 

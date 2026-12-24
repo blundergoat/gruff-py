@@ -62,6 +62,13 @@ a named base, `--diff working-tree` or `--diff staged` for `HEAD`, or
 unstaged edits, including a file recreated after its deletion was staged. Before the first commit, a staged scan treats all findings in
 staged files as new. Keep the checkout and index stable until the hook exits
 so the changed lines, source files, and comparison base describe the same edit.
+Unless you also pass `--changed-ranges`, Git comparisons check only files that
+Git reports as changed. `--diff <ref>` and `--diff working-tree` also check
+untracked files, but skip those that Git ignores, even if you name them or pass
+`--include-ignored`. Run the hook separately inside a submodule or another
+nested Git repository. `--diff <ref>` and `--diff working-tree` also skip rules
+that need the whole project, such as `design.single-implementor-protocol`. Run
+the hook without `--diff` for those.
 Git comparisons apply the working tree's `.gitignore` rules to both scans,
 including rules above a nested package. They keep findings beyond the base occurrence count
 and publish them with `baselineStatus: null`.
@@ -69,12 +76,14 @@ and publish them with `baselineStatus: null`.
 `--diff -` reads a unified patch from stdin and reports findings on changed
 lines. In a nested package, use `git diff --no-relative -- .` to limit the
 patch to that directory and keep repository-relative names. This works even
-with `diff.relative=true`. With `git diff --relative`, `pkg/app.py` appears as
-`app.py`. Gruff treats that as a file at the repository root and can report
-zero files checked.
+with `diff.relative=true`. Gruff also accepts paths relative to the directory
+where you launched it. When a path exists there, Gruff compares the patch's
+new blob IDs with files on disk and in the Git index under both roots.
+If neither root matches a blob, it counts surviving destination files.
+Ties go to the repository root. Gruff then keeps only paths in the selected project.
 
 If your Git config sets `diff.mnemonicPrefix`, add `--src-prefix=a/ --dst-prefix=b/` before `-- .`.
-A patch with Git's `i/` and `w/` style prefixes exits `2`.
+A patch with Git's `i/` and `w/` style prefixes exits `2`. So does a reversed patch from `git diff -R`.
 Plain unified patches without `diff --git` headers use project-relative paths. A valid empty patch selects no lines. Only added lines count as changed. A change that only deletes lines marks the line above it, and a file Git shows as binary counts in full. When piping a patch, check the
 producer's exit status (for example, with Bash `set -o pipefail`) and analyze
 the checkout used to generate it. With a piped patch, use
@@ -96,6 +105,28 @@ uv run gruff-py hook --capabilities --format json
 Use `hook --exclude-rule <rule-id>` when an agent harness needs execution-level
 rule exclusion in the hook payload. The flag accepts comma-separated and
 repeated values, and excluded rules do not run for that hook invocation.
+
+## Report size crossings
+
+Check `hook --capabilities` for `supports.sizeBandCrossings` and use the
+option in `flags.sizeBandCrossings`. Existing commands keep their behaviour.
+
+```bash
+uv run gruff-py hook --report-size-crossings --diff working-tree --fail-on warning --min-confidence medium .
+```
+
+This compares the working tree with `HEAD`. Use `--diff <ref>` to select a
+single, unambiguous commit. Both modes include untracked files within the
+requested paths unless Git ignores them. The hook reports an already oversized function once when
+its length moves from below 1.5 times the `size.function-length` limit
+to that boundary or above. Both measurements must use the same limit
+and uniquely match the same declaration in the changed scope.
+Growth within a band adds no finding. First violations follow the usual rules.
+
+Use this option without `--baseline` or `--fail-on-new`. Staged, unstaged,
+stdin, range and mixed selectors are unsupported. An invalid request or
+unusable Git base exits with code 2. A crossing keeps its severity and
+confidence. It exits with code 0 by default or 1 when the gate blocks it.
 
 ## Gate The Changed Region With Analyse
 

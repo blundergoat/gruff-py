@@ -184,6 +184,11 @@ class TestProduction(Service):
         assert exercise() == 1
 
 
+class InvoiceTest:
+    def test_total(self):
+        assert exercise(2) == 2
+
+
 def test_global_state_mutation_case():
     global shared_value
     shared_value = exercise()

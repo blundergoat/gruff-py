@@ -1,6 +1,6 @@
 """``docs.todo-density`` - too many TODO/FIXME/HACK/XXX/BUG markers per 1000 lines.
 
-Operates on file content (comments and string literals), not the AST. Density is
+Only Python comments count. A string or variable named TODO is not a reminder. Density is
 ``markers / max(1, line_count) * 1000`` and compared against the configured
 threshold. Default threshold: 10 markers per 1000 lines at error severity.
 """
@@ -16,6 +16,7 @@ from gruffpy.parser.analysis_unit import AnalysisUnit
 from gruffpy.rule.context import RuleContext
 from gruffpy.rule.definition import RuleDefinition
 from gruffpy.rule.rule import Rule
+from gruffpy.source.comment_scanner import scan_comments
 
 _MARKER_PATTERN = re.compile(r"\b(TODO|FIXME|HACK|XXX|BUG)\b")
 _RULE_DEFINITION_FILE_SUFFIXES = ("gruffpy/rule/docs/todo_density_rule.py",)
@@ -43,24 +44,24 @@ class TodoDensityRule(Rule):
         )
 
     def analyse(self, unit: AnalysisUnit, context: RuleContext) -> list[Finding]:
-        """Analyze source text for excessive TODO-style markers.
+        """Report excessive TODO-style markers in Python comments.
 
         Args:
-            unit: Source unit whose raw text should be scanned.
+            unit: Source file whose comments supply the markers and whose full line count sets the density.
             context: Rule execution context with threshold settings.
 
         Returns:
             One finding when markers per 1000 lines exceed the configured threshold.
             Empty for absent source, exempt rule modules, no markers or no matching threshold.
         """
-        if not unit.source:
+        # Most files have no marker at all. Tokenize only candidates to distinguish comments from strings and identifiers.
+        if not _MARKER_PATTERN.search(unit.source):
             return []
         if _is_rule_definition_file(unit.file.display_path):
             return []
         definition = self.definition()
         settings = context.settings_for(definition)
-        matches = _MARKER_PATTERN.findall(unit.source)
-        marker_count = len(matches)
+        marker_count = sum(len(_MARKER_PATTERN.findall(comment.body)) for comment in scan_comments(unit.source))
         if marker_count == 0:
             return []
         line_count = max(1, unit.line_count())

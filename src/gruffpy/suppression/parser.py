@@ -12,6 +12,8 @@ import tokenize
 from dataclasses import dataclass, field
 from typing import Literal
 
+from gruffpy.rule_ids import canonical_rule_id
+
 _DIRECTIVE_RE = re.compile(
     r"^\s*(?P<directive>[a-z-]+)\s*=\s*(?P<rule_ids>.*?)\s*$",
     re.IGNORECASE,
@@ -351,7 +353,8 @@ def _accepted_rule_ids(
     """
     accepted: set[str] = set()
     diagnostics: list[SuppressionDiagnostic] = []
-    for rule_id in raw_rule_ids:
+    for raw_id in raw_rule_ids:
+        rule_id = canonical_rule_id(raw_id)
         diagnostic = _rule_id_diagnostic(rule_id, directive, line, known_rule_ids)
         if diagnostic is not None:
             diagnostics.append(diagnostic)

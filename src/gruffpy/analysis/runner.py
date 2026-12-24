@@ -1,7 +1,7 @@
-"""Run the analysis pipeline shared by ``gruff-py analyse`` and dashboard scans.
+"""Run the analysis shared by the CLI, dashboard and coding-agent hook.
 
-The pipeline turns a user's paths and options into deterministic findings, diagnostics, scores,
-and exit status. Reporters receive one complete result without reapplying config or suppression.
+The runner turns paths and rule settings into findings, diagnostics, scores and an exit status.
+Reporters use the completed result without applying configuration or suppressions again.
 """
 
 import ast
@@ -55,9 +55,10 @@ from gruffpy.rule.context import RuleContext
 from gruffpy.rule.dead_code.exported_but_unreferenced_rule import ExportedButUnreferencedRule
 from gruffpy.rule.project_rule import ProjectRuleProtocol
 from gruffpy.rule.registry import RuleRegistry
+from gruffpy.rule_ids import canonical_rule_id
 from gruffpy.scoring.score_calculator import ScoreCalculator
 from gruffpy.scoring.score_report import ScoreReport
-from gruffpy.source.discovery import SourceDiscovery, SourceDiscoveryResult
+from gruffpy.source.discovery import SourceDiscovery, SourceDiscoveryResult, assert_portable_source_files
 from gruffpy.source.source_file import SourceFile
 from gruffpy.suppression.filter import apply_suppressions
 from gruffpy.suppression.inline_suppression_filter import apply_inline_suppressions
@@ -68,6 +69,7 @@ from gruffpy.suppression.sensitive_exclusion_filter import (
 )
 from gruffpy.version import VERSION
 
+_SECURITY_PILLARS = ("security", "sensitive-data")
 _PARTIAL_PROJECT_CONTEXT_CAVEAT = "partial project scan: project-wide rules may need full-project context"
 
 
@@ -84,7 +86,7 @@ class _ReportAssembly:
     config_loaded_from: str | None
     fail_threshold: FailThreshold
     discovery_result: SourceDiscoveryResult
-    files_parsed: int
+    scanned_paths: tuple[str, ...]
     diagnostics: list[RunDiagnostic]
     summary_findings: list[Finding]
     display_findings: list[Finding]
@@ -125,6 +127,7 @@ def run_analysis(request: AnalysisRunRequest) -> AnalysisReport:
     Returns:
         Fully-populated report ready to be handed to a reporter.
     """
+    request = _resolve_rule_aliases(request)
     registry = RuleRegistry.defaults()
     config, config_loaded_from, diagnostics, config_warnings = _load_analysis_config(
         project_root=request.project_root,
@@ -136,11 +139,14 @@ def run_analysis(request: AnalysisRunRequest) -> AnalysisReport:
     # Explicit outer rules still use the nested project's own project-relative exclusions, including during Git replay.
     if request.launch_exclusions and request.launch_exclusions.nested_patterns is not None:
         config = config.with_ignored_path_patterns(request.launch_exclusions.nested_patterns)
+    project_selection = config.rule_selection
     config, fail_threshold = _resolve_threshold_and_exclusions(request, config, registry)
+    profile_pillars = _active_security_pillars(config, registry) if request.security_profile else None
     config = _apply_deep_scan_budget_override(config, request.deep_scan_budget)
 
-    discovery_result, units, files_parsed, changed = _discover_and_parse_sources(request, config, diagnostics)
-    scan_scope = _resolve_scan_scope(request, changed, discovery_result, units)
+    discovery_result, units, scanned_paths, changed = _discover_and_parse_sources(request, config, diagnostics)
+    scope_failed = any(diagnostic.type == CHANGED_REGION_DIAGNOSTIC_TYPE for diagnostic in diagnostics)
+    scan_scope = "partial-scope" if scope_failed else _resolve_scan_scope(request, changed, discovery_result, units)
     reference_trees = _reference_only_trees(request, config, registry, scan_scope, discovery_result)
     # If even one ignored Python file could not be parsed, unused-export checks lack a complete reference graph.
     if reference_trees is None:
@@ -157,12 +163,14 @@ def run_analysis(request: AnalysisRunRequest) -> AnalysisReport:
         declaration_position=declaration_position,
         reference_trees=reference_trees or (),
     )
+    # A rule that never ran cannot confirm a fix. Limit stale baseline checks while preserving file coverage for project-wide rules.
+    baseline_scope = scan_scope if config.rule_selection == project_selection else "partial-scope"
     baseline_report, baseline_statuses = _handle_baseline(
         project_root=request.project_root,
         findings=findings,
         diagnostics=diagnostics,
         options=request.baseline if request.baseline is not None else BaselineOptions(),
-        scan_scope=scan_scope,
+        scan_scope=baseline_scope,
         declaration_position=declaration_position,
         changed=changed,
     )
@@ -180,10 +188,15 @@ def run_analysis(request: AnalysisRunRequest) -> AnalysisReport:
         request.changed_scope,
     )
     # If the requested scope fails to resolve, omit findings and suppressed results so the report cannot be mistaken for a scoped scan.
-    if any(diagnostic.type == CHANGED_REGION_DIAGNOSTIC_TYPE for diagnostic in diagnostics):
+    if scope_failed:
         findings = []
         suppressed_findings = ()
-    score = ScoreCalculator().calculate(findings, _evaluated_file_count(units), diff_active=changed.active)
+    score = ScoreCalculator().calculate(
+        findings,
+        _evaluated_file_count(units),
+        diff_active=changed.active,
+        profile_pillars=profile_pillars,
+    )
 
     exit_code = compute_exit_code(
         findings,
@@ -204,7 +217,7 @@ def run_analysis(request: AnalysisRunRequest) -> AnalysisReport:
             config_loaded_from=config_loaded_from,
             fail_threshold=fail_threshold,
             discovery_result=discovery_result,
-            files_parsed=files_parsed,
+            scanned_paths=scanned_paths,
             diagnostics=diagnostics,
             summary_findings=findings,
             display_findings=display_findings,
@@ -295,7 +308,7 @@ def _build_report(assembly: _ReportAssembly) -> AnalysisReport:
         format=assembly.request.output.value,
         fail_on=assembly.fail_threshold.value,
         files_discovered=len(assembly.discovery_result.files),
-        files_parsed=assembly.files_parsed,
+        files_parsed=len(assembly.scanned_paths),
         ignored_paths=assembly.discovery_result.ignored_paths,
         ignored_path_details=assembly.discovery_result.ignored_path_reasons,
         missing_paths=assembly.discovery_result.missing_paths,
@@ -326,6 +339,7 @@ def _build_report(assembly: _ReportAssembly) -> AnalysisReport:
             project_root=str(assembly.request.project_root),
             include_ignored=assembly.request.include_ignored,
             summary_findings=tuple(assembly.summary_findings),
+            scanned_paths=assembly.scanned_paths,
         ),
     )
 
@@ -380,6 +394,47 @@ def _partial_project_context_caveat(
     return None
 
 
+def _active_security_pillars(config: AnalysisConfig, registry: RuleRegistry) -> tuple[str, ...]:
+    """Select the security pillars backed by rules that will actually run.
+
+    Args:
+        config: Resolved settings including execution filters.
+        registry: Registered rules with their pillar definitions.
+
+    Returns:
+        Active pillars in profile order.
+
+    Raises:
+        ConfigError: When the filters exclude every rule in the profile.
+    """
+    enabled = {rule.definition().pillar.value for rule in registry.enabled_rules(config)}
+    pillars = tuple(pillar for pillar in _SECURITY_PILLARS if pillar in enabled)
+    if not pillars:
+        raise ConfigError("Execution selectors leave no rules enabled for --profile security.")
+    return pillars
+
+
+def _resolve_rule_aliases(request: AnalysisRunRequest) -> AnalysisRunRequest:
+    """Resolve both sets of CLI filters before execution and display validate their IDs separately.
+
+    Args:
+        request: Scan options from the CLI, hook or dashboard.
+
+    Returns:
+        Request whose filters use the same IDs as the findings they select.
+    """
+    return replace(
+        request,
+        execution_include_rules=tuple(map(canonical_rule_id, request.execution_include_rules)),
+        execution_exclude_rules=tuple(map(canonical_rule_id, request.execution_exclude_rules)),
+        display_filter=replace(
+            request.display_filter,
+            include_rules=tuple(map(canonical_rule_id, request.display_filter.include_rules)),
+            exclude_rules=tuple(map(canonical_rule_id, request.display_filter.exclude_rules)),
+        ),
+    )
+
+
 def _with_execution_selectors(config: AnalysisConfig, request: AnalysisRunRequest, registry: RuleRegistry) -> AnalysisConfig:
     """Narrow rule execution to the user's explicit rule and pillar selections.
     Unlike a display filter, this changes which findings count toward the score, the exit gate and any baseline written by the scan.
@@ -395,6 +450,13 @@ def _with_execution_selectors(config: AnalysisConfig, request: AnalysisRunReques
     Raises:
         ConfigError: When the invocation names an unknown rule.
     """
+    # Replace selection before applying CLI refinements. Keep the project's thresholds and options.
+    if request.security_profile:
+        config = replace(
+            config,
+            rules={rule_id: replace(settings, enabled=True) for rule_id, settings in config.rules.items()},
+            rule_selection=RuleSelection(pillars=_SECURITY_PILLARS),
+        )
     selection = config.rule_selection
     unknown_rule_ids = sorted(set(request.execution_include_rules + request.execution_exclude_rules) - config.rules.keys())
     # A misspelling must fail visibly instead of letting a scan pass with the wrong checks.
@@ -441,7 +503,7 @@ def _discover_and_parse_sources(
 ) -> tuple[
     SourceDiscoveryResult,
     list[AnalysisUnit],
-    int,
+    tuple[str, ...],
     ChangedRegionSet,
 ]:
     """Discover requested files, narrow diff scans, and parse sources for rule execution.
@@ -452,10 +514,11 @@ def _discover_and_parse_sources(
         diagnostics: Receives changed-region, input and parser diagnostics in that order.
 
     Returns:
-        The discovery result, one unit per selected file, the count of units without fatal parser diagnostics, and the changed-region set.
-        An active patch or Git scope narrows discovery to changed files.
-        All discovered files are retained when no scope is active, including after a resolution failure.
+        The discovery result, one unit per selected file, the paths of units without fatal parser diagnostics, and the changed-region set.
+        A hook can supply a file set even without a diff selector. An empty set skips parsing, while None leaves discovery unrestricted.
+        An active Git diff or stdin patch further limits the files to parse. A failed selector records a diagnostic and skips parsing.
     """
+    has_diff_narrowing = request.source_file_scope is not None or bool(request.diff_mode or request.since or request.diff_patch)
     discovery = SourceDiscovery(
         request.project_root, launch_exclusions=request.launch_exclusions, gitignore_project_root=request.gitignore_project_root
     )
@@ -463,6 +526,7 @@ def _discover_and_parse_sources(
         list(request.paths),
         include_ignored=request.include_ignored,
         configured_ignore_patterns=config.ignored_path_patterns,
+        validate_portable_paths=not has_diff_narrowing,
     )
     changed = _resolve_changed_regions(
         project_root=request.project_root,
@@ -474,16 +538,25 @@ def _discover_and_parse_sources(
         diff_patch=request.diff_patch,
         diagnostics=diagnostics,
     )
+    # An invalid selector also returns an inactive filter. Parsing would then scan every discovered file.
+    if any(diagnostic.type == CHANGED_REGION_DIAGNOSTIC_TYPE for diagnostic in diagnostics):
+        return replace(discovery_result, files=()), [], (), changed
     # A supplied file set limits parsing. An empty patch must skip even a broken source file elsewhere in the project.
     source_file_scope = request.source_file_scope
     if source_file_scope is not None:
-        discovery_result = replace(discovery_result, files=tuple(file for file in discovery_result.files if file.display_path in source_file_scope))
+        # The diff scope spells every name with forward slashes. Match dir\name.py that way so the check below refuses it instead of skipping it.
+        discovery_result = replace(
+            discovery_result,
+            files=tuple(file for file in discovery_result.files if file.display_path.replace("\\", "/") in source_file_scope),
+        )
     if changed.active and request.changed_ranges is None:
         discovery_result = replace(
             discovery_result,
             files=filter_sources_for_changed_regions(discovery_result.files, changed),
         )
-    units, files_parsed, parse_diagnostics = _parse_sources(
+    if has_diff_narrowing:
+        assert_portable_source_files(discovery_result.files)
+    units, scanned_paths, parse_diagnostics = _parse_sources(
         discovery_result.files,
         config.deep_scan_budget,
     )
@@ -493,7 +566,7 @@ def _discover_and_parse_sources(
         for path in discovery_result.outside_paths
     )
     diagnostics.extend(parse_diagnostics)
-    return discovery_result, units, files_parsed, changed
+    return discovery_result, units, scanned_paths, changed
 
 
 def _resolve_changed_regions(
@@ -513,21 +586,17 @@ def _resolve_changed_regions(
         project_root: Project root that the since ref and Git diff selectors are resolved in, passed to git -C.
         paths: Requested paths that limit a Git diff.
         source_paths: Display paths of the discovered files; explicit ranges apply to each of them.
-        changed_ranges: Explicit changed-ranges value; None when not given, while a given but empty value is refused by the parser and becomes a
-            diagnostic.
-        since: Git ref from the since option; empty when not given.
-        diff_mode: Diff option value: a dash parses diff_patch as standard input, any other non-empty value is a Git selector, and empty means no diff
-            mode.
-        diff_patch: Unified diff text read for the run; parsed as the patch whenever it is non-empty and no explicit ranges were given, even without a
-            dash. Non-empty text that records no change is refused.
-        diagnostics: Run diagnostics; a ValueError from parsing or Git resolution is appended in place as a changed-region diagnostic.
+        changed_ranges: Explicit line ranges. None means omitted, while an empty string produces a diagnostic.
+        since: Git ref from --since, or an empty string when omitted.
+        diff_mode: A dash selects stdin, another nonempty value selects a Git diff, and an empty string means no --diff option.
+        diff_patch: Nonempty patch text also selects stdin handling without a dash. A blank patch selects no files.
+        diagnostics: Receives a changed-region diagnostic if Git fails or the parser rejects a patch or range.
 
     Returns:
-        Changed-region set from the first option that applies, checked in the order explicit ranges, a dash diff mode, non-empty patch text, the since
-        ref, then a diff selector; an empty, inactive set when no option was given or resolution failed.
+        Changed regions from the first applicable source, in priority order from explicit ranges to stdin, --since and other --diff modes.
+        No selector and a failed selector both return an inactive set. Only a failure adds a diagnostic that makes the runner withhold findings.
     """
     try:
-        # A given-but-empty value reaches the parser, which refuses it: the caller scoped the run to nothing.
         if changed_ranges is not None:
             return parse_explicit_ranges(source_paths, changed_ranges)
         # Text that is not a patch, such as an upstream command's error message, is refused instead of scanning nothing.
@@ -664,14 +733,14 @@ def _handle_baseline(
         findings: This run's named findings; replaced in place with the surviving findings when a baseline is applied.
         diagnostics: Run diagnostics; option conflicts, baseline errors and identity collisions are appended in place.
         options: The user's baseline flags; conflicts are refused, generation precedes disabling, and disabled skips application.
-        scan_scope: Resolved scope label passed to baseline application.
+        scan_scope: Coverage of both files and rules. A partial scan can match reviews but cannot mark missing findings as resolved.
         declaration_position: Specifies which declaration a finding belongs to when matching or generating baseline identities.
         changed: Optional changed-region set; when active, unchanged occurrences spend reviewed counts before changed ones.
 
     Returns:
         The generated or applied baseline report and any finding classifications. The report is absent when no baseline operation succeeds.
     """
-    conflict = _baseline_option_conflict(options)
+    conflict = _baseline_option_conflict(options, is_changed_line_run=changed is not None and changed.active)
     # Conflicting flags leave the baseline untouched and put the next action in the report.
     if conflict is not None:
         diagnostics.append(conflict)
@@ -730,7 +799,10 @@ def _reference_only_trees(
     if scan_scope != "full-project" or not config.ignored_path_patterns or ExportedButUnreferencedRule.ID not in enabled_rule_ids:
         return ()
     analysed = {source_file.absolute_path for source_file in discovery_result.files}
-    unfiltered = SourceDiscovery(request.project_root).discover(list(request.paths), include_ignored=request.include_ignored)
+    # These files never appear in a report, so a name that reports cannot show must not stop the scan.
+    unfiltered = SourceDiscovery(request.project_root).discover(
+        list(request.paths), include_ignored=request.include_ignored, validate_portable_paths=False
+    )
     parser = PythonFileParser()
     trees: list[ast.Module] = []
     # Successfully parsed Python files removed by the configured globs contribute references, and nothing else is parsed twice.
@@ -752,10 +824,10 @@ def _resolve_scan_scope(
     discovery_result: SourceDiscoveryResult,
     units: list[AnalysisUnit],
 ) -> str:
-    """Classify the run as full-project or partial for caveats and baseline staleness.
+    """Decide whether project-wide rules have complete file coverage.
 
-    An active Git diff or patch makes the run partial before rules execute.
-    Explicit --changed-ranges filters later, so the requested paths decide its scope.
+    A Git diff or stdin patch limits files before rules run. Explicit --changed-ranges filters findings later.
+    The runner checks rule selection separately when deciding whether a baseline entry is stale.
 
     Args:
         request: Run request whose changed ranges, paths and project root decide the scope.
@@ -799,22 +871,30 @@ def _scan_scope(paths: tuple[str, ...], project_root: Path) -> str:
     return "partial-scope"
 
 
-def _baseline_option_conflict(options: BaselineOptions) -> RunDiagnostic | None:
+def _baseline_option_conflict(options: BaselineOptions, *, is_changed_line_run: bool) -> RunDiagnostic | None:
     """Explain incompatible baseline flags before the scan suppresses findings or writes anything.
     For example, the same invocation cannot apply reviewed counts and generate a replacement baseline.
 
     Args:
         options: The user's baseline flags to check for incompatible combinations.
+        is_changed_line_run: Whether --diff, --diff-base, --since or --changed-ranges limits this run to changed lines.
 
     Returns:
-        A baseline-error diagnostic for the first conflict found (baseline with generate-baseline, no-baseline with baseline, or migrate-baseline
-        without generate-baseline); None when the flags are compatible.
+        A baseline-error diagnostic for the first conflict found (baseline or a changed-line run with generate-baseline, no-baseline with
+        baseline, or migrate-baseline without generate-baseline); None when the flags are compatible.
     """
     # Applying reviewed counts and saving a fresh review are separate operations.
     if options.generate_path is not None and options.apply_path is not None:
         return RunDiagnostic(
             type="baseline-error",
             message="--baseline and --generate-baseline are mutually exclusive.",
+        )
+    # A changed-line run holds only part of the findings, so saving it would drop every review outside the change.
+    if options.generate_path is not None and is_changed_line_run:
+        return RunDiagnostic(
+            type="baseline-error",
+            message="--generate-baseline cannot be combined with --diff, --diff-base, --since, or --changed-ranges.",
+            path=str(options.generate_path),
         )
     # Two opposite baseline choices must not silently cancel each other.
     if options.disabled and options.apply_path is not None:
@@ -896,7 +976,7 @@ def _apply_baseline_if_present(
         findings: This run's named findings; replaced in place with the findings the baseline leaves visible.
         diagnostics: Run diagnostics; baseline errors and identity collisions are appended in place.
         explicit_path: Baseline path the user supplied; None uses the default baseline when that file exists.
-        scan_scope: Resolved scope label passed to baseline application.
+        scan_scope: Only full-project coverage allows unmatched reviews to count as resolved.
         declaration_position: Resolver giving the declaration position each finding is named by.
         changed: Optional changed-region set; when active, unchanged occurrences spend reviewed counts before changed ones.
 
@@ -1024,7 +1104,7 @@ def _load_analysis_config(
 def _parse_sources(
     source_files: tuple[SourceFile, ...],
     deep_scan_budget: DeepScanBudget,
-) -> tuple[list[AnalysisUnit], int, list[RunDiagnostic]]:
+) -> tuple[list[AnalysisUnit], tuple[str, ...], list[RunDiagnostic]]:
     """Parse discovered files and retain parse failures for the final CLI report.
 
     Args:
@@ -1032,19 +1112,19 @@ def _parse_sources(
         deep_scan_budget: Line and byte budget the parser applies to each file.
 
     Returns:
-        The tuple contains one unit per source file, the count of units without fatal parser diagnostics, and file-tagged parser diagnostics.
-        The count includes non-Python files read as text and Python files whose deep scan was skipped. Non-fatal diagnostics leave the run valid.
+        The tuple contains one unit per source file, the paths of units without fatal parser diagnostics, and file-tagged parser diagnostics.
+        Coverage includes non-Python files read as text and Python files whose deep scan was skipped. Non-fatal diagnostics leave the run valid.
     """
     parser = PythonFileParser()
     units: list[AnalysisUnit] = []
     diagnostics: list[RunDiagnostic] = []
-    files_parsed = 0
+    scanned_paths: list[str] = []
 
     for source_file in source_files:
         unit = parser.parse(source_file, deep_scan_budget)
         units.append(unit)
         if not unit.has_parse_errors():
-            files_parsed += 1
+            scanned_paths.append(source_file.display_path)
         diagnostics.extend(
             RunDiagnostic(
                 type=diagnostic.type,
@@ -1056,7 +1136,7 @@ def _parse_sources(
             for diagnostic in unit.diagnostics
         )
 
-    return units, files_parsed, diagnostics
+    return units, tuple(scanned_paths), diagnostics
 
 
 def _missing_path_diagnostics(missing_paths: tuple[str, ...]) -> list[RunDiagnostic]:

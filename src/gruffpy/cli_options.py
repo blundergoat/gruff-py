@@ -715,6 +715,12 @@ _ANALYSE_COMMAND_DECORATORS: tuple[ClickDecorator, ...] = (
         help="Do not run these comma-separated rule IDs or repeated values; the score moves with them.",
     ),
     _option(
+        "--profile",
+        type=click.Choice(["default", "security"]),
+        default="default",
+        help="Keep configured rules (default) or run and score only security and sensitive-data (security).",
+    ),
+    _option(
         "--include-rule",
         multiple=True,
         help="Run only these comma-separated rule IDs or repeated values; the score moves with them.",
@@ -968,6 +974,12 @@ _REPORT_COMMAND_DECORATORS: tuple[ClickDecorator, ...] = (
         "--exclude-rule",
         multiple=True,
         help="Do not run these comma-separated rule IDs or repeated values; the score moves with them.",
+    ),
+    _option(
+        "--profile",
+        type=click.Choice(["default", "security"]),
+        default="default",
+        help="Keep configured rules (default) or run and score only security and sensitive-data (security).",
     ),
     _option(
         "--include-rule",
