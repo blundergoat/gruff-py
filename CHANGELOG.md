@@ -4,7 +4,7 @@ All notable changes to `gruff-py`, in [Keep a Changelog](https://keepachangelog.
 
 ## [Unreleased]
 
-## v0.8.0 - 2026-12-20
+## v0.8.0 - 2026-12-24
 
 ### Added
 
@@ -24,6 +24,8 @@ All notable changes to `gruff-py`, in [Keep a Changelog](https://keepachangelog.
   `design.single-implementor-protocol`, no longer run in these comparisons.
 - BREAKING: `analyse --diff`, `analyse --since` and `hook --diff staged` now report every finding in a file that you move or rename without editing, as `hook --diff <ref>` already did.
   A gate that used to pass can now fail. If you use a baseline, regenerate it after the move to accept the old findings.
+- BREAKING: `analyse --generate-baseline` now exits with code `2` with `--diff`, `--diff-base`, `--since` or `--changed-ranges` and leaves the file unchanged.
+  It used to replace the whole baseline with only the findings in the changed code. Save from a run without those options.
 - `docs.stale-param-doc` now reports medium confidence. A hook set to require high confidence no longer blocks on these warnings.
 - `gruff-py init` no longer adds `.github/` to `paths.ignore`, so new projects scan GitHub Actions workflows.
   `init --force` preserves existing `paths.ignore` entries.
@@ -41,6 +43,7 @@ All notable changes to `gruff-py`, in [Keep a Changelog](https://keepachangelog.
   They used to skip them without a message.
 - `analyse --diff -` and `hook --diff -` resolve Git diffs from subdirectories with either `--relative` or `--no-relative` (ties favor the repository root), scan pure rename destinations whole-file, accept `git format-patch` preambles, and reject invalid octal modes, out-of-section metadata, and malformed binary blocks.
 - `analyse --diff -` and `hook --diff -` now exit with code `2` for a reversed Git patch (`git diff -R`). Its line numbers may not match your files. Pipe the patch without `-R`, or swap the two revisions.
+- `analyse --diff -` and `hook --diff -` now exit with code `2` if the patch names an added or deleted file without its content, as `git diff -D` does for deletions. Pipe the patch without `-D`. Empty files still pass.
 - `hook --report-size-crossings` now rejects `^!`, `^@`, and `^-` range shorthands as `usage-error` and fails closed when `bounded-deep-scan` skips structural analysis.
 
 ## v0.7.0 - 2026-12-12

@@ -1773,6 +1773,34 @@ def test_cli_failed_generation_preserves_existing_baseline(
     assert baseline.read_text() == original
 
 
+@pytest.mark.parametrize("selector", [("--diff", "-"), ("--changed-ranges", "1-1")])
+def test_cli_changed_line_run_cannot_replace_a_baseline(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, selector: tuple[str, ...]) -> None:
+    """Refuse to save from a changed-line run, even with --force, because it would drop every review outside the change.
+
+    Args:
+        tmp_path: Project with one reviewed source file.
+        monkeypatch: Changes to the fixture project.
+        selector: Option that limits the run to changed lines.
+
+    Returns:
+        None.
+    """
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "sample.py").write_text("def undocumented(value):\n    return value\n")
+    save = ["analyse", "--no-config", "--fail-on", "none", "--format", "json", "--generate-baseline=gruff-baseline.json"]
+    assert CliRunner().invoke(main, [*save, "sample.py"]).exit_code == 0
+    reviewed = (tmp_path / "gruff-baseline.json").read_bytes()
+    assert json.loads(reviewed)["occurrences"]
+
+    result = CliRunner().invoke(main, [*save, "--force", *selector, "sample.py"], input="")
+
+    assert result.exit_code == 2, result.output
+    diagnostic = json.loads(result.stdout)["diagnostics"][0]
+    assert diagnostic["type"] == "baseline-error"
+    assert "cannot be combined with --diff" in diagnostic["message"]
+    assert (tmp_path / "gruff-baseline.json").read_bytes() == reviewed
+
+
 @pytest.mark.parametrize(
     ("gate", "expected_exit"),
     [

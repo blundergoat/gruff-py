@@ -740,7 +740,7 @@ def _handle_baseline(
     Returns:
         The generated or applied baseline report and any finding classifications. The report is absent when no baseline operation succeeds.
     """
-    conflict = _baseline_option_conflict(options)
+    conflict = _baseline_option_conflict(options, is_changed_line_run=changed is not None and changed.active)
     # Conflicting flags leave the baseline untouched and put the next action in the report.
     if conflict is not None:
         diagnostics.append(conflict)
@@ -871,22 +871,30 @@ def _scan_scope(paths: tuple[str, ...], project_root: Path) -> str:
     return "partial-scope"
 
 
-def _baseline_option_conflict(options: BaselineOptions) -> RunDiagnostic | None:
+def _baseline_option_conflict(options: BaselineOptions, *, is_changed_line_run: bool) -> RunDiagnostic | None:
     """Explain incompatible baseline flags before the scan suppresses findings or writes anything.
     For example, the same invocation cannot apply reviewed counts and generate a replacement baseline.
 
     Args:
         options: The user's baseline flags to check for incompatible combinations.
+        is_changed_line_run: Whether --diff, --diff-base, --since or --changed-ranges limits this run to changed lines.
 
     Returns:
-        A baseline-error diagnostic for the first conflict found (baseline with generate-baseline, no-baseline with baseline, or migrate-baseline
-        without generate-baseline); None when the flags are compatible.
+        A baseline-error diagnostic for the first conflict found (baseline or a changed-line run with generate-baseline, no-baseline with
+        baseline, or migrate-baseline without generate-baseline); None when the flags are compatible.
     """
     # Applying reviewed counts and saving a fresh review are separate operations.
     if options.generate_path is not None and options.apply_path is not None:
         return RunDiagnostic(
             type="baseline-error",
             message="--baseline and --generate-baseline are mutually exclusive.",
+        )
+    # A changed-line run holds only part of the findings, so saving it would drop every review outside the change.
+    if options.generate_path is not None and is_changed_line_run:
+        return RunDiagnostic(
+            type="baseline-error",
+            message="--generate-baseline cannot be combined with --diff, --diff-base, --since, or --changed-ranges.",
+            path=str(options.generate_path),
         )
     # Two opposite baseline choices must not silently cancel each other.
     if options.disabled and options.apply_path is not None:

@@ -25,13 +25,21 @@ Gruff recognises existing `gruff.baseline.v3` reviews under the old ID. You can 
 **BREAKING:** A scan now exits with code `2` if the path of a file it would check starts with a drive prefix such as `C:` or, on Linux or macOS, contains a literal backslash.
 Rename the file or add its full project path to `paths.ignore`.
 
+**BREAKING:** `analyse --diff`, `analyse --since` and `hook --diff staged` now report every finding in a file that you move or rename without editing, so a gate that used to pass can now fail.
+If you use a baseline, regenerate it after the move to accept the old findings.
+
+**BREAKING:** `analyse --generate-baseline` now exits with code `2` with `--diff`, `--diff-base`, `--since` or `--changed-ranges`, because it would drop every review outside the changed code.
+Save the baseline from a run without those options.
+
 `--diff -` now exits with code `2` for a patch from `git diff -R`, because its line numbers may not match your files. Pipe the patch without `-R`, or swap the two revisions. Gruff cannot recognise a reversed patch made with `--no-prefix`.
+
+It also exits with code `2` if the patch names an added or deleted file without its content, as `git diff -D` does for deletions. Pipe the patch without `-D`.
 
 ## Upgrade workflow (`0.7.x` → `0.8.0`)
 
 1. Update CI filters and dashboards that compare Python findings by `ruleId`.
    Accept both IDs while you read reports from both versions. Once all Python reports come from `0.8.0`, match `security.wide-exception-suppression`.
-2. Upgrade the package and check that the old ID resolves to the new one.
+2. Upgrade the package and check that the old ID resolves to the new one. If your project pins PyYAML, allow version 6.0.5 or later first.
 
    ```bash
    uv add --dev 'gruff-py>=0.8,<0.9'

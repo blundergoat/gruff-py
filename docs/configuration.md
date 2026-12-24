@@ -550,7 +550,9 @@ which carries the reviews forward and preserves the original.
 
 Generate and apply baselines with the same paths, config, and ignore flags you
 plan to use in CI; the baseline only records findings from the files scanned in
-that run.
+that run. `--generate-baseline` exits with code `2` with `--diff`, `--diff-base`,
+`--since` or `--changed-ranges`, because it would drop every review outside the
+changed code.
 
 ## Display Filters Are Not Config Selection
 
