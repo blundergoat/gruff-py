@@ -24,7 +24,7 @@ All notable changes to `gruff-py`, in [Keep a Changelog](https://keepachangelog.
   It accepts `assert False` where the test must not get to, unless a broad handler hides the failure.
 - `size.attribute-count` leaves out class constants written in capitals, and `size.parameter-count` skips `@overload` declarations.
 - A test without a docstring now gets one documentation finding instead of two, unless it has parameters or raises an exception.
-- A blank docstring now counts as a missing one.
+- A blank docstring on a function or method now counts as a missing one.
 - `naming.identifier-quality` skips test files.
 - `docs.ignore-directive-reason` accepts `# noqa: E501` without a reason, and a reason in the comment directly above the line.
 - `docs.todo-density` reports a file only when it has at least three markers.
@@ -56,7 +56,8 @@ All notable changes to `gruff-py`, in [Keep a Changelog](https://keepachangelog.
 - Test-quality rules no longer check `conftest.py`, because pytest never collects a test there.
 - `waste.unreachable-code` accepts a `yield` after a `raise` when it is what makes the function a generator.
 - `security.silent-except` no longer mistakes a library class such as `pytest.fail.Exception` for `Exception`.
-- Security rules find the same call under any import name, such as `from subprocess import run` or `import hashlib as h`.
+- Most security rules find the same call under any import name, such as `from subprocess import run` or `import hashlib as h`.
+  `security.ssrf`, `security.xxe`, `security.jinja2-autoescape-off` and `security.hardcoded-framework-secret-key` still miss some renamed imports or imports inside a function.
 - `security.shell-injection` accepts commands built only from fixed text or from values quoted with `shlex`, unless such a value stands inside other quotes.
 - `security.path-traversal` and `security.ssrf` follow request data through joined paths and fallback values.
   They accept a value that the code checked first, for example with `isalnum()` or against a fixed list. For a whole host name, only known values count.
