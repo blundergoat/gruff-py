@@ -14,7 +14,7 @@ from gruffpy.finding.rule_tier import RuleTier
 from gruffpy.finding.severity import Severity
 from gruffpy.parser.analysis_unit import AnalysisUnit
 from gruffpy.parser.node_index import walk_nodes
-from gruffpy.rule._python_dynamism import is_overload_stub
+from gruffpy.rule._python_dynamism import _decorator_name, is_overload_stub
 from gruffpy.rule.context import RuleContext
 from gruffpy.rule.definition import RuleDefinition
 from gruffpy.rule.docs._docstring_parser import DocstringStyle, extract_docstring, parse_docstring
@@ -75,7 +75,7 @@ class StaleParamDocRule(Rule):
 def _stale_parameters(tree: ast.AST) -> list[_StaleParam]:
     """Collect stale parameter entries throughout the module tree, including nested functions and methods.
 
-    Entries follow ast.walk order. Overload stubs and property setters or deleters are skipped.
+    Entries follow ast.walk order. Overload stubs and properties are skipped.
 
     Args:
         tree: Parsed module tree of the analysis unit; the rule calls this only when the unit has a tree.
@@ -101,7 +101,9 @@ def _stale_parameters_for_function(node: FunctionNode) -> list[_StaleParam]:
         One entry per unsupported name with its function, qualified symbol, original spelling and docstring style.
         No entries when the function is skipped, all names match or the accepted keywords are unknown.
     """
-    if is_overload_stub(node) or is_property_setter_or_deleter(node):
+    # A property takes no arguments, so its entries describe the callable it returns, such as networkx's ``G.edges(data=True)``.
+    is_property = any(_decorator_name(item).split(".")[-1] in {"property", "cached_property"} for item in node.decorator_list)
+    if is_property or is_overload_stub(node) or is_property_setter_or_deleter(node):
         return []
     text = extract_docstring(node)
     if text is None:
@@ -132,9 +134,8 @@ def _accepted_names(node: FunctionNode) -> set[str] | None:
     """
     names = set(signature_param_names(node))
     positional = node.args.posonlyargs or node.args.args
-    # The shared helper omits leading self and cls. At module scope these are ordinary parameters.
-    if positional and not isinstance(getattr(node, "parent", None), ast.ClassDef):
-        names.add(positional[0].arg)
+    # The shared helper omits a leading self or cls, but a docstring may still describe it.
+    names.update(arg.arg for arg in positional[:1])
     if node.args.kwarg is None:
         return names
 

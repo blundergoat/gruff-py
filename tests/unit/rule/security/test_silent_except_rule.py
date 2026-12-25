@@ -153,3 +153,92 @@ def test_comment_too_deep_for_the_parser_is_read_as_prose():
     src = "try:\n    x = 1\nexcept Exception:\n    pass  # " + "-" * 100_000 + "1\n"
     findings = SilentExceptRule().analyse(make_unit(src), default_ctx())
     assert len(findings) == 1
+
+
+def test_library_exception_named_exception_is_specific():
+    """Report nothing for ``pytest.fail.Exception``, which names one failure, while ``builtins.Exception`` stays broad.
+
+    Returns:
+        None; assertion failures report mismatches to the test runner.
+    """
+    src = "try:\n    x = 1\nexcept {}:\n    pass\n"
+    assert SilentExceptRule().analyse(make_unit(src.format("pytest.fail.Exception")), default_ctx()) == []
+    assert len(SilentExceptRule().analyse(make_unit(src.format("builtins.Exception")), default_ctx())) == 1
+
+
+@pytest.mark.parametrize(
+    ("source", "reported"),
+    [
+        pytest.param("for item in items:\n    try:\n        load(item)\n    except Exception:\n        continue\n", 1, id="continue-only"),
+        pytest.param(
+            "for item in items:\n"
+            "    try:\n"
+            "        load(item)\n"
+            "    except Exception:\n"
+            "        # Unlike running a codemod, listing shouldn't crash with exceptions.\n"
+            "        continue\n",
+            0,
+            id="continue-explained",
+        ),
+        pytest.param(
+            "for item in items:\n    try:\n        load(item)\n    except Exception:\n        # Stream might already be closed\n        pass\n",
+            0,
+            id="closed-stream",
+        ),
+        pytest.param(
+            "for item in items:\n    try:\n        load(item)\n    except Exception:\n        # Job might already be terminated\n        pass\n",
+            0,
+            id="ended-job",
+        ),
+        pytest.param(
+            "for item in items:\n"
+            "    try:\n"
+            "        load(item)\n"
+            "    except Exception:  # noqa: BLE001 - the stream is gone; nothing to restore\n"
+            "        pass\n",
+            0,
+            id="directive-with-reason",
+        ),
+        pytest.param(
+            "for item in items:\n    try:\n        load(item)\n    except Exception:  # pylint: disable=broad-except\n        pass\n",
+            1,
+            id="directive-only",
+        ),
+        pytest.param(
+            "for item in items:\n    try:\n        load(item)\n    except Exception:  # pragma: no cover\n        pass\n",
+            1,
+            id="coverage-directive",
+        ),
+        pytest.param(
+            "for item in items:\n"
+            "    try:\n"
+            "        load(item)\n"
+            "    except Exception:\n"
+            "        # this might be error.Error, WindowsError ...\n"
+            "        pass\n",
+            1,
+            id="exception-names",
+        ),
+        pytest.param(
+            "for item in items:\n    try:\n        load(item)\n    except Exception:\n        # Do nothing, this is fine.\n        pass\n",
+            1,
+            id="stock-phrase",
+        ),
+        pytest.param(
+            "for item in items:\n    try:\n        load(item)\n    except Exception:\n        # best effort\n        pass\n",
+            1,
+            id="best-effort",
+        ),
+    ],
+)
+def test_comment_or_silence_in_a_wide_handler(source, reported):
+    """Report a wide handler that passes or continues, unless its comment says something beyond the handler itself.
+
+    Args:
+        source: Code to scan; the cases cover continue-only handlers, tool directives, stock phrases and short explanations found in real projects.
+        reported: Number of findings expected.
+
+    Returns:
+        None; assertion failures report mismatches to the test runner.
+    """
+    assert len(SilentExceptRule().analyse(make_unit(source), default_ctx())) == reported

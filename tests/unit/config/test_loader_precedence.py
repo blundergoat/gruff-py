@@ -5,6 +5,8 @@ These tests keep source discovery, rule overrides, lenient warnings, and strict
 failures identical across both supported configuration formats (ADR-006).
 """
 
+import os
+import threading
 from pathlib import Path
 
 import pytest
@@ -257,6 +259,29 @@ def test_no_config_files_returns_defaults_and_none_source(tmp_path: Path):
     config, source = loader.load()
     assert source is None
     assert config == _defaults()
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="this system has no named pipes")
+@pytest.mark.parametrize("name", [".gruff-py.yaml", ".gruff.yaml", "pyproject.toml"])
+def test_config_that_is_a_pipe_counts_as_missing(tmp_path: Path, name: str):
+    """Leave a pipe alone, because reading it waits for a writer that may never come.
+
+    Git can store a link to a device under these names, so a pull request could otherwise stop the scan.
+
+    Args:
+        tmp_path: Project root whose config file is a pipe.
+        name: Config file that discovery looks for.
+
+    Returns:
+        None. Checks that discovery ends without a config source.
+    """
+    os.mkfifo(tmp_path / name)
+    sources: list[Path | None] = []
+    # A thread that may be left behind keeps a blocked read out of the test run.
+    reader = threading.Thread(target=lambda: sources.append(ConfigLoader(tmp_path, _defaults()).load()[1]), daemon=True)
+    reader.start()
+    reader.join(timeout=5)
+    assert sources == [None]
 
 
 def test_gruff_py_yaml_wins_over_pyproject_toml(tmp_path: Path):

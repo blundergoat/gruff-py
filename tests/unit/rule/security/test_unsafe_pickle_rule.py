@@ -136,3 +136,50 @@ def test_default_scan_and_explicit_enable_use_the_same_detector() -> None:
     enabled = [finding for finding in registry.analyse([unit], ctx_enabling(UnsafePickleRule.ID)) if finding.rule_id == UnsafePickleRule.ID]
     assert len(default) == 1
     assert enabled == default
+
+
+@pytest.mark.parametrize(
+    ("source", "reported"),
+    [
+        pytest.param(
+            "import pickle as p\nfrom flask import request\ndef load():\n    return p.loads(request.data)\n",
+            1,
+            id="renamed-module",
+        ),
+        pytest.param(
+            "from pickle import loads\nfrom flask import request\ndef load():\n    return loads(request.data)\n",
+            1,
+            id="imported-function",
+        ),
+        pytest.param(
+            "import pandas as pd\nfrom flask import request\ndef load():\n    return pd.read_pickle(request.files['frame'])\n",
+            1,
+            id="dataframe",
+        ),
+        pytest.param(
+            "import joblib\nfrom flask import request\ndef load():\n    return joblib.load(request.files['model'])\n",
+            1,
+            id="model",
+        ),
+        pytest.param("import joblib\ndef load():\n    return joblib.load('model.bin')\n", 0, id="local-file"),
+        pytest.param("from flask import request\ndef loads(data): ...\ndef load():\n    return loads(request.data)\n", 0, id="own-loads"),
+        pytest.param(
+            "import pickle\nfrom base64 import b64decode\nfrom flask import request\nfrom settings import *\n"
+            "def label(b64decode=False):\n    return b64decode\n"
+            "def load():\n    return pickle.loads(b64decode(request.form['x']))\n",
+            1,
+            id="decoder-name-used-elsewhere",
+        ),
+    ],
+)
+def test_loader_family_reports_request_data(source, reported):
+    """Report every pickle-based loader that reads request data, whatever name it was imported under.
+
+    Args:
+        source: Code to scan; the cases cover import aliases and loaders built on pickle.
+        reported: Number of findings expected.
+
+    Returns:
+        None; assertion failures report mismatches to the test runner.
+    """
+    assert len(UnsafePickleRule().analyse(make_unit(source), default_ctx())) == reported

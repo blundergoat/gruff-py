@@ -1,3 +1,5 @@
+import pytest
+
 from gruffpy.rule.security.cors_wildcard_with_credentials_rule import (
     CorsWildcardWithCredentialsRule,
 )
@@ -110,3 +112,41 @@ def test_carries_security_metadata():
     assert finding.metadata["sinkLabel"] == "cors-policy"
     assert finding.metadata["sourceLabel"] == "cross-origin-request"
     assert finding.metadata["shape"] == "flask-cors"
+
+
+@pytest.mark.parametrize(
+    ("source", "reported"),
+    [
+        pytest.param("app.add_middleware(CORSMiddleware, allow_origins=['*'], allow_credentials=True)\n", 1, id="add-middleware"),
+        pytest.param("Middleware(CORSMiddleware, allow_origins=['*'], allow_credentials=True)\n", 1, id="middleware-entry"),
+        pytest.param(
+            "origins = ['*']\napp.add_middleware(CORSMiddleware, allow_origins=origins, allow_credentials=True)\n",
+            1,
+            id="constant-origins",
+        ),
+        pytest.param("app.add_middleware(CORSMiddleware, allow_origin_regex='.*', allow_credentials=True)\n", 1, id="open-pattern"),
+        pytest.param(
+            "app.add_middleware(CORSMiddleware, allow_origins=['https://app.example.com'], allow_credentials=True)\n",
+            0,
+            id="named-site",
+        ),
+        pytest.param("app.add_middleware(CORSMiddleware, allow_credentials=True)\n", 0, id="no-origins-is-closed"),
+        pytest.param("app.add_middleware(CORSMiddleware, allow_origins=['*'])\n", 0, id="no-credentials"),
+        pytest.param(
+            "origins = ['*']\ndef configure(app, origins):\n    app.add_middleware(CORSMiddleware, allow_origins=origins, allow_credentials=True)\n",
+            0,
+            id="parameter-named-like-a-constant",
+        ),
+    ],
+)
+def test_starlette_middleware_open_to_every_site(source, reported):
+    """Report FastAPI and Starlette middleware that sends credentials to every origin.
+
+    Args:
+        source: Code to scan; the cases cover wildcard lists, constants, open patterns and safe settings.
+        reported: Number of findings expected.
+
+    Returns:
+        None; assertion failures report mismatches to the test runner.
+    """
+    assert len(CorsWildcardWithCredentialsRule().analyse(make_unit(source), default_ctx())) == reported

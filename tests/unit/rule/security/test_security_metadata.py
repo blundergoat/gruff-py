@@ -145,7 +145,7 @@ def test_rule_listing_and_findings_carry_the_2025_value() -> None:
     expected = ["A02:2025-Security Misconfiguration"]
     result = CliRunner().invoke(main, ["list-rules", "--format", "json"])
     listed = {rule["id"]: rule for rule in json.loads(result.output)["rules"]}
-    findings = XxeRule().analyse(make_unit("import xml.etree.ElementTree as ET\nET.parse(path)\n"), default_ctx())
+    findings = XxeRule().analyse(make_unit("from lxml import etree\netree.parse(path)\n"), default_ctx())
 
     assert result.exit_code == 0, result.output
     assert documentation_for_rule("security.xxe").security_metadata["owasp"] == expected

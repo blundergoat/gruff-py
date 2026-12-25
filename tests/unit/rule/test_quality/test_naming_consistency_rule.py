@@ -42,7 +42,7 @@ def test_mixed_conventions_emits():
     Returns:
         None. One finding names both class conventions.
     """
-    src = "class TestOrder: pass\nclass OtherTest: pass\n"
+    src = "class TestOrder:\n    def test_tax(self): pass\nclass OtherTest:\n    def test_total(self): pass\n"
     findings = NamingConsistencyRule().analyse(make_unit(src), default_ctx())
     assert len(findings) == 1
     assert findings[0].metadata["conventions"] == ["SuffixTest", "TestPrefix"]
@@ -57,3 +57,13 @@ def test_non_test_file_skipped():
     src = "class TestOrder: pass\nclass OtherTest: pass\n"
     findings = NamingConsistencyRule().analyse(make_unit(src, "src/main.py"), default_ctx())
     assert findings == []
+
+
+def test_model_with_a_test_like_name_is_not_a_test_class():
+    """Ignore a model or mixin such as TestPoint, which has a test-like name but holds no tests.
+
+    Returns:
+        None. Checks that the file's only test class sets the convention.
+    """
+    src = "class TestPoint(Model):\n    x = Field()\nclass GeometryTests(TestCase):\n    def test_area(self): pass\n"
+    assert NamingConsistencyRule().analyse(make_unit(src), default_ctx()) == []

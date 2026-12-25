@@ -379,3 +379,36 @@ def test_declaration_guard_boundaries(source: str, predicate: str, expected: boo
     tree = _parse_with_parents(source)
     function = next(node for node in ast.walk(tree) if isinstance(node, ast.FunctionDef) and node.name in {"pytest_event", "declared"})
     assert getattr(_python_dynamism, predicate)(function, parent_chain(function)) is expected
+
+
+def test_generic_protocol_base_is_a_framework_base():
+    """Recognise ``Protocol[T]``, which declares the same kind of class as a bare ``Protocol``.
+
+    Returns:
+        None. Checks a generic Protocol and an ordinary generic base.
+    """
+    assert has_framework_base(_first_class("class Reader(Protocol[T]):\n    def read(self): ...\n")) is True
+    assert has_framework_base(_first_class("class Box(Container[T]):\n    def get(self): ...\n")) is False
+
+
+@pytest.mark.parametrize(
+    ("base", "expected"),
+    [
+        pytest.param("enum.IntFlag", True, id="flag-enum"),
+        pytest.param("models.TextChoices", True, id="django-enum"),
+        pytest.param("typing.Protocol", True, id="typing-protocol"),
+        pytest.param("asyncio.Protocol", False, id="network-protocol"),
+        pytest.param("asyncio.Protocol, ABC", True, id="network-protocol-and-abc"),
+    ],
+)
+def test_framework_base_depends_on_what_the_base_is(base: str, expected: bool) -> None:
+    """Check that enum types count as declarations and that asyncio's network protocol does not pass for typing's.
+
+    Args:
+        base: Base classes of the declared class.
+        expected: Whether the class extends a framework-style base.
+
+    Returns:
+        None. Asserts the recognition result for each supplied base.
+    """
+    assert has_framework_base(_first_class(f"class Example({base}):\n    pass\n")) is expected

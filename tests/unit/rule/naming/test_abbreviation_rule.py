@@ -186,13 +186,14 @@ def test_dunder_names_are_skipped():
         ("test/helpers.py", True),
         ("pkg/test/helpers.py", True),
         ("pkg\\Test\\helpers.py", True),
-        ("testing/helpers.py", False),
-        ("pkg/test_helpers.py", False),
+        ("testing/helpers.py", True),
+        ("pkg/test_helpers.py", True),
+        ("pkg/latest/helpers.py", False),
     ],
-    ids=["root-test-dir", "nested-test-dir", "windows-mixed-case-test-dir", "testing-dir", "test-prefixed-file"],
+    ids=["root-test-dir", "nested-test-dir", "windows-mixed-case-test-dir", "testing-dir", "test-prefixed-file", "production-dir"],
 )
-def test_exact_singular_test_directory(display_path: str, exempt: bool) -> None:
-    """Exempt a file under a test or backslash Test directory, but not testing/helpers.py or pkg/test_helpers.py.
+def test_conventional_test_files_are_exempt(display_path: str, exempt: bool) -> None:
+    """Exempt every file that the documentation rules also treat as a test, but not production code.
 
     Args:
         display_path: Path of the analysed file; the cases vary its directory and file name.

@@ -61,6 +61,7 @@ from gruffpy.scoring.score_report import ScoreReport
 from gruffpy.source.discovery import SourceDiscovery, SourceDiscoveryResult, assert_portable_source_files
 from gruffpy.source.source_file import SourceFile
 from gruffpy.suppression.filter import apply_suppressions
+from gruffpy.suppression.generated_file_filter import drop_generated_file_findings
 from gruffpy.suppression.inline_suppression_filter import apply_inline_suppressions
 from gruffpy.suppression.parser import ParsedSuppressions, parse_suppressions
 from gruffpy.suppression.sensitive_exclusion_filter import (
@@ -271,6 +272,7 @@ def _collect_unsuppressed_findings(
         config=config,
         scan_scope=scan_scope,
         reference_trees=reference_trees,
+        has_unparsed_files=_has_unparsed_files(units),
     )
     suppressions_by_file = _parse_suppressions(units, registry)
     diagnostics.extend(_suppression_diagnostics(suppressions_by_file))
@@ -654,9 +656,10 @@ def _collect_findings(
         suppressions_by_file: Parsed suppression directives keyed by display path; a file absent from it has no directives applied.
 
     Returns:
-        Findings that survive the directives, sorted by file path, line (a finding without a line sorts as line 0), rule id and message.
+        Findings that survive the directives and the generated-file check, sorted by file path, line (a finding without a line sorts as
+        line 0), rule id and message.
     """
-    findings = registry.analyse(units, context)
+    findings = drop_generated_file_findings(registry.analyse(units, context), units)
     findings = apply_suppressions(findings, suppressions_by_file)
     # Findings without a source line sort at the file start so repeated CLI runs remain stable.
     findings.sort(key=lambda f: (f.file_path, f.line if f.line is not None else 0, f.rule_id, f.message))
@@ -846,9 +849,19 @@ def _resolve_scan_scope(
         return "partial-scope"
     scope = _scan_scope(request.paths, request.project_root)
     # A syntax error or a budget limit can leave Python source out of cross-file checks.
-    if any(unit.file.is_python() and unit.tree is None for unit in units):
-        return "partial-scope"
-    return scope
+    return "partial-scope" if _has_unparsed_files(units) else scope
+
+
+def _has_unparsed_files(units: list[AnalysisUnit]) -> bool:
+    """Find Python files that a syntax error or a budget limit left without a syntax tree.
+
+    Args:
+        units: Selected sources.
+
+    Returns:
+        True when at least one Python file has no tree.
+    """
+    return any(unit.file.is_python() and unit.tree is None for unit in units)
 
 
 def _scan_scope(paths: tuple[str, ...], project_root: Path) -> str:

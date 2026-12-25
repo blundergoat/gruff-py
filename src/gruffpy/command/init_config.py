@@ -131,6 +131,9 @@ def initialise_project_config(project_root: Path, *, force: bool) -> Path:
             f"{target.name} already exists. Re-run with --force to canonically regenerate it; "
             "all supported settings are preserved, but comments and formatting may change."
         )
+    # A link to a device or a pipe holds no settings, and reading one may never end.
+    elif not target.is_file():
+        raise ConfigError(f"{target.name} is not a regular file and was left unchanged.")
     else:
         try:
             resolved_config, _ = ConfigLoader(
@@ -444,8 +447,8 @@ def existing_config_source(project_root: Path) -> Path | None:
         if candidate.exists():
             return candidate
     pyproject = project_root / "pyproject.toml"
-    # No pyproject means the user has no remaining discoverable config source.
-    if not pyproject.exists():
+    # No pyproject means the user has no remaining discoverable config source. Reading a device or a pipe may never end.
+    if not pyproject.is_file():
         return None
     try:
         with open(pyproject, "rb") as f:

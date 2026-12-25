@@ -14,7 +14,6 @@ class TestScopeKind(StrEnum):
     BARE_TEST_FUNC = "bare_test_func"  # def test_* at module level
     PYTEST_TEST_METHOD = "pytest_test_method"  # method of class Test*
     UNITTEST_TEST_METHOD = "unittest_test_method"  # method of unittest.TestCase
-    CONFTEST = "conftest"  # any function in conftest.py
     NON_TEST = "non_test"
 
 

@@ -11,6 +11,8 @@ counting as documentation.
 """
 
 import ast
+import inspect
+import re
 from dataclasses import dataclass
 
 from gruffpy.finding.confidence import Confidence
@@ -26,6 +28,7 @@ from gruffpy.rule.definition import RuleDefinition
 from gruffpy.rule.docs._docstring_parser import DocstringField, DocstringStyle, extract_docstring, parse_docstring
 from gruffpy.rule.docs._helpers import (
     EVERY_CALLABLE_OPTION,
+    annotated_doc_parameters,
     every_callable_enabled,
     is_in_documentation_scope,
     is_property_setter_or_deleter,
@@ -36,6 +39,14 @@ from gruffpy.rule.rule import Rule
 from gruffpy.rule.size._lines import parent_chain, qualified_symbol
 
 FunctionNode = ast.FunctionDef | ast.AsyncFunctionDef
+
+# What ends the name in a listed entry: a dash, or a colon that does not open a literal block with ``::``.
+_ENTRY_SEPARATOR = re.compile(r":(?!:)|\s--?\s|\s?[\u2013\u2014]")
+# A type in brackets after a name, cut short when the type itself holds a colon. The space rules out a call such as ``path('<path:path>')``.
+_ENTRY_TYPE = re.compile(r"\s\([^()]*\)?$")
+# Entries below these headings name results, errors or sample code, not parameters.
+_OTHER_SECTION = re.compile(r"(?:Returns?|Yields?|Raises|Examples?|Usage)\s*:?", re.IGNORECASE)
+_HEADING = re.compile(r"[A-Z]\w*(?: \w+)?\s*:?")
 
 
 @dataclass(frozen=True, slots=True)
@@ -135,9 +146,9 @@ def _param_doc_candidate(node: FunctionNode, *, every_callable: bool) -> _ParamD
     if parsed is None:
         return None
 
-    documented = {param.name for param in parsed.params if param.name and (not every_callable or _has_description(param))}
-    parameters = [param for param in signature_param_names(node) if not param.startswith("_")]
-    missing = [param for param in parameters if param not in documented]
+    documented = {param.name.lstrip("*") for param in parsed.params if param.name and (not every_callable or _has_description(param))}
+    documented |= annotated_doc_parameters(node) | _listed_parameters(text, parsed.style)
+    missing = [param for param in signature_param_names(node) if not param.startswith("_") and param not in documented]
     if not missing:
         return None
     return _ParamDocCandidate(
@@ -146,6 +157,45 @@ def _param_doc_candidate(node: FunctionNode, *, every_callable: bool) -> _ParamD
         missing=missing,
         style=parsed.style,
     )
+
+
+def _listed_parameters(docstring: str, style: DocstringStyle) -> set[str]:
+    """Read the described entries that docstring_parser leaves in the prose.
+
+    It drops a whole ``Args:`` section over one malformed line, and does not know the ``name -- text`` form from PEP 257.
+
+    Args:
+        docstring: Raw docstring text.
+        style: Detected style. In a NumPy section the text after an entry's colon is its type, so only indented text describes it.
+
+    Returns:
+        Names from lines such as ``* name: text``, ``name (int) - text`` or ``:param str name - text``, and names with indented text below them.
+    """
+    listed: set[str] = set()
+    lines = [line for line in inspect.cleandoc(docstring).splitlines() if line.strip()]
+    is_elsewhere = False
+    for line, following in zip(lines, [*lines[1:], ""], strict=True):
+        entry = line.lstrip()
+        if entry == line and _HEADING.fullmatch(line) and following[:1] in (" ", "-"):
+            is_elsewhere = _OTHER_SECTION.fullmatch(line) is not None
+        elif entry == line and style is not DocstringStyle.NUMPY:
+            is_elsewhere = False
+        if is_elsewhere:
+            continue
+        body = re.sub(r"^(?:[*+\-\u2022]\s+|[:@]param\s+)", "", entry)
+        is_marked = body != entry
+        label, *description = _ENTRY_SEPARATOR.split(body, maxsplit=1)
+        words = " ".join(description).split()
+        label = _ENTRY_TYPE.sub("", label.rstrip())
+        # A field can also open with its type, as in ``:param str name``.
+        names = label.split()[-1:] if entry.startswith((":param", "@param")) else re.split(r"[,/]", label)
+        names = [name.strip(" `*") for name in names]
+        # Without a marker, one word after the name reads as code, as in ``name: str`` or ``a - b``.
+        is_described = bool(words) if is_marked else len(words) > 1 and style is not DocstringStyle.NUMPY
+        is_followed = len(following) - len(following.lstrip()) > len(line) - len(entry)
+        if (is_described or is_followed) and all(map(str.isidentifier, names)):
+            listed.update(names)
+    return listed
 
 
 def _should_skip_param_doc_check(node: FunctionNode, *, every_callable: bool) -> bool:

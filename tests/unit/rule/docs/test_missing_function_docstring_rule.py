@@ -122,6 +122,31 @@ class Client:
     assert "'host'" not in findings[0].message and "'port'" not in findings[0].message
 
 
+def test_constructor_parameters_can_be_described_in_the_signature():
+    """Accept ``Doc("text")`` on any kind of constructor parameter, but not a bare annotation, a blank text or another marker.
+
+    Returns:
+        None. Checks that only the undescribed parameters are named.
+    """
+    source = '''class Client:
+    """Connect to a service."""
+
+    def __init__(
+        self,
+        host: Annotated[str, Doc("Host address.")],
+        port: Annotated[int, Doc(" ")],
+        user: Annotated[str, Query()],
+        path: str,
+        *hooks: Annotated[object, Doc("Called after each reply.")],
+        timeout: typing.Annotated[int, Gt(0), annotated_doc.Doc("Seconds to wait.")] = 5,
+        **extra: Annotated[object, Doc("Stored on the client.")],
+    ):
+        self.host = host
+'''
+    [finding] = MissingFunctionDocstringRule().analyse(make_unit(source), default_ctx())
+    assert finding.message == "Describe 'port', 'user' and 'path' in the docstring for 'Client.__init__' or its class."
+
+
 def test_parameterless_constructor_and_other_dunders_stay_exempt():
     """Keep a parameterless constructor and an ordinary dunder outside the documentation check.
 
@@ -238,25 +263,32 @@ def test_nested_function_called_twice_still_emits():
 
 
 def test_message_asks_only_for_what_the_function_has():
-    """Ask each undocumented function only for the entries and sections it needs, skipping an underscore parameter.
+    """Ask each undocumented function for exactly what its docstring must cover, skipping an underscore parameter.
 
     Returns:
-        None. Checks the exact diagnostics for act, convert, and walk.
+        None. Checks the exact diagnostics, and that a public-only scan does not ask act for its None.
     """
     src = (
         "def act():\n    print(1)\n\n"
         "def convert(value, unit, _cache=None):\n    if value < 0:\n        raise ValueError\n    return value\n\n"
-        "def walk(root):\n    yield root\n"
+        "def walk(root):\n    yield root\n\n"
+        "def stop() -> NoReturn:\n    raise SystemExit\n\n"
+        "class Storage:\n    def size(self):\n        raise NotImplementedError\n"
     )
     messages = {f.symbol: f.message for f in MissingFunctionDocstringRule().analyse(make_unit(src), default_ctx())}
     assert messages == {
-        "act": "Function 'act' needs a docstring with a brief intent description.",
+        "act": "Function 'act' needs a docstring with a brief intent description and a statement that it returns None.",
         "convert": (
             "Function 'convert' needs a docstring with a brief intent description, "
             "entries for parameters 'value' and 'unit', a Returns section and a Raises section."
         ),
         "walk": "Function 'walk' needs a docstring with a brief intent description, an entry for parameter 'root' and a Yields section.",
+        "stop": "Function 'stop' needs a docstring with a brief intent description, a statement that it never returns and a Raises section.",
+        "Storage.size": "Function 'Storage.size' needs a docstring with a brief intent description and a Returns section.",
     }
+    public_only = every_callable_ctx(MissingFunctionDocstringRule.ID, enabled=False)
+    [act] = MissingFunctionDocstringRule().analyse(make_unit("def act():\n    print(1)\n"), public_only)
+    assert act.message == "Function 'act' needs a docstring with a brief intent description."
 
 
 def test_private_and_test_functions_reported_with_every_callable():
@@ -283,3 +315,31 @@ def test_test_method_reports_advisory_while_production_test_prefixed_function_wa
     prod_findings = MissingFunctionDocstringRule().analyse(make_unit(prod_src, "src/service_helpers.py"), default_ctx())
     assert [(f.symbol, f.severity.value) for f in test_findings] == [("TestService.test_returns_value", "advisory")]
     assert [(f.symbol, f.severity.value) for f in prod_findings] == [("test_service", "warning")]
+
+
+def test_blank_docstring_counts_as_missing():
+    """Report a docstring with no text, which would otherwise silence every documentation rule for the function.
+
+    Returns:
+        None. Checks that both empty forms are reported.
+    """
+    src = 'def load():\n    """ """\n\n\ndef save():\n    """"""\n'
+    assert [f.symbol for f in MissingFunctionDocstringRule().analyse(make_unit(src), default_ctx())] == ["load", "save"]
+
+
+def test_type_checking_stub_needs_no_docstring():
+    """Skip declarations that only a type checker reads, but not real code in the same block.
+
+    Returns:
+        None. Checks that a method with a body and a stub outside the block are still reported.
+    """
+    src = (
+        'from typing import TYPE_CHECKING\n\n\nclass Row:\n    """One result row."""\n\n'
+        "    if TYPE_CHECKING:\n\n"
+        "        def __init__(self, key: str): ...\n\n"
+        "        def keys(self) -> list[str]: ...\n\n"
+        "        def values(self) -> list[str]:\n            return list(self)\n\n"
+        "    def total(self): ...\n"
+    )
+    findings = MissingFunctionDocstringRule().analyse(make_unit(src), default_ctx())
+    assert sorted(finding.symbol or "" for finding in findings) == ["Row.total", "Row.values"]

@@ -161,6 +161,7 @@ class ConfigLoader:
 
         Clear warnings from the previous load before resolving the configuration.
         During discovery, the first existing YAML file wins even if empty. With neither YAML file, try the modern then legacy TOML table.
+        Discovery skips anything but a regular file, because Git can store a link to a device and reading one may never end.
 
         Args:
             config_path: File to load directly. Pass None to use project-root discovery.
@@ -177,7 +178,7 @@ class ConfigLoader:
             self._project_root / DEFAULT_YAML_CONFIG_NAME,
             self._project_root / LEGACY_YAML_CONFIG_NAME,
         ):
-            if not yaml_path.exists():
+            if not yaml_path.is_file():
                 continue
             section = load_gruff_py_yaml(yaml_path)
             if not section:
@@ -186,7 +187,7 @@ class ConfigLoader:
             return self._apply_config_section(section), yaml_path
 
         toml_path = self._project_root / "pyproject.toml"
-        if toml_path.exists():
+        if toml_path.is_file():
             toml_section = self._load_toml_section(toml_path)
             if toml_section is None:
                 return self._defaults, None

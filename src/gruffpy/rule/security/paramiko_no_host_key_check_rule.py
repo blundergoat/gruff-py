@@ -7,16 +7,14 @@ keys. The safe alternative is ``paramiko.RejectPolicy()`` combined with an
 explicit ``load_host_keys`` / ``load_system_host_keys`` populated trust
 store.
 
-Match shapes (paramiko import required in the file):
+Match shapes, under whatever name the policy was imported:
 
 - ``paramiko.AutoAddPolicy()``, ``paramiko.WarningPolicy()``
-- ``AutoAddPolicy()``, ``WarningPolicy()`` (after ``from paramiko import``)
-
-Aliased imports such as ``import paramiko as p`` are resolved.
+- ``client.set_missing_host_key_policy(paramiko.AutoAddPolicy)``, because Paramiko
+  creates the policy itself when it receives the class
 """
 
 import ast
-from dataclasses import dataclass
 
 from gruffpy.finding.confidence import Confidence
 from gruffpy.finding.finding import Finding
@@ -24,14 +22,15 @@ from gruffpy.finding.pillar import Pillar
 from gruffpy.finding.rule_tier import RuleTier
 from gruffpy.finding.severity import Severity
 from gruffpy.parser.analysis_unit import AnalysisUnit
-from gruffpy.parser.node_index import walk_nodes
 from gruffpy.rule.context import RuleContext
 from gruffpy.rule.definition import RuleDefinition
 from gruffpy.rule.rule import Rule
 from gruffpy.rule.security._security_metadata import finding_security_metadata
-from gruffpy.rule.security._security_node_helper import call_target_name
+from gruffpy.rule.security._security_node_helper import qualified_name, scopes_with_imports
 
-_UNSAFE_POLICY_LEAVES: frozenset[str] = frozenset({"AutoAddPolicy", "WarningPolicy"})
+_UNSAFE_POLICIES: frozenset[str] = frozenset(
+    {"paramiko.AutoAddPolicy", "paramiko.WarningPolicy", "paramiko.client.AutoAddPolicy", "paramiko.client.WarningPolicy"}
+)
 _SOURCE_NEEDLES: tuple[str, ...] = ("paramiko",)
 _REMEDIATION = (
     "Use `paramiko.RejectPolicy()` and populate the client's host-key store "
@@ -63,93 +62,41 @@ class ParamikoNoHostKeyCheckRule(Rule):
         )
 
     def analyse(self, unit: AnalysisUnit, context: RuleContext) -> list[Finding]:
-        """Flag calls whose spelling matches Paramiko's AutoAddPolicy or WarningPolicy.
-
-        Top-level imports supply bare policy names and module prefixes. Qualified calls match on the first and last name components.
+        """Flag Paramiko's AutoAddPolicy and WarningPolicy where they are created or handed to a client.
 
         Args:
             unit: Parsed source file to inspect.
             context: Rule execution context (unused - no thresholds).
 
         Returns:
-            One finding per matched call, or an empty list when parsing, supported imports or matching calls are absent.
+            One finding per matched call, or an empty list when parsing, a Paramiko import or matching calls are absent.
         """
         if unit.tree is None or not any(needle in unit.source for needle in _SOURCE_NEEDLES):
             return []
-        aliases = _ParamikoAliases.from_tree(unit.tree)
-        if not aliases.is_paramiko_imported:
-            return []
         definition = self.definition()
         findings: list[Finding] = []
-        for node in walk_nodes(unit.tree):
-            if not isinstance(node, ast.Call):
-                continue
-            leaf = _unsafe_policy_leaf(node, aliases)
-            if leaf is None:
-                continue
-            findings.append(_build_finding(definition, unit, node, leaf))
+        for _, nodes, aliases in scopes_with_imports(unit.tree):
+            for node in nodes:
+                if not isinstance(node, ast.Call):
+                    continue
+                policy = qualified_name(_policy_expression(node), aliases)
+                if policy in _UNSAFE_POLICIES:
+                    findings.append(_build_finding(definition, unit, node, policy.rsplit(".", 1)[-1]))
         return findings
 
 
-@dataclass(frozen=True, slots=True)
-class _ParamikoAliases:
-    """Tracks paramiko's module alias and any bare-named imported policy classes."""
-
-    is_paramiko_imported: bool
-    module_aliases: frozenset[str]
-    bare_unsafe_names: dict[str, str]
-
-    @classmethod
-    def from_tree(cls, tree: ast.AST) -> "_ParamikoAliases":
-        """Build the alias map from a module's top-level imports.
-
-        Args:
-            tree: AST whose top-level imports are inspected when it is a module.
-
-        Returns:
-            Alias record containing the import flag, module aliases and directly imported unsafe policies;
-            non-module trees return an empty record.
-        """
-        if not isinstance(tree, ast.Module):
-            return cls(False, frozenset(), {})
-        module_aliases: set[str] = set()
-        bare_unsafe: dict[str, str] = {}
-        imported = False
-        for node in tree.body:
-            if isinstance(node, ast.Import):
-                for alias in node.names:
-                    if alias.name == "paramiko":
-                        imported = True
-                        module_aliases.add(alias.asname or "paramiko")
-            elif isinstance(node, ast.ImportFrom) and node.module == "paramiko":
-                imported = True
-                for alias in node.names:
-                    if alias.name in _UNSAFE_POLICY_LEAVES:
-                        bare_unsafe[alias.asname or alias.name] = alias.name
-        return cls(imported, frozenset(module_aliases), bare_unsafe)
-
-
-def _unsafe_policy_leaf(call: ast.Call, aliases: _ParamikoAliases) -> str | None:
-    """Identify an unsafe host-key policy through the collected paramiko names.
-
-    Qualified targets need a recognized module head and unsafe terminal name; intermediate components are not resolved.
+def _policy_expression(call: ast.Call) -> ast.expr:
+    """Pick the part of a call that may name a policy class.
 
     Args:
-        call: Call expression whose target spelling is checked.
-        aliases: Collected module aliases and directly imported unsafe policy names.
+        call: Call to inspect.
 
     Returns:
-        The original unsafe policy class name, or None for dynamic or unmatched targets.
+        The argument of ``set_missing_host_key_policy``, or the called expression for every other call.
     """
-    target = call_target_name(call)
-    if target is None:
-        return None
-    parts = target.split(".")
-    if len(parts) == 1:
-        return aliases.bare_unsafe_names.get(parts[0])
-    if parts[0] in aliases.module_aliases and parts[-1] in _UNSAFE_POLICY_LEAVES:
-        return parts[-1]
-    return None
+    if isinstance(call.func, ast.Attribute) and call.func.attr == "set_missing_host_key_policy" and call.args:
+        return call.args[0]
+    return call.func
 
 
 def _build_finding(

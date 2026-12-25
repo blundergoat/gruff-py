@@ -648,7 +648,8 @@ def stable_identities_from_git_base(
         base_config_path = config_path
         # Prefer the working-tree config when no explicit file was supplied so the comparison uses the same rules.
         if not no_config and base_config_path is None:
-            base_config_path = existing_config_source(project_root)
+            found = existing_config_source(project_root)
+            base_config_path = found if found is not None and found.is_file() else None
         report = run_analysis(
             AnalysisRunRequest(
                 paths=base_paths,

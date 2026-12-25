@@ -6,31 +6,16 @@ Ambiguous imports give rules no library to attribute the call to.
 """
 
 import ast
-from collections import Counter
-from collections.abc import Iterator, Mapping
+import re
+from collections import ChainMap, Counter
+from collections.abc import Iterator, Mapping, Set
 
 from gruffpy.parser.node_index import walk_nodes
 
-# Identifier substrings that suggest a name carries security-sensitive data.
-_SECURITY_SMELL_TOKENS: frozenset[str] = frozenset(
-    {
-        "password",
-        "passwd",
-        "secret",
-        "token",
-        "api_key",
-        "apikey",
-        "auth",
-        "credential",
-        "private_key",
-        "session",
-        "signature",
-        "digest",
-        "hmac",
-        "otp",
-        "nonce",
-        "salt",
-    }
+# Words that suggest a name carries security-sensitive data. The conditions keep out ``author``, ``root_path`` and ``traversal_type``.
+_SECURITY_WORD = re.compile(
+    r"password|passwd|secret|token|api_?key|credential|private_key|session|signature|digest|hmac|nonce"
+    r"|auth(?!or(?!i[sz]))|(?<![a-z])salt|(?<![a-z])[ht]?otps?(?![a-z])"
 )
 
 # Imports that mark the file as operating in a given framework's context.
@@ -48,6 +33,10 @@ _FRAMEWORK_IMPORTS: dict[str, str] = {
 _LOGGING_LEAVES: frozenset[str] = frozenset({"log", "debug", "info", "warning", "error", "critical", "exception", "print"})
 # Nodes whose bodies the detectors examine separately.
 _SCOPE_ROOTS: tuple[type[ast.AST], ...] = (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)
+# One module, class or function with its own nodes and the imports visible in its body.
+Imports = dict[str, str] | ChainMap[str, str]
+_Scope = tuple[ast.AST, list[ast.AST], Imports]
+_SCOPES_ATTR = "_gruffpy_scopes"
 
 
 def call_target_name(call: ast.Call) -> str | None:
@@ -59,10 +48,10 @@ def call_target_name(call: ast.Call) -> str | None:
     Returns:
         A bare name or a dotted attribute chain rooted in a name, or None for other callee expressions.
     """
-    return _resolve_name(call.func)
+    return dotted_name(call.func)
 
 
-def _resolve_name(node: ast.AST) -> str | None:
+def dotted_name(node: ast.AST) -> str | None:
     """Resolve a syntactic chain of names and attributes to dotted text.
 
     Args:
@@ -74,7 +63,7 @@ def _resolve_name(node: ast.AST) -> str | None:
     if isinstance(node, ast.Name):
         return node.id
     if isinstance(node, ast.Attribute):
-        prefix = _resolve_name(node.value)
+        prefix = dotted_name(node.value)
         if prefix is None:
             return None
         return f"{prefix}.{node.attr}"
@@ -243,16 +232,36 @@ def _framework_for_name(name: str) -> str:
 
 
 def has_security_smell(name: str) -> bool:
-    """Match identifier substrings against the curated security-sensitive token set, ignoring case.
+    """Decide whether an identifier contains a word for security-sensitive data, in snake_case or camelCase.
 
     Args:
         name: Identifier to inspect.
 
     Returns:
-        True when the lowercased name contains a security-sensitive token.
+        True for names such as ``api_key``, ``sessionToken`` or ``otp``. False for ``author`` and ``rootpath``.
     """
-    lowered = name.lower()
-    return any(token in lowered for token in _SECURITY_SMELL_TOKENS)
+    return _SECURITY_WORD.search(re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", name).lower()) is not None
+
+
+def feeds_security_name(call: ast.Call) -> bool:
+    """Check whether the nearest assignment or function around a call has a security-related name.
+
+    Args:
+        call: Call with parent links.
+
+    Returns:
+        True when a name or attribute the call is assigned to, or else its enclosing function, suggests security-sensitive data.
+    """
+    parent = getattr(call, "parent", None)
+    while parent is not None:
+        if isinstance(parent, ast.Assign | ast.AnnAssign):
+            targets = parent.targets if isinstance(parent, ast.Assign) else [parent.target]
+            names = [target.id if isinstance(target, ast.Name) else target.attr for target in targets if isinstance(target, ast.Name | ast.Attribute)]
+            return any(map(has_security_smell, names))
+        if isinstance(parent, ast.FunctionDef | ast.AsyncFunctionDef):
+            return has_security_smell(parent.name)
+        parent = getattr(parent, "parent", None)
+    return False
 
 
 def is_pass_or_ellipsis_body(body: list[ast.stmt]) -> bool:
@@ -306,7 +315,7 @@ def _is_logging_leaf(target: str) -> bool:
     return target.split(".")[-1] in _LOGGING_LEAVES
 
 
-def import_aliases(nodes: list[ast.AST], inherited: Mapping[str, str] | None = None) -> dict[str, str]:
+def import_aliases(nodes: list[ast.AST], inherited: Imports | None = None) -> Imports:
     """Resolve imported names in one scope and inherit unshadowed names from its parent.
 
     Args:
@@ -314,7 +323,7 @@ def import_aliases(nodes: list[ast.AST], inherited: Mapping[str, str] | None = N
         inherited: Unambiguous imports visible in the enclosing lexical scope.
 
     Returns:
-        Imported paths for names with one known target and no competing binding. A wildcard import makes that mapping unprovable.
+        Imported paths for names with one known target and no competing binding. An empty path marks an outer import that this scope hides.
     """
     aliases: dict[str, str] = {}
     blocked = {_bound_name(node) for node in nodes if not isinstance(node, ast.alias)}
@@ -323,8 +332,8 @@ def import_aliases(nodes: list[ast.AST], inherited: Mapping[str, str] | None = N
             continue
         for alias in statement.names:
             if alias.name == "*":
-                # A wildcard import can replace any inherited alias.
-                return {}
+                # It rarely exports the name of another import, so the other imports keep their meaning.
+                continue
             root = alias.name.split(".", 1)[0]
             name = alias.asname or root
             if isinstance(statement, ast.Import):
@@ -337,7 +346,14 @@ def import_aliases(nodes: list[ast.AST], inherited: Mapping[str, str] | None = N
             if name in aliases and aliases[name] != target:
                 blocked.add(name)
             aliases[name] = target
-    return {name: target for name, target in {**(inherited or {}), **aliases}.items() if name not in blocked}
+    if not inherited:
+        return {name: target for name, target in aliases.items() if name not in blocked}
+    # Copying every outer import into every function would exhaust memory in a file with thousands of both. So a scope keeps only
+    # what it adds, and an empty path for each outer import it hides.
+    own = {name: target for name, target in aliases.items() if name not in blocked}
+    own.update({name: "" for name in blocked if name is not None and (name in aliases or inherited.get(name))})
+    outer = inherited.maps if isinstance(inherited, ChainMap) else [inherited]
+    return ChainMap(own, *outer) if own else inherited
 
 
 def scope_bound_names(nodes: list[ast.AST]) -> set[str]:
@@ -364,17 +380,86 @@ def qualified_call_name(call: ast.Call, aliases: Mapping[str, str]) -> str | Non
     Returns:
         The qualified spelling, or None when the target is not a name or attribute chain or its first name was not imported.
     """
-    target = call_target_name(call)
+    return qualified_name(call.func, aliases)
+
+
+def qualified_name(node: ast.AST, aliases: Mapping[str, str]) -> str | None:
+    """Spell a name or attribute chain with its first name replaced by the dotted path an import bound it to.
+
+    Args:
+        node: Expression to spell, such as a constant or class a library exports.
+        aliases: Imported names, as import_aliases returns them.
+
+    Returns:
+        The qualified spelling, or None when the expression is not a name or attribute chain or its first name was not imported.
+    """
+    target = dotted_name(node)
     if target is None:
         return None
     root, _, rest = target.partition(".")
-    if root not in aliases:
+    path = aliases.get(root)
+    if not path:
         return None
-    return f"{aliases[root]}.{rest}" if rest else aliases[root]
+    return f"{path}.{rest}" if rest else path
 
 
-def scopes_with_imports(tree: ast.AST) -> Iterator[tuple[ast.AST, list[ast.AST], dict[str, str]]]:
+def nodes_with_hidden_names(tree: ast.Module) -> Iterator[tuple[ast.AST, set[str]]]:
+    """Walk a file together with the module names that each function or class hides behind a parameter or name of its own.
+
+    Args:
+        tree: Parsed file.
+
+    Yields:
+        Every node with the names its scope binds. The module's own nodes come with an empty set.
+    """
+    for scope, nodes, _ in scopes_with_imports(tree):
+        hidden = set() if scope is tree else scope_bound_names(nodes)
+        for node in nodes:
+            yield node, hidden
+
+
+def calls_to(targets: frozenset[str], nodes: list[ast.AST], aliases: Mapping[str, str]) -> Iterator[tuple[ast.Call, str]]:
+    """Find the calls to known library functions in one scope, whatever name an import gave them.
+
+    ``run(...)`` after ``from subprocess import run`` is a call to ``subprocess.run``. The written name counts too, because a drop-in module
+    such as ``from gevent import subprocess`` behaves like the one it replaces.
+
+    Args:
+        targets: Dotted names to look for, such as ``subprocess.run``.
+        nodes: Nodes of one scope, as scopes_with_imports yields them.
+        aliases: Imports visible in that scope.
+
+    Yields:
+        Each matching call with its dotted name from targets.
+    """
+    for node in nodes:
+        if isinstance(node, ast.Call):
+            for name in (qualified_call_name(node, aliases), call_target_name(node)):
+                if name in targets:
+                    yield node, name
+                    break
+
+
+def scopes_with_imports(tree: ast.AST) -> tuple[_Scope, ...]:
     """Read each module, class and function with the imports visible in its body.
+
+    A module keeps the result, because many rules ask for it. Callers must not change what they receive.
+
+    Args:
+        tree: Parsed module with parent links.
+
+    Returns:
+        Each scope with its own nodes and its resolved imports, in AST walk order.
+    """
+    known: tuple[_Scope, ...] | None = getattr(tree, _SCOPES_ATTR, None)
+    if known is None:
+        known = tuple(_read_scopes(tree))
+        setattr(tree, _SCOPES_ATTR, known)
+    return known
+
+
+def _read_scopes(tree: ast.AST) -> Iterator[_Scope]:
+    """Walk a module once for its scopes.
 
     Args:
         tree: Parsed module with parent links.
@@ -382,7 +467,7 @@ def scopes_with_imports(tree: ast.AST) -> Iterator[tuple[ast.AST, list[ast.AST],
     Yields:
         The scope, its own nodes and its resolved imports in AST walk order.
     """
-    aliases_by_scope: dict[ast.AST, dict[str, str]] = {}
+    aliases_by_scope: dict[ast.AST, Imports] = {}
     for scope in walk_nodes(tree):
         if not isinstance(scope, _SCOPE_ROOTS):
             continue
@@ -460,3 +545,80 @@ def scope_assignments(nodes: list[ast.AST]) -> dict[str, list[ast.expr]]:
             if isinstance(target, ast.Name):
                 assignments.setdefault(target.id, []).append(value)
     return assignments
+
+
+def is_written_out(value: ast.expr, literal_names: Set[str], safe_calls: Set[ast.Call] = frozenset()) -> bool:
+    """Decide whether every part of a value is a literal in the source, so nothing outside the program can change it.
+
+    Args:
+        value: Expression to read, such as a shell command.
+        literal_names: Names that only hold literals, as literal_names and module_constants return them.
+        safe_calls: Calls whose result counts as a literal, such as ``shlex.quote(name)``.
+
+    Returns:
+        True for literals, and for conditionals, concatenations, f-strings, lists, tuples and string formatting built only from them.
+        False for anything else.
+    """
+    match value:
+        case ast.Constant():
+            return True
+        case ast.Name(id=name):
+            return name in literal_names
+        case ast.IfExp(body=first, orelse=second) | ast.BinOp(left=first, right=second):
+            parts = [first, second]
+        case ast.List(elts=parts) | ast.Tuple(elts=parts) | ast.JoinedStr(values=parts):
+            pass
+        case ast.FormattedValue(value=part, format_spec=ast.JoinedStr() as width):
+            parts = [part, width]
+        case ast.FormattedValue(value=part) | ast.Starred(value=part) | ast.GeneratorExp(elt=part) | ast.ListComp(elt=part):
+            parts = [part]
+        case ast.Call(func=ast.Attribute(value=template, attr="format" | "join"), args=args, keywords=keywords) if value not in safe_calls:
+            parts = [template, *args, *(keyword.value for keyword in keywords)]
+        case _:
+            return value in safe_calls
+    return all(is_written_out(part, literal_names, safe_calls) for part in parts)
+
+
+def literal_names(nodes: list[ast.AST], constants: frozenset[str] = frozenset(), safe_calls: Set[ast.Call] = frozenset()) -> frozenset[str]:
+    """Find the names in one scope that only ever hold literals, as in ``command = "clear"`` or ``for name in ("npx", "npm")``.
+
+    A name assigned a list is left out, because code can append to the list later.
+
+    Args:
+        nodes: Nodes of one scope, as scope_nodes lists them.
+        constants: Names from the enclosing module that hold literals.
+        safe_calls: Calls whose result counts as a literal, as in is_written_out.
+
+    Returns:
+        The scope's own literal names together with constants.
+    """
+    values = scope_assignments(nodes)
+    for node in nodes:
+        if isinstance(node, ast.For) and isinstance(node.target, ast.Name) and isinstance(node.iter, ast.List | ast.Tuple):
+            values.setdefault(node.target.id, []).append(ast.Tuple(elts=node.iter.elts, ctx=ast.Load()))
+    known = set(constants) | (values.keys() - names_bound_without_value(nodes, values))
+    used_by: dict[str, list[str]] = {}
+    for name in known & values.keys():
+        for part in (part for value in values[name] for part in ast.walk(value) if isinstance(part, ast.Name)):
+            used_by.setdefault(part.id, []).append(name)
+    # Look at every name once, and again when a name it is built from turns out to hold something else.
+    pending = list(known & values.keys())
+    while pending:
+        name = pending.pop()
+        if name in known and any(isinstance(value, ast.List) or not is_written_out(value, known, safe_calls) for value in values[name]):
+            known.remove(name)
+            pending.extend(used_by.get(name, ()))
+    return frozenset(known)
+
+
+def module_constants(tree: ast.AST) -> frozenset[str]:
+    """Find the module-level names that hold literals and that nothing else in the file rebinds.
+
+    Args:
+        tree: Parsed module.
+
+    Returns:
+        Names a function in the module can rely on. A name that any function also binds is left out, even when it is a separate local name.
+    """
+    bindings = Counter(_bound_name(node) for node in walk_nodes(tree))
+    return frozenset(name for name in literal_names(scope_nodes(tree)) if bindings[name] == 1)

@@ -257,3 +257,57 @@ def test_retained_placeholders_keep_user_finding_identity(
     assert user_finding.metadata["identifier"] == expected_identifier
     assert user_finding.fingerprint() == expected_fingerprint
     assert user_finding.stable_identity() == expected_identity
+
+
+@pytest.mark.parametrize(
+    ("name", "reported"),
+    [("temp", True), ("temp2", True), ("temp_directory", False), ("x1", False), ("x509", False), ("bar_width", False)],
+)
+def test_descriptive_temp_and_standard_names_do_not_fire(name: str, reported: bool) -> None:
+    """Keep names that say what they hold, or that name a standard, out of placeholder results.
+
+    Args:
+        name: Assigned variable name.
+        reported: Whether the name is a draft that needs renaming.
+
+    Returns:
+        None after checking that the assignment is reported exactly when the name is a draft.
+    """
+    findings = IdentifierQualityRule().analyse(_unit(f"{name} = load()\n"), _ctx())
+    assert bool(findings) is reported
+
+
+def test_bar_is_filler_only_beside_other_filler() -> None:
+    """Report ``bar`` when the file also declares ``foo``, because on its own it is a progress bar.
+
+    Returns:
+        None after checking the same function with and without a ``foo`` parameter.
+    """
+    alone = IdentifierQualityRule().analyse(_unit("def draw(bar, bar_style): ...\n"), _ctx())
+    paired = IdentifierQualityRule().analyse(_unit("def draw(foo, bar): ...\n"), _ctx())
+    assert (alone, [finding.metadata["identifier"] for finding in paired]) == ([], ["foo", "bar"])
+
+
+def test_repeated_placeholder_is_reported_once_per_scope() -> None:
+    """Report a placeholder once in each function, because one rename fixes every use there.
+
+    Returns:
+        None after checking the reported lines for two functions that both use foo.
+    """
+    src = "def f(foo):\n    foo = foo + 1\n    return foo\ndef g():\n    foo = 2\n"
+    findings = IdentifierQualityRule().analyse(_unit(src), _ctx())
+    assert [finding.line for finding in findings] == [1, 5]
+
+
+def test_placeholder_in_a_test_file_does_not_fire() -> None:
+    """Leave sample names in tests alone, as the other naming rules do.
+
+    Returns:
+        None. Checks that the same code still reports outside the test folder.
+    """
+    unit = _unit("foo = 1\n")
+    in_tests = AnalysisUnit(
+        file=SourceFile(absolute_path="/tests/test_x.py", display_path="tests/test_x.py", type="python"), source=unit.source, tree=unit.tree
+    )
+    assert len(IdentifierQualityRule().analyse(unit, _ctx())) == 1
+    assert IdentifierQualityRule().analyse(in_tests, _ctx()) == []

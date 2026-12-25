@@ -2,13 +2,16 @@
 
 **Status:** Accepted
 **Date:** 2026-05-14
+**Updated:** 2026-12-25 - the wrapper now tries every style and keeps the parse that found the most parameters, results and exceptions.
+It used to accept the library's own choice, which counts every field, so a prose line that opened with `:class:` could win over an
+`Args:` section and make documented parameters look undocumented.
 **Ticket/Context:** 0.1 documentation-pillar delivery; gate for the documentation pillar (10 rules, several of which need to compare docstring fields against Python signatures across Google, NumPy, and Sphinx styles).
 
 ## Decision
 
 gruff-py's documentation pillar parses docstrings using **`docstring-parser`** (PyPI, MIT, pure Python, 22 KB wheel, zero runtime dependencies, ships `py.typed`). The library is wrapped behind one in-tree helper, `src/gruffpy/rule/docs/_docstring_parser.py`, that exposes a `ParsedDocstring` dataclass normalising Google / NumPy / Sphinx-`:param:` output into a single shape consumed by `docs.missing-param-doc`, `docs.missing-return-doc`, `docs.missing-raises-doc`, and `docs.stale-param-doc`.
 
-Style auto-detection sequence inside the wrapper: try the library's Google parser, then NumPy, then Sphinx (`epydoc`/`rest`). If all three fail, the wrapper returns `None` and the field-mismatch rules emit zero findings for that docstring (they require parsable input - presence-only checks like `docs.missing-function-docstring` are unaffected).
+Style auto-detection inside the wrapper: run each of the library's style parsers and keep the result with the most parameter, return and raises entries. If they all fail, the wrapper returns `None` and the field-mismatch rules emit zero findings for that docstring (they require parsable input - presence-only checks like `docs.missing-function-docstring` are unaffected).
 
 The library is the only third-party docstring parser pinned by gruff-py. Rules MUST consume `_docstring_parser.py`; rules MUST NOT import `docstring_parser` directly. This isolates the dependency behind one swap point.
 

@@ -160,3 +160,17 @@ def test_positional_only_args_count():
     findings = ParameterCountRule().analyse(_make_unit(source), _ctx())
     assert len(findings) == 1
     assert findings[0].metadata["parameters"] == 6
+
+
+def test_only_the_implementation_of_an_overloaded_function_is_measured():
+    """Check that typing overloads add no findings of their own beside the function they describe.
+
+    Returns:
+        None. Asserts one finding, on the line of the implementation.
+    """
+    source = (
+        "import typing as t\n\n\n@t.overload\ndef f(a, b, c, d, e, ff: int): ...\n\n\n"
+        "@t.overload\ndef f(a, b, c, d, e, ff: str): ...\n\n\ndef f(a, b, c, d, e, ff):\n    return a\n"
+    )
+    findings = ParameterCountRule().analyse(_make_unit(source), _ctx())
+    assert [finding.line for finding in findings] == [12]

@@ -1,3 +1,5 @@
+import pytest
+
 from gruffpy.rule.security.hardcoded_framework_secret_key_rule import (
     HardcodedFrameworkSecretKeyRule,
 )
@@ -110,3 +112,50 @@ def test_carries_security_metadata():
     assert finding.metadata["sinkLabel"] == "signing-key"
     assert finding.metadata["sourceLabel"] == "framework-config"
     assert finding.metadata["name"] == "SECRET_KEY"
+
+
+@pytest.mark.parametrize(
+    ("source", "reported"),
+    [
+        pytest.param("import os\nSECRET_KEY = 'lr66%-a!$km5'\nINSTALLED_APPS = []\n", 1, id="settings-without-django-import"),
+        pytest.param("from django.conf import settings\nSECRET_KEY = ''\n", 0, id="empty-key"),
+        pytest.param("from flask import Flask\nKEY = 'dev'\nSECRET_KEY = KEY\n", 1, id="key-behind-a-constant"),
+        pytest.param(
+            "SECRET_KEY = 'dev'\nINSTALLED_APPS = []\nfor app in ('a', 'b'):\n    INSTALLED_APPS.append(app)\n", 1, id="settings-with-a-loop"
+        ),
+        pytest.param("from flask import Flask\napp = Flask(__name__)\napp.secret_key = 'dev'\n", 1, id="flask-attribute"),
+        pytest.param("from flask import Flask\napp = Flask(__name__)\napp.config['SECRET_KEY'] = b'dev'\n", 1, id="flask-config-item"),
+        pytest.param(
+            "from flask import Flask\ndef create_app():\n    app = Flask(__name__)\n    app.config.from_mapping(SECRET_KEY='dev')\n    return app\n",
+            1,
+            id="flask-config-call",
+        ),
+        pytest.param(
+            "import os\nfrom flask import Flask\napp = Flask(__name__)\napp.secret_key = os.environ['KEY']\n",
+            0,
+            id="flask-key-from-environment",
+        ),
+        pytest.param(
+            "from flask import Flask\nclass Signer:\n    def __init__(self):\n        self.secret_key = 'x'\n",
+            0,
+            id="class-with-its-own-key",
+        ),
+        pytest.param("client.secret_key = 'dev'\n", 0, id="attribute-without-flask"),
+        pytest.param(
+            "from flask import Flask\nKEY = 'dev'\ndef create_app(KEY):\n    app = Flask(__name__)\n    app.secret_key = KEY\n    return app\n",
+            0,
+            id="parameter-named-like-a-constant",
+        ),
+    ],
+)
+def test_each_place_that_sets_the_key(source, reported):
+    """Report a signing key written in the source wherever Django or Flask reads it.
+
+    Args:
+        source: Code to scan; the cases cover Django settings modules, Flask's settings and values that hold no key.
+        reported: Number of findings expected.
+
+    Returns:
+        None; assertion failures report mismatches to the test runner.
+    """
+    assert len(HardcodedFrameworkSecretKeyRule().analyse(make_unit(source), default_ctx())) == reported

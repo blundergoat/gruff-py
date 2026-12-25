@@ -78,17 +78,19 @@ def test_kwargs_documented_with_double_star_does_not_fire():
     assert StaleParamDocRule().analyse(make_unit(src), default_ctx()) == []
 
 
+@pytest.mark.parametrize("owner", ["", "class Registry:\n  "])
 @pytest.mark.parametrize("parameter", ["cls", "self"])
-def test_module_function_can_document_its_first_argument(parameter: str) -> None:
-    """Keep real parameters even when their names resemble method receivers.
+def test_first_argument_can_be_documented(parameter: str, owner: str) -> None:
+    """Accept an entry for ``self`` or ``cls``, because the signature holds that name.
 
     Args:
-        parameter: First argument of the module function.
+        parameter: First argument of the function.
+        owner: Class line in front of a method, or nothing for a module function.
 
     Returns:
         None. Checks the declared name against its own documentation.
     """
-    source = f'def register({parameter}):\n    """Register a handler.\n\n    :param {parameter}: Handler to register.\n    """\n'
+    source = f'{owner}def register({parameter}):\n    """Register a handler.\n\n    :param {parameter}: Handler to register.\n    """\n'
     assert StaleParamDocRule().analyse(make_unit(source), default_ctx()) == []
 
 
@@ -168,3 +170,26 @@ def charge(**options):
     findings = StaleParamDocRule().analyse(make_unit(source), default_ctx())
     assert [item.metadata["parameter"] for item in findings] == ["total"]
     assert findings[0].confidence.value == "medium"
+
+
+@pytest.mark.parametrize(("decorator", "count"), [("@property", 0), ("@functools.cached_property", 0), ("@traced", 1)])
+def test_property_can_document_the_callable_it_returns(decorator: str, count: int) -> None:
+    """Accept parameter entries on a property, which takes no arguments of its own.
+
+    Args:
+        decorator: Decorator on the documented method.
+        count: Findings expected for the entry.
+
+    Returns:
+        None. Checks that another decorator still reports the entry.
+    """
+    source = f'''class Graph:
+    {decorator}
+    def edges(self):
+        """Return a view of the edges, used as ``G.edges(data=True)``.
+
+        :param data: Whether to include the edge attributes.
+        """
+        return EdgeView(self)
+'''
+    assert len(StaleParamDocRule().analyse(make_unit(source), default_ctx())) == count

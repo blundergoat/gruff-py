@@ -23,6 +23,7 @@ from gruffpy.rule.context import RuleContext
 from gruffpy.rule.definition import RuleDefinition
 from gruffpy.rule.rule import Rule
 from gruffpy.rule.security._security_node_helper import (
+    Imports,
     import_aliases,
     names_bound_without_value,
     qualified_call_name,
@@ -130,7 +131,7 @@ class _ModuleFacts:
         helper_kinds: Digest kind each top-level function returns, filled on first use.
     """
 
-    aliases: dict[str, str]
+    aliases: Imports
     constants: frozenset[str]
     functions: dict[str, ast.FunctionDef | ast.AsyncFunctionDef]
     helper_kinds: dict[str, int] = field(default_factory=dict)

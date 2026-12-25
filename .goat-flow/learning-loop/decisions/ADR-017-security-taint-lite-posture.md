@@ -25,6 +25,12 @@ its receiver's taint. The 0.7.0 release review ran
 `pickle.load(request.files["model"])` reported. Reading an upload returns the
 bytes the user sent. `open(<tainted path>).read()` stays untainted, because
 `open` is an unknown call.
+**Updated:** 2026-12-25 - a comparison with CodeQL's own Python test cases showed
+request data that the helper lost and checks that it ignored. Joined paths,
+`value or default`, unpacked arguments, loop names and names bound by `with` now
+keep taint. A name counts as harmless where a check proved it, and a branch that
+leaves the function takes no part in a join. The scope, the finite sources, the
+unknown-call default and rule 6 stay as they were.
 **Ticket/Context:** M35 ships `security.ssrf` and `security.path-traversal`,
 the first gruff-py rules that require source-to-sink reasoning rather than
 single-AST-node pattern matching. Without an explicit posture the helper
@@ -59,14 +65,25 @@ analysis lives in a single module - `src/gruffpy/rule/security/_security_taint_h
    `base64.standard_b64decode` and `base64.urlsafe_b64decode` only when their
    first argument is tainted. A decoder counts under any name a same-file
    `import base64 as ...` or `from base64 import ...` gives it. Decoding
-   changes the encoding, not who chose the bytes. Generic mappings,
+   changes the encoding, not who chose the bytes. A path joined with
+   `os.path.join` or `/`, `value or default`, an unpacked argument, the names a
+   loop takes from request data and a name that `with` binds to it also stay
+   tainted. Generic mappings,
    caches, unrelated `.data` attributes, and other methods such as `pop`
    remain untainted.
-5. **Reassignment kills taint.** `x = request.json; x = "literal"`
-   leaves `x` untainted at the sink.
+5. **Reassignment and a proving check kill taint.** `x = request.json; x = "literal"`
+   leaves `x` untainted at the sink. So does a condition that leaves no room for
+   an attack, for as long as it holds: `x.isalnum()`, `re.fullmatch(..., x)`, a
+   comparison with a value the request did not supply, or a comparison of the
+   resolved path. `re.match` proves nothing, because it accepts any ending, and
+   neither does a pattern with room for a slash, such as `.*`. A new value ends
+   the check, also when only one branch or a later round of a loop assigns it.
+   A whole host name needs a comparison with known values, because letters alone
+   can spell `localhost`.
 6. **Branch joins are conservative.** If `x` is tainted in one branch and
    untainted in another, the join is **untainted** - favouring low
-   false-positive rate over completeness.
+   false-positive rate over completeness. A branch that returns, raises or
+   aborts never reaches the join, so only the other one counts.
 7. **No interprocedural analysis, no import-graph resolution, no symbolic
    execution.** Apart from the finite request-accessor and base64-decoder seams above, a
    call result is untainted; an attribute read on a non-tainted name is

@@ -2,7 +2,8 @@
 
 The scan matches exact first tokens such as ``temp`` and ``foo``, plus numbered
 forms such as ``result1``. Legitimate domain words such as ``todo`` stay outside
-the rule because a name alone cannot prove unfinished work.
+the rule because a name alone cannot prove unfinished work. Test files are
+skipped, as in the other naming rules.
 """
 
 import ast
@@ -16,11 +17,15 @@ from gruffpy.parser.analysis_unit import AnalysisUnit
 from gruffpy.parser.node_index import walk_nodes
 from gruffpy.rule.context import RuleContext
 from gruffpy.rule.definition import RuleDefinition
+from gruffpy.rule.docs._helpers import is_test_file
 from gruffpy.rule.naming._identifier_tokenizer import lower_tokens
 from gruffpy.rule.rule import Rule
+from gruffpy.rule.size._lines import owning_scope
 
 _PLACEHOLDER_TOKENS: frozenset[str] = frozenset({"temp", "foo", "bar", "baz", "qux", "thing", "stuff"})
-_NUMBERED_BASES: frozenset[str] = frozenset({"result", "data", "value", "item", "var", "x"})
+# On its own, ``bar`` is a progress bar or a scroll bar. Beside one of these it is filler.
+_FILLER_COMPANIONS: frozenset[str] = frozenset({"foo", "baz", "qux"})
+_NUMBERED_BASES: frozenset[str] = frozenset({"result", "data", "value", "item", "var"})
 
 
 class IdentifierQualityRule(Rule):
@@ -55,33 +60,30 @@ class IdentifierQualityRule(Rule):
             context: Active scan context, unused because this rule has no user options.
 
         Returns:
-            One finding per matched name and source line; no matches or no parsed tree produce an empty list.
+            One finding per matched name in each function, class or module body. Empty for no matches, no parsed tree, or a test file.
         """
-        if unit.tree is None:
+        # Tests use names such as ``foo`` as sample input, where the name carries no meaning.
+        if unit.tree is None or is_test_file(unit.file.display_path):
             return []
         definition = self.definition()
-        user_findings: list[Finding] = []
-        reported_identifiers: set[tuple[str, int]] = set()
+        first_lines: dict[tuple[str, ast.AST | None], int] = {}
 
         for candidate_node in walk_nodes(unit.tree):
             for identifier_name, identifier_line in _identifiers_in(candidate_node):
-                # Duplicate AST routes must not repeat the same finding.
-                if (identifier_name, identifier_line) in reported_identifiers:
+                if _placeholder_pattern(identifier_name) is None:
                     continue
-                placeholder_reason = _placeholder_pattern(identifier_name)
-                if placeholder_reason is None:
-                    continue
-                reported_identifiers.add((identifier_name, identifier_line))
-                user_findings.append(
-                    _finding_for_identifier(
-                        definition,
-                        unit.file.display_path,
-                        identifier_name,
-                        identifier_line,
-                        placeholder_reason,
-                    )
-                )
-        return user_findings
+                # One rename fixes every assignment to a name in its scope. Parameters belong to the function that declares them.
+                scope = candidate_node if isinstance(candidate_node, ast.FunctionDef | ast.AsyncFunctionDef) else owning_scope(candidate_node)
+                key = (identifier_name, scope)
+                first_lines[key] = min(identifier_line, first_lines.get(key, identifier_line))
+        first_words = {name: lower_tokens(name)[0] for name, _ in first_lines}
+        if not _FILLER_COMPANIONS.intersection(first_words.values()):
+            first_lines = {key: line for key, line in first_lines.items() if first_words[key[0]] != "bar"}
+        return [
+            _finding_for_identifier(definition, unit.file.display_path, name, line, reason)
+            for (name, _), line in first_lines.items()
+            if (reason := _placeholder_pattern(name)) is not None
+        ]
 
 
 def _finding_for_identifier(
@@ -154,6 +156,9 @@ def _has_placeholder_prefix(identifier_tokens: list[str]) -> bool:
     Returns:
         True when the name begins with a reviewed placeholder token.
     """
+    # ``temp_directory`` says what it holds. Only ``temp`` alone or with a number is a draft name.
+    if identifier_tokens[0] == "temp":
+        return all(token.isdigit() for token in identifier_tokens[1:])
     return identifier_tokens[0] in _PLACEHOLDER_TOKENS
 
 
@@ -166,6 +171,7 @@ def _is_numbered_placeholder(identifier_tokens: list[str]) -> bool:
     Returns:
         True when the first token names a numbered placeholder family and the second token contains only digits.
     """
+    # ``x1`` is not one: it is a coordinate, as ``x509`` is a standard.
     return len(identifier_tokens) >= 2 and identifier_tokens[0] in _NUMBERED_BASES and identifier_tokens[1].isdigit()
 
 

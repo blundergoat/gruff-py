@@ -7,6 +7,7 @@ alternate-source refusal, atomic failure behavior, and the family seed.
 
 import os
 import stat
+import threading
 from pathlib import Path
 
 import pytest
@@ -348,6 +349,42 @@ def test_existing_config_source_reports_unreadable_pyproject(tmp_path: Path) -> 
         assert existing_config_source(tmp_path) == pyproject
     finally:
         pyproject.chmod(stat.S_IRUSR | stat.S_IWUSR)
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="this system has no named pipes")
+def test_existing_config_source_skips_a_pyproject_that_is_a_pipe(tmp_path: Path) -> None:
+    """Leave a pipe alone, because reading it waits for a writer that may never come.
+
+    Args:
+        tmp_path: Project root whose pyproject.toml is a pipe.
+
+    Returns:
+        None. Checks that the lookup ends and finds no config source.
+    """
+    os.mkfifo(tmp_path / "pyproject.toml")
+    sources: list[Path | None] = []
+    # A thread that may be left behind keeps a blocked read out of the test run.
+    reader = threading.Thread(target=lambda: sources.append(existing_config_source(tmp_path)), daemon=True)
+    reader.start()
+    reader.join(timeout=5)
+    assert sources == [None]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows has no null device file")
+def test_init_force_refuses_a_target_that_links_to_a_device(tmp_path: Path) -> None:
+    """Refuse a device instead of reading it, because that may never end. The null device stands in for an endless one.
+
+    Args:
+        tmp_path: Project root whose .gruff-py.yaml links to the null device.
+
+    Returns:
+        None. Checks that init reports the problem and keeps the link.
+    """
+    target = tmp_path / ".gruff-py.yaml"
+    target.symlink_to(os.devnull)
+    with pytest.raises(ConfigError, match="not a regular file"):
+        init_config.initialise_project_config(tmp_path, force=True)
+    assert target.is_symlink()
 
 
 def test_init_default_render_emits_canonical_three_key_block_when_no_user_input() -> None:

@@ -1,5 +1,7 @@
 import ast
 
+import pytest
+
 from gruffpy.config.analysis_config import AnalysisConfig
 from gruffpy.config.rule_settings import RuleSettings
 from gruffpy.finding.severity import Severity
@@ -341,3 +343,120 @@ def test_terminator_metadata_unchanged_by_new_cases():
     src = "def f():\n    return 1\n    x = 2\n"
     findings = UnreachableCodeRule().analyse(_make_unit(src), _ctx())
     assert findings[0].metadata == {"terminator": "return", "terminatorLine": 2}
+
+
+def test_yield_that_makes_the_function_a_generator_is_needed():
+    """Keep the dead ``yield`` that turns a stub into a generator, but report it when another ``yield`` already does.
+
+    Returns:
+        None. Asserts that only the second function is reported.
+    """
+    only = "def stream():\n    raise RuntimeError('closed')\n    yield b''\n"
+    spare = "def chunks():\n    yield b'a'\n    return\n    yield b''\n"
+    assert UnreachableCodeRule().analyse(_make_unit(only), _ctx()) == []
+    assert len(UnreachableCodeRule().analyse(_make_unit(spare), _ctx())) == 1
+
+
+@pytest.mark.parametrize(
+    ("source", "reported"),
+    [
+        pytest.param(
+            "def pick(value):\n"
+            "    if value > 1:\n"
+            "        return 1\n"
+            "    elif value > 0:\n"
+            "        return 2\n"
+            "    else:\n"
+            "        raise ValueError\n"
+            "    return None\n",
+            1,
+            id="every-branch-returns",
+        ),
+        pytest.param(
+            "def pick(value):\n    if value > 1:\n        return 1\n    elif value > 0:\n        return 2\n    return None\n",
+            0,
+            id="no-else",
+        ),
+        pytest.param(
+            "def pick(value):\n    if value > 1:\n        return 1\n    else:\n        value += 1\n    return value\n",
+            0,
+            id="one-branch-carries-on",
+        ),
+        pytest.param(
+            "def pick(value):\n    while True:\n        value = step(value)\n        if value:\n            return value\n    return None\n",
+            1,
+            id="endless-loop",
+        ),
+        pytest.param(
+            "def pick(value):\n    while True:\n        if step(value):\n            break\n    return value\n",
+            0,
+            id="loop-with-break",
+        ),
+        pytest.param(
+            "def pick(value):\n"
+            "    while True:\n"
+            "        for item in value:\n"
+            "            if item:\n"
+            "                break\n"
+            "        else:\n"
+            "            break\n"
+            "    return value\n",
+            0,
+            id="break-in-inner-else",
+        ),
+        pytest.param(
+            "def pick(value):\n    while True:\n        for item in value:\n            break\n    return value\n",
+            1,
+            id="break-of-inner-loop-only",
+        ),
+        pytest.param(
+            "def pick(value):\n    try:\n        return int(value)\n    except ValueError:\n        return 0\n    return None\n",
+            1,
+            id="try-and-handlers-return",
+        ),
+        pytest.param(
+            "def pick(value):\n    try:\n        return int(value)\n    except ValueError:\n        value = 0\n    return value\n",
+            0,
+            id="handler-carries-on",
+        ),
+        pytest.param(
+            "def pick(value):\n    match value:\n        case 1:\n            return 1\n        case _:\n            return 2\n    return None\n",
+            1,
+            id="match-with-default",
+        ),
+        pytest.param(
+            "def pick(value):\n    match value:\n        case 1:\n            return 1\n        case 2:\n            return 2\n    return None\n",
+            0,
+            id="match-without-default",
+        ),
+        pytest.param(
+            "def pick(value):\n    with suppress(ValueError):\n        return int(value)\n    return None\n",
+            0,
+            id="with-may-swallow",
+        ),
+        pytest.param("if False:\n    from typing import Any\n", 0, id="type-checker-import"),
+        pytest.param("def pick(value):\n    if False:\n        yield value\n", 0, id="generator-marker"),
+        pytest.param("if False:\n    print('debug')\n", 1, id="disabled-code"),
+    ],
+)
+def test_code_after_a_statement_that_never_continues(source, reported):
+    """Report code after a statement whose every path leaves the block, and nothing when one path carries on.
+
+    Args:
+        source: Code to scan; the cases cover branches, loops, try, match and with statements.
+        reported: Number of findings expected.
+
+    Returns:
+        None; assertion failures report mismatches to the test runner.
+    """
+    assert len(UnreachableCodeRule().analyse(_make_unit(source), _ctx())) == reported
+
+
+def test_deeply_nested_branches_are_read_once():
+    """Returns no value. Verify that 90 nested ifs, each with an else, do not double the work at every level."""
+    opening = "".join(f"{'    ' * depth}if a:\n" for depth in range(1, 91))
+    closing = "".join(f"{'    ' * depth}else:\n{'    ' * (depth + 1)}return 2\n" for depth in range(90, 0, -1))
+    findings = UnreachableCodeRule().analyse(_make_unit(f"def f(a):\n{opening}{'    ' * 91}return 1\n{closing}    print(a)\n"), _ctx())
+    assert [finding.message for finding in findings] == [
+        "Statement on line 273 is unreachable: every path through the `if` on line 2 ends before it."
+    ]

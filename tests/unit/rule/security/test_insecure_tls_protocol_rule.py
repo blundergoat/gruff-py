@@ -1,3 +1,5 @@
+import pytest
+
 from gruffpy.rule.security.insecure_tls_protocol_rule import InsecureTlsProtocolRule
 from tests.unit.rule.security._helpers import default_ctx, make_unit
 
@@ -109,3 +111,40 @@ def test_docstring_mention_does_not_fire():
     """
     src = '"""Note: avoid ssl.PROTOCOL_TLSv1 in new code."""\n'
     assert InsecureTlsProtocolRule().analyse(make_unit(src), default_ctx()) == []
+
+
+@pytest.mark.parametrize(
+    ("source", "reported"),
+    [
+        pytest.param("from ssl import PROTOCOL_SSLv3, SSLContext\nSSLContext(PROTOCOL_SSLv3)\n", 1, id="imported-constant"),
+        pytest.param("import ssl\ncontext.minimum_version = ssl.TLSVersion.TLSv1\n", 1, id="minimum-version"),
+        pytest.param("import ssl\ncontext.minimum_version = ssl.TLSVersion.TLSv1_2\n", 0, id="safe-minimum-version"),
+        pytest.param("import ssl\nif context.minimum_version < ssl.TLSVersion.TLSv1_1: ...\n", 0, id="version-in-a-check"),
+        pytest.param("from OpenSSL import SSL\nSSL.Context(SSL.TLSv1_METHOD)\n", 1, id="openssl-method"),
+        pytest.param("import ssl\noptions['ssl_version'] = ssl.PROTOCOL_TLSv1\n", 1, id="named-setting"),
+        pytest.param(
+            "import ssl\nfrom OpenSSL import SSL\nmethods = {}\nmethods[ssl.PROTOCOL_TLSv1] = SSL.TLSv1_METHOD\n",
+            0,
+            id="translation-table",
+        ),
+        pytest.param(
+            "import ssl\nfrom OpenSSL import SSL\nmethods = {ssl.PROTOCOL_TLSv1: SSL.TLSv1_METHOD}\n",
+            0,
+            id="translation-display",
+        ),
+        pytest.param("context = ssl.SSLContext(ssl.PROTOCOL_TLSv1)\n", 1, id="written-out-without-an-import"),
+        pytest.param("import ssl\nif protocol in (ssl.PROTOCOL_SSLv2, ssl.PROTOCOL_SSLv3): ...\n", 0, id="comparison"),
+        pytest.param("# TLSv1\n(" + "{1: " * 195 + "1" + "}" * 195 + ").version\n", 0, id="deeply-nested-value"),
+    ],
+)
+def test_only_a_chosen_protocol_reports(source, reported):
+    """Report a deprecated protocol where code chooses it, and not where code compares or translates it.
+
+    Args:
+        source: Code to scan; the cases cover imports, version bounds, pyOpenSSL methods, lookups and comparisons.
+        reported: Number of findings expected.
+
+    Returns:
+        None; assertion failures report mismatches to the test runner.
+    """
+    assert len(InsecureTlsProtocolRule().analyse(make_unit(source), default_ctx())) == reported

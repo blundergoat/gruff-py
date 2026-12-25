@@ -12,6 +12,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -431,7 +432,7 @@ def test_hook_size_crossings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) ->
     sample.write_text(prefix + "    value += 1\n" * 110 + "    return value\n")
     client = tmp_path / "client.py"
     client.write_text(
-        "class Client:\n    def __init__(self) -> None:\n        self._token = 1\n\n    def token(self) -> int | None:\n        return self._token\n"
+        "class Client:\n    def __init__(self) -> None:\n        self.__key = 1\n\n    def token(self) -> int | None:\n        return self.__key\n"
     )
     _git("add", "growth.py", "client.py")
     _git("-c", "user.name=Test", "-c", "user.email=test@example.test", "commit", "-m", "lower band")
@@ -447,7 +448,8 @@ def test_hook_size_crossings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) ->
             assert [row["metadata"]["measured"] for row in rows] == ([150] if lines == 150 else [])
 
     # Removing the only read leaves the assignment unused. The option must keep that finding although its line was not edited.
-    client.write_text(client.read_text().replace("return self._token", "return None"))
+    # A hook sees only the changed file, so the attribute needs two underscores: no other file can read it.
+    client.write_text(client.read_text().replace("return self.__key", "return None"))
     ordinary = _hook("--diff", "HEAD", "client.py")
     assert "dead-code.unused-private-attribute" in _rule_ids(ordinary)
     assert _hook(flag, "--diff", "HEAD", "client.py")["findings"] == ordinary["findings"]
@@ -1233,6 +1235,44 @@ def test_hook_diff_checks_a_changed_file_reached_through_a_link(tmp_path: Path, 
     if mode == "HEAD":
         sized = _invoke_hook("--no-config", "--diff", mode, "--report-size-crossings", operand)
         assert {finding["file"] for finding in json.loads(sized.stdout)["findings"]} == {"src/app.py"}
+
+
+@pytest.mark.skipif(_GIT is None or not hasattr(os, "mkfifo"), reason="needs git and named pipes")
+@pytest.mark.parametrize("name", [".gruff-py.yaml", ".gruff.yaml"])
+def test_hook_diff_ignores_a_config_that_is_a_pipe(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str) -> None:
+    """Leave the pipe alone while scanning the base commit too, because reading it waits for a writer that may never come.
+
+    Args:
+        tmp_path: Git repository with one edited file, and the folder for the hook's own temporary files.
+        monkeypatch: Runs Git from the repository.
+        name: Config file name that the pipe takes.
+
+    Returns:
+        None. Checks that the hook ends and reports the same findings as without the pipe.
+    """
+    project = tmp_path / "project"
+    project.mkdir()
+    monkeypatch.chdir(project)
+    _git("init")
+    target = project / "app.py"
+    target.write_text('"""Server."""\n')
+    _git("add", ".")
+    _git("-c", "user.name=Tests", "-c", "user.email=tests@example.invalid", "commit", "-m", "base")
+    target.write_text(target.read_text() + 'app.run(host="0.0.0.0")\n')
+    without_pipe = json.loads(_invoke_hook("--diff", "working-tree", "app.py").stdout)
+    os.mkfifo(project / name)
+
+    # A process of its own can be stopped when the read blocks, and it leaves its files in the test's folder.
+    result = subprocess.run(
+        [sys.executable, "-m", "gruffpy", "hook", "app.py", "--diff", "working-tree"],
+        capture_output=True,
+        text=True,
+        timeout=30,
+        env={**os.environ, "TMPDIR": str(tmp_path)},
+    )
+
+    assert without_pipe["findings"]
+    assert json.loads(result.stdout)["findings"] == without_pipe["findings"], result.stderr
 
 
 @pytest.mark.skipif(_GIT is None, reason="git is required for hook --diff conformance")

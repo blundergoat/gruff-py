@@ -4,22 +4,43 @@ Security rules use this helper while turning a user's endpoint into findings.
 The finite sources cover request attributes, including cookies, uploaded files and the raw body,
 ``request.get_json()``, ``request.get_data()``, ``request.body()`` and FastAPI parameters.
 ``get``/``getlist`` preserve an already-tainted receiver, ``await`` preserves its operand, and the
-standard base64 decoders, including names bound by a same-file base64 import, preserve a tainted
-first argument. Consumer sanitisers win, reassignment can clear taint, and branches join safely.
+standard base64 decoders and ``os.path.join``, under any name a same-file import gives them, preserve
+a tainted argument. Consumer sanitisers win, reassignment can clear taint, and branches join safely.
+A name counts as harmless where a check proved it, as after ``if not name.isalnum(): return``, until it gets a new value.
 Every other call remains untainted under ADR-017's conservative posture.
 """
 
 import ast
+import re
 from dataclasses import dataclass, field
 
-from gruffpy.parser.node_index import walk_nodes
-from gruffpy.rule.security._security_node_helper import call_target_name, imported_module_names
+from gruffpy.rule.security._security_node_helper import (
+    call_target_name,
+    import_aliases,
+    imported_module_names,
+    qualified_call_name,
+    scope_bound_names,
+    scope_nodes,
+)
 
 _REQUEST_ATTRS: frozenset[str] = frozenset(
     {"json", "form", "args", "GET", "POST", "COOKIES", "cookies", "FILES", "files", "body", "data", "query_params", "values"}
 )
-# Decoding changes the encoding, not who chose the bytes.
-_TAINT_PRESERVING_DECODERS: frozenset[str] = frozenset({"base64.b64decode", "base64.standard_b64decode", "base64.urlsafe_b64decode"})
+# Decoding changes the encoding, not who chose the bytes, and a joined path still holds the chosen part.
+_TAINT_PRESERVING_CALLS: frozenset[str] = frozenset(
+    {"base64.b64decode", "base64.standard_b64decode", "base64.urlsafe_b64decode", "os.path.join", "posixpath.join"}
+)
+# These checks leave no room for a slash, a dot or a colon, so the text cannot name another folder. As a whole host it can still be ``localhost``.
+_CHARACTER_CHECKS: frozenset[str] = frozenset({"isalnum", "isalpha", "isdecimal", "isdigit", "isidentifier", "isnumeric", "isspace"})
+# A pattern limits a value to one folder or address part when nothing in it can match a slash or a colon. So it has no bare dot, no negated
+# class and no range between punctuation marks.
+_PLAIN_PATTERN = re.compile(r"\^?(?:\\[AZbdws.\-]|\(\?:|[\w (){}|,+*?$\-]|\[-?(?:\w(?:-\w)?|\\[wds.\-]|[. ])*+-?\])*+")
+# A condition that compares the full path is the containment check the path rule asks for.
+_PATH_RESOLVERS: frozenset[str] = frozenset({"abspath", "normpath", "realpath", "resolve"})
+# The places where ``%`` and ``.format()`` insert a value. The group holds the name or number between the brackets.
+_PERCENT_PLACEHOLDER = re.compile(r"(?<!%)%(?:\((\w+)\))?[^%a-zA-Z(]*[a-zA-Z]")
+_BRACE_PLACEHOLDER = re.compile(r"\{(\w*)[^{}]*\}")
+_LEAVING_CALLS: frozenset[str] = frozenset({"abort", "exit", "flask.abort", "sys.exit"})
 _DIRECT_REQUEST_SOURCE_METHODS: frozenset[str] = frozenset({"get_json", "get_data", "body"})
 # read() is here for uploads: request.files["model"].read() returns the bytes the user sent.
 _REQUEST_ACCESSOR_METHODS: frozenset[str] = frozenset({"get", "getlist", "read"})
@@ -75,7 +96,7 @@ class TaintAnalyser:
         """Configure the analyser with a consumer-rule sanitiser allowlist.
 
         Args:
-            sanitisers: Final names of bare or name-rooted dotted call targets to treat as untainted, such as secure_filename.
+            sanitisers: Names of the calls and attributes whose result is harmless to this rule, such as secure_filename.
 
         Returns:
             None; stores the allowlist on this analyser.
@@ -94,7 +115,7 @@ class TaintAnalyser:
         taint_map = TaintMap()
         if not isinstance(tree, ast.Module):
             return taint_map
-        walker = _ScopeWalker(taint_map, self._sanitisers, imported_module_names(tree), _base64_decoder_bindings(tree))
+        walker = _ScopeWalker(taint_map, self._sanitisers, imported_module_names(tree), tree)
         walker.walk_body(tree.body, tainted=set())
         return taint_map
 
@@ -107,9 +128,9 @@ class _ScopeWalker:
 
     Args:
         taint_map: Map where the walker records expressions derived from user input.
-        sanitisers: Recognized call names that clear taint from their result.
+        sanitisers: Recognized call and attribute names that clear taint from their result.
         imported_modules: Imported names used to recognize request accessors in the scanned module.
-        decoder_bindings: Same-file names bound to ``base64`` or one of its decoders, mapped to the qualified spelling.
+        module: The parsed file, whose imports and compiled patterns are read.
     """
 
     def __init__(
@@ -117,25 +138,31 @@ class _ScopeWalker:
         taint_map: TaintMap,
         sanitisers: frozenset[str],
         imported_modules: frozenset[str],
-        decoder_bindings: dict[str, str],
+        module: ast.Module,
     ) -> None:
         self._map = taint_map
         self._sanitisers = sanitisers
         self._imported_modules = imported_modules
-        self._decoder_bindings = decoder_bindings
+        self._aliases = import_aliases(scope_nodes(module))
+        self._patterns = _compiled_patterns(module)
+        self._checked: frozenset[str] = frozenset()
+        self._words: frozenset[str] = frozenset()
 
     def walk_body(self, body: list[ast.stmt], tainted: set[str]) -> set[str]:
         """Walk statements in order, updating the supplied name set and recording tainted expressions in the shared map.
 
         Args:
-            body: Statement list to walk.
+            body: Statement list to walk. What its checks prove about a name holds until the list ends.
             tainted: Incoming tainted names, updated in place to reflect the names tainted on exit.
 
         Returns:
             The (mutated) tainted-name set after the body.
         """
+        checked = self._checked
         for stmt in body:
             self._walk_stmt(stmt, tainted)
+        # A name that got a new value in here is no longer checked afterwards.
+        self._checked &= checked
         return tainted
 
     def _walk_stmt(self, stmt: ast.stmt, tainted: set[str]) -> None:
@@ -206,8 +233,19 @@ class _ScopeWalker:
         if isinstance(stmt, ast.While):
             self._walk_while(stmt, tainted)
             return True
-        if isinstance(stmt, ast.Try):
+        if isinstance(stmt, ast.Try | ast.TryStar):
             self._walk_try(stmt, tainted)
+            return True
+        if isinstance(stmt, ast.With | ast.AsyncWith):
+            for item in stmt.items:
+                self._visit_expr(item.context_expr, tainted)
+                if item.optional_vars is not None:
+                    self._apply_assignment(item.optional_vars, self._is_tainted(item.context_expr, tainted), tainted)
+            self.walk_body(stmt.body, tainted)
+            return True
+        if isinstance(stmt, ast.Match):
+            self._visit_expr(stmt.subject, tainted)
+            tainted.intersection_update(*[self.walk_body(case.body, set(tainted)) for case in stmt.cases])
             return True
         return False
 
@@ -224,7 +262,11 @@ class _ScopeWalker:
         """
         scope: set[str] = set()
         scope.update(_fastapi_param_sources(function))
+        checked, words = self._checked, self._words
+        self._checked = self._words = frozenset()
+        outer, self._aliases = self._aliases, import_aliases(scope_nodes(function), self._aliases)
         self.walk_body(function.body, scope)
+        self._checked, self._words, self._aliases = checked, words, outer
 
     def _walk_assign(self, stmt: ast.Assign, tainted: set[str]) -> None:
         """Visit an assigned value and propagate its taint to supported target names.
@@ -276,11 +318,14 @@ class _ScopeWalker:
         rhs_tainted = self._is_tainted(stmt.value, tainted)
         if rhs_tainted and isinstance(stmt.target, ast.Name):
             tainted.add(stmt.target.id)
+            # The added part was not in the text that an earlier condition checked.
+            self._checked -= {stmt.target.id}
 
     def _walk_if(self, stmt: ast.If, tainted: set[str]) -> None:
         """Visit both conditional branches and retain their shared tainted names.
 
         Without an else branch, only incoming names still tainted after the if body survive.
+        A branch that leaves the function never reaches the code after the conditional, so it takes no part in the join.
 
         Args:
             stmt: Conditional whose test is visited before both bodies are walked from separate incoming-state copies.
@@ -290,16 +335,108 @@ class _ScopeWalker:
             None; records tainted expressions in the shared map and replaces the supplied name set with the joined result.
         """
         self._visit_expr(stmt.test, tainted)
+        outer = self._checked
+        held, failed = self._checked_names(stmt.test, tainted)
+        self._checked = outer | held
         if_tainted = self.walk_body(stmt.body, set(tainted))
+        after_if, self._checked = self._checked, outer | failed
         else_tainted = self.walk_body(stmt.orelse, set(tainted))
-        joined = if_tainted & else_tainted
+        # Only a branch that carries on decides which names are still checked after the conditional.
+        if _leaves(stmt.orelse, within_loop=True):
+            self._checked = after_if
+        elif not _leaves(stmt.body, within_loop=True):
+            self._checked &= after_if
+        joined = if_tainted if _leaves(stmt.orelse) else else_tainted if _leaves(stmt.body) else if_tainted & else_tainted
         tainted.clear()
         tainted.update(joined)
+
+    def _checked_names(self, test: ast.expr, tainted: set[str]) -> tuple[set[str], set[str]]:
+        """List the names a condition proves harmless.
+
+        A name is harmless when only letters, digits or spaces can be in it, when a whole pattern without room for a slash matches it, when it
+        equals a value the request did not supply, or when the condition compares its full path.
+
+        Args:
+            test: The condition to read.
+            tainted: Current tainted names, which cannot serve as the list of allowed values.
+
+        Returns:
+            The names that are harmless when the condition holds, and those that are harmless when it fails.
+        """
+        match test:
+            case ast.UnaryOp(op=ast.Not(), operand=inner):
+                held, failed = self._checked_names(inner, tainted)
+                return failed, held
+            case ast.BoolOp(op=operator, values=parts):
+                results = [self._checked_names(part, tainted) for part in parts]
+                if isinstance(operator, ast.And):
+                    return {name for held, _ in results for name in held}, set()
+                return set(), {name for _, failed in results for name in failed}
+            case ast.Compare(left=inner, ops=[ast.Is()], comparators=[ast.Constant(value=None)]):
+                held, failed = self._checked_names(inner, tainted)
+                return failed, held
+            case ast.Compare(left=inner, ops=[ast.IsNot()], comparators=[ast.Constant(value=None)]):
+                return self._checked_names(inner, tainted)
+            case ast.Call(func=ast.Attribute(value=ast.Name(id=pattern), attr="fullmatch"), args=[ast.Name(id=name)]):
+                return self._plain_word(name, self._patterns.get(pattern, ".")), set()
+            case ast.Call(func=ast.Attribute(attr="fullmatch"), args=[ast.Constant(value=str(pattern)), ast.Name(id=name)]):
+                return self._plain_word(name, pattern), set()
+            case ast.Call(func=ast.Attribute(value=ast.Name(id=name), attr=check)) if check in _CHARACTER_CHECKS:
+                return self._plain_word(name, r"\w+"), set()
+            # Two request values, or a request value and its own cleaned form, can agree on any text.
+            case ast.Compare(left=left, comparators=[right]) if self._mentions_request(left, tainted) == self._mentions_request(right, tainted):
+                return set(), set()
+            case ast.Compare(left=ast.Name(id=name), ops=[comparison], comparators=[allowed]) if not self._is_tainted(allowed, tainted):
+                if isinstance(comparison, ast.In | ast.Eq):
+                    return {name}, set()
+                if isinstance(comparison, ast.NotIn | ast.NotEq):
+                    return set(), {name}
+            case ast.Call(func=ast.Attribute(value=path, attr="startswith" | "is_relative_to")):
+                return _names_in_full_path(path), set()
+            case ast.Compare(ops=[ast.Eq() | ast.In()]):
+                return _names_in_full_path(test), set()
+            case ast.Compare(ops=[ast.NotEq() | ast.NotIn()]):
+                return set(), _names_in_full_path(test)
+        return set(), set()
+
+    def _mentions_request(self, node: ast.AST, tainted: set[str]) -> bool:
+        """Look for request data anywhere inside one side of a comparison, also in calls that end its tracking, such as ``name.strip()``.
+
+        Args:
+            node: Expression on one side of the comparison, or a part of it.
+            tainted: Names that hold request data at this point.
+
+        Returns:
+            True when any part is request data that no condition has checked. False for a call to one of the rule's cleaning functions,
+            because comparing a name with ``secure_filename(name)`` does prove that the name is clean.
+        """
+        if isinstance(node, ast.Call):
+            target = call_target_name(node)
+            if target is not None and target.split(".")[-1] in self._sanitisers:
+                return False
+        if isinstance(node, ast.expr) and self._is_tainted(node, tainted):
+            return True
+        return any(self._mentions_request(child, tainted) for child in ast.iter_child_nodes(node))
+
+    def _plain_word(self, name: str, pattern: str) -> set[str]:
+        """Accept a name that a pattern limits to one folder or address part, and remember that it was not compared with known values.
+
+        Args:
+            name: Name whose whole value matches the pattern.
+            pattern: Regular expression, or a dot when the file does not show it.
+
+        Returns:
+            The name, or an empty set when the pattern has room for a slash.
+        """
+        if not _PLAIN_PATTERN.fullmatch(pattern):
+            return set()
+        self._words |= {name}
+        return {name}
 
     def _walk_for(self, stmt: ast.For | ast.AsyncFor, tainted: set[str]) -> None:
         """Visit a for loop and retain taint shared by its incoming, body and else states.
 
-        The iterable is visited without assigning its taint to the loop target.
+        The loop's own names take the taint of the iterable, because each element of a request list is request data.
 
         Args:
             stmt: For or async-for loop whose iterable, body and else expressions are inspected.
@@ -309,7 +446,10 @@ class _ScopeWalker:
             None; records tainted expressions in the shared map and replaces the supplied name set with the joined result.
         """
         self._visit_expr(stmt.iter, tainted)
-        body_tainted = self.walk_body(stmt.body, set(tainted))
+        in_loop = set(tainted)
+        self._apply_assignment(stmt.target, self._is_tainted(stmt.iter, tainted), in_loop)
+        self._forget_checks_on_names_set_in(stmt)
+        body_tainted = self.walk_body(stmt.body, in_loop)
         orelse_tainted = self.walk_body(stmt.orelse, set(tainted))
         joined = body_tainted & orelse_tainted & tainted
         tainted.clear()
@@ -326,16 +466,30 @@ class _ScopeWalker:
             None; records tainted expressions in the shared map and replaces the supplied name set with the joined result.
         """
         self._visit_expr(stmt.test, tainted)
+        self._forget_checks_on_names_set_in(stmt)
         body_tainted = self.walk_body(stmt.body, set(tainted))
         orelse_tainted = self.walk_body(stmt.orelse, set(tainted))
         joined = body_tainted & orelse_tainted & tainted
         tainted.clear()
         tainted.update(joined)
 
-    def _walk_try(self, stmt: ast.Try, tainted: set[str]) -> None:
+    def _forget_checks_on_names_set_in(self, loop: ast.For | ast.AsyncFor | ast.While) -> None:
+        """Drop earlier checks on names that a loop sets, because its next round starts with the new value.
+
+        Args:
+            loop: Loop about to be walked.
+
+        Returns:
+            None; updates the checked names.
+        """
+        if self._checked:
+            self._checked -= scope_bound_names(scope_nodes(loop))
+
+    def _walk_try(self, stmt: ast.Try | ast.TryStar, tainted: set[str]) -> None:
         """Join try-flow taint by intersecting the final-body result with handler exits.
 
         The else body follows the try-body state; the final body follows that result, while handlers start from incoming state.
+        A handler that leaves the function takes no part in the join.
 
         Args:
             stmt: Try statement whose bodies and handlers are visited using the supported state-joining model.
@@ -347,7 +501,9 @@ class _ScopeWalker:
         body_tainted = self.walk_body(stmt.body, set(tainted))
         handler_sets: list[set[str]] = []
         for handler in stmt.handlers:
-            handler_sets.append(self.walk_body(handler.body, set(tainted)))
+            handler_tainted = self.walk_body(handler.body, set(tainted))
+            if not _leaves(handler.body):
+                handler_sets.append(handler_tainted)
         orelse_tainted = self.walk_body(stmt.orelse, set(body_tainted))
         finally_tainted = self.walk_body(stmt.finalbody, set(orelse_tainted))
         joined = finally_tainted
@@ -373,6 +529,7 @@ class _ScopeWalker:
             None; updates the supplied tainted-name set.
         """
         names = _names_from_target(target)
+        self._checked -= names
         if value_tainted:
             tainted.update(names)
             return
@@ -422,12 +579,12 @@ class _ScopeWalker:
         """
         if isinstance(expr, ast.Name | ast.Attribute | ast.Subscript):
             return self._is_primitive_tainted(expr, tainted)
-        if isinstance(expr, ast.BinOp | ast.JoinedStr | ast.FormattedValue | ast.IfExp):
+        if isinstance(expr, ast.BinOp | ast.BoolOp | ast.JoinedStr | ast.FormattedValue | ast.IfExp):
             return self._is_compound_tainted(expr, tainted)
         if isinstance(expr, ast.Call):
             return self._is_call_tainted(expr, tainted)
-        # Awaiting a request read, such as Starlette's request.body(), yields the same user-chosen bytes.
-        if isinstance(expr, ast.Await):
+        # Awaiting a request read, such as Starlette's request.body(), yields the same user-chosen bytes, and so does unpacking.
+        if isinstance(expr, ast.Await | ast.Starred):
             return self._is_tainted(expr.value, tainted)
         return False
 
@@ -448,8 +605,10 @@ class _ScopeWalker:
             True for a marked name, recognized request source or propagated component; False otherwise.
         """
         if isinstance(expr, ast.Name):
-            return expr.id in tainted
+            return expr.id in tainted and expr.id not in self._checked
         if isinstance(expr, ast.Attribute):
+            if expr.attr in self._sanitisers:
+                return False
             if _is_request_source(expr, self._imported_modules):
                 return True
             return self._is_tainted(expr.value, tainted)
@@ -457,29 +616,58 @@ class _ScopeWalker:
 
     def _is_compound_tainted(
         self,
-        expr: ast.BinOp | ast.JoinedStr | ast.FormattedValue | ast.IfExp,
+        expr: ast.BinOp | ast.BoolOp | ast.JoinedStr | ast.FormattedValue | ast.IfExp,
         tainted: set[str],
     ) -> bool:
-        """Propagate taint through addition, percent operations, f-strings and conditional expressions.
+        """Propagate taint through addition, percent operations, path division, fallbacks, f-strings and conditional expressions.
 
         Conditional expressions use their result branches rather than their condition to determine value taint.
 
         Args:
-            expr: Binary, joined-string, formatted-value or conditional expression to classify.
+            expr: Binary, boolean, joined-string, formatted-value or conditional expression to classify.
             tainted: Current tainted names used while classifying the supported value components.
 
         Returns:
             True when a supported value component is tainted; False for other binary operators or untainted components.
         """
         if isinstance(expr, ast.BinOp):
-            if not isinstance(expr.op, ast.Add | ast.Mod):
+            # Text cannot be divided, so a slash next to request data joins a path.
+            if not isinstance(expr.op, ast.Add | ast.Mod | ast.Div):
                 return False
-            return self._is_tainted(expr.left, tainted) or self._is_tainted(expr.right, tainted)
+            if self._is_tainted(expr.left, tainted) or self._is_tainted(expr.right, tainted):
+                return True
+            return self._chooses_host(expr, tainted)
+        if isinstance(expr, ast.BoolOp):
+            # `value or default` can be either one, while `value and other` only passes on the last part or an empty value.
+            return any(self._is_tainted(value, tainted) for value in (expr.values if isinstance(expr.op, ast.Or) else expr.values[-1:]))
         if isinstance(expr, ast.JoinedStr):
-            return any(self._is_tainted(value, tainted) for value in expr.values)
+            return any(self._is_tainted(value, tainted) for value in expr.values) or self._chooses_host(expr, tainted)
         if isinstance(expr, ast.FormattedValue):
             return self._is_tainted(expr.value, tainted)
         return self._is_tainted(expr.body, tainted) or self._is_tainted(expr.orelse, tainted)
+
+    def _chooses_host(self, address: ast.expr, tainted: set[str]) -> bool:
+        """Find a request value that is the whole host of an address, where a check for letters and digits still allows ``localhost``.
+
+        Args:
+            address: F-string, sum, ``%`` expression or ``.format()`` call to read.
+            tainted: Current tainted names, including those a check covers.
+
+        Returns:
+            True for ``f"http://{host}/"`` with such a name. False for ``f"https://{tenant}.example.com"``, which stays on one domain,
+            and for a part of a longer sum.
+        """
+        # The next part of a sum can finish the host name, as in ``"https://" + tenant + ".example.com"``, so only the whole sum is judged.
+        parent = getattr(address, "parent", None)
+        if isinstance(parent, ast.BinOp) and isinstance(parent.op, ast.Add):
+            return False
+        parts = [*_text_parts(address), "/"]
+        for before, host, after in zip(parts, parts[1:], parts[2:], strict=False):
+            match before, host, after:
+                case str(scheme), ast.Name(id=name), str(rest):
+                    if scheme.endswith("://") and rest[:1] in ("/", ":", "?", "#") and name in tainted & self._words:
+                        return True
+        return False
 
     def _is_call_tainted(self, call: ast.Call, tainted_names: set[str]) -> bool:
         """Return whether a supported call exposes user-controlled data.
@@ -489,7 +677,7 @@ class _ScopeWalker:
             tainted_names: Names currently known as user-controlled; empty means none.
 
         Returns:
-            True when a request accessor, an upload read, a standard base64 decoder or a format call preserves taint.
+            True when a request accessor, an upload read, a standard base64 decoder, a path join or a format call preserves taint.
             False keeps the call out of findings.
         """
         call_target = call_target_name(call)
@@ -499,16 +687,16 @@ class _ScopeWalker:
         # Supported request accessors reflect user input without opening all unknown calls.
         if self._is_user_request_accessor_tainted(call, tainted_names):
             return True
-        # A base64 decode of request text returns bytes the same user chose.
-        if _qualified_decoder(call_target, self._decoder_bindings) in _TAINT_PRESERVING_DECODERS and call.args:
-            return self._is_tainted(call.args[0], tainted_names)
+        # A base64 decode of request text returns bytes the same user chose, and a joined path keeps every part.
+        if (qualified_call_name(call, self._aliases) or call_target) in _TAINT_PRESERVING_CALLS:
+            return any(self._is_tainted(arg, tainted_names) for arg in call.args)
         # Users can interpolate request values through the documented string format call.
         if isinstance(call.func, ast.Attribute) and call.func.attr == "format":
             # A tainted template keeps the formatted result user-controlled.
             if self._is_tainted(call.func.value, tainted_names):
                 return True
             # Any tainted format argument makes the text shown to the sink user-controlled.
-            return any(self._is_tainted(arg, tainted_names) for arg in call.args)
+            return any(self._is_tainted(arg, tainted_names) for arg in call.args) or self._chooses_host(call, tainted_names)
         return False
 
     def _is_user_request_accessor_tainted(
@@ -540,45 +728,108 @@ class _ScopeWalker:
         return self._is_tainted(accessor_receiver, tainted_names)
 
 
-def _base64_decoder_bindings(tree: ast.Module) -> dict[str, str]:
-    """Map same-file names bound to ``base64`` or one of its standard decoders to the qualified spelling.
-
-    ``import base64 as b`` maps ``b`` to ``base64``, and ``from base64 import b64decode as decode`` maps ``decode`` to
-    ``base64.b64decode``. Like request receivers, a binding counts by its import spelling alone.
+def _names_in_full_path(condition: ast.expr) -> set[str]:
+    """List the names in an expression that works out a full path.
 
     Args:
-        tree: Module whose import statements are read, including imports inside functions.
+        condition: Comparison, or the text whose start is compared.
 
     Returns:
-        Local name to qualified spelling; empty when the file imports no decoder under another name.
+        Every name in it; empty when nothing resolves a path.
     """
-    bindings: dict[str, str] = {}
-    for node in walk_nodes(tree):
-        if isinstance(node, ast.Import):
-            bindings.update({alias.asname: "base64" for alias in node.names if alias.name == "base64" and alias.asname})
-        elif isinstance(node, ast.ImportFrom) and node.module == "base64" and node.level == 0:
-            for alias in node.names:
-                qualified = f"base64.{alias.name}"
-                if qualified in _TAINT_PRESERVING_DECODERS:
-                    bindings[alias.asname or alias.name] = qualified
-    return bindings
+    parts = list(ast.walk(condition))
+    if not any(isinstance(part, ast.Attribute) and part.attr in _PATH_RESOLVERS for part in parts):
+        return set()
+    return {part.id for part in parts if isinstance(part, ast.Name)}
 
 
-def _qualified_decoder(call_target: str | None, decoder_bindings: dict[str, str]) -> str | None:
-    """Rewrite a call target's first name through the file's base64 import bindings.
+def _text_parts(text: ast.expr) -> list[str | ast.expr]:
+    """Split text into the parts that the source writes out and the values it inserts.
 
     Args:
-        call_target: Bare or dotted call-target spelling, or None for a dynamic call.
-        decoder_bindings: Same-file names bound to ``base64`` or one of its decoders.
+        text: F-string, sum, ``%`` expression, ``.format()`` call or any other expression.
 
     Returns:
-        The qualified spelling when the first name is bound, otherwise the target unchanged.
+        Fixed text as strings and inserted values as expressions, in order. Neighbouring strings are joined and empty ones left out.
     """
-    if call_target is None:
-        return None
-    head, dot, rest = call_target.partition(".")
-    bound = decoder_bindings.get(head)
-    return call_target if bound is None else f"{bound}{dot}{rest}"
+    pieces: list[str | ast.expr]
+    match text:
+        case ast.Constant(value=str(fixed)):
+            pieces = [fixed]
+        case ast.FormattedValue(value=value):
+            pieces = _text_parts(value)
+        case ast.JoinedStr(values=values):
+            pieces = [piece for value in values for piece in _text_parts(value)]
+        case ast.BinOp(left=left, op=ast.Add(), right=right):
+            pieces = [*_text_parts(left), *_text_parts(right)]
+        case ast.BinOp(left=ast.Constant(value=str(template)), op=ast.Mod(), right=value):
+            pieces = _filled_template(_PERCENT_PLACEHOLDER.split(template), [value], text)
+        case ast.Call(func=ast.Attribute(value=ast.Constant(value=str(template)), attr="format"), args=values):
+            pieces = _filled_template(_BRACE_PLACEHOLDER.split(template), values, text)
+        case _:
+            return [text]
+    joined: list[str | ast.expr] = []
+    for piece in pieces:
+        last = joined[-1] if joined else None
+        if isinstance(piece, str) and isinstance(last, str):
+            joined[-1] = last + piece
+        elif piece != "":
+            joined.append(piece)
+    return joined
+
+
+def _filled_template(split: list[str | None], values: list[ast.expr], unknown: ast.expr) -> list[str | ast.expr]:
+    """Put positional values between the fixed parts of a template.
+
+    Args:
+        split: Fixed parts of the template, with the name or number of each placeholder between them.
+        values: Positional values that the template receives.
+        unknown: Expression that stands in for a value which the call does not show by position.
+
+    Returns:
+        Fixed parts and inserted values in the order of the finished text.
+    """
+    parts: list[str | ast.expr] = [split[0] or ""]
+    for position, (name, fixed) in enumerate(zip(split[1::2], split[2::2], strict=True)):
+        index = int(name) if name and name.isdecimal() else position
+        parts.append(values[index] if index < len(values) and (not name or name.isdecimal()) else unknown)
+        parts.append(fixed or "")
+    return parts
+
+
+def _compiled_patterns(module: ast.Module) -> dict[str, str]:
+    """Read the patterns a file compiles once under a name, such as ``_NAME = re.compile("[a-z]+")``.
+
+    Args:
+        module: Parsed file.
+
+    Returns:
+        Pattern text by name, for patterns written as a literal at module level.
+    """
+    found: dict[str, str] = {}
+    for stmt in module.body:
+        match stmt:
+            case ast.Assign(
+                targets=[ast.Name(id=name)], value=ast.Call(func=ast.Attribute(attr="compile"), args=[ast.Constant(value=str(pattern)), *_])
+            ):
+                found[name] = pattern
+    return found
+
+
+def _leaves(block: list[ast.stmt], within_loop: bool = False) -> bool:
+    """Tell whether running a block always ends the function, so nothing after it sees the block's names.
+
+    Args:
+        block: Statement list of a branch or handler; empty when the branch does not exist.
+        within_loop: Count ``continue`` and ``break`` too, which skip the rest of the enclosing block.
+
+    Returns:
+        True when the block's last statement returns, raises or calls ``abort`` or ``exit``.
+    """
+    last = block[-1] if block else None
+    if isinstance(last, ast.Expr) and isinstance(last.value, ast.Call):
+        return call_target_name(last.value) in _LEAVING_CALLS
+    return isinstance(last, ast.Return | ast.Raise) or within_loop and isinstance(last, ast.Continue | ast.Break)
 
 
 def _is_request_source(

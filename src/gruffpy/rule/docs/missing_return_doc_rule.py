@@ -1,11 +1,15 @@
 """``docs.missing-return-doc`` checks return descriptions on documented callables and tests.
 
 By default, ``everyCallable`` includes documented functions and methods even when they return ``None`` or omit a return annotation.
-For tests, the return requirement applies even before the first docstring is written.
-Overload stubs are always skipped. Turn ``everyCallable`` off to check only public callables annotated to return a value.
+A callable without a docstring belongs to ``docs.missing-function-docstring``, whose message already asks for the return.
+The exception is an undocumented test that also has parameters or exceptions to describe. It reports here from the start,
+because its first docstring may swap the missing-docstring finding for one other finding, but not for two.
+Overload stubs, constructors and destructors are always skipped.
+Turn ``everyCallable`` off to check only public callables annotated to return a value.
 """
 
 import ast
+import inspect
 import re
 
 from gruffpy.finding.confidence import Confidence
@@ -23,19 +27,36 @@ from gruffpy.rule.docs._helpers import (
     EVERY_CALLABLE_OPTION,
     every_callable_enabled,
     has_none_only_return,
+    has_raise_in_body,
     has_return_annotation,
     is_in_documentation_scope,
+    is_left_to_subclasses,
     is_property_setter_or_deleter,
     is_test_file,
+    never_returns,
     own_body_nodes,
     returns_value,
+    signature_param_names,
 )
 from gruffpy.rule.rule import Rule
 from gruffpy.rule.size._lines import parent_chain, qualified_symbol
 from gruffpy.rule.test_quality._test_quality_node_helper import iter_test_functions
-from gruffpy.rule.test_quality._test_quality_scope import TestScopeKind
 
 FunctionNode = ast.FunctionDef | ast.AsyncFunctionDef
+
+# Python fixes what these return, so a Returns entry would tell a reader nothing.
+_CONSTRUCTORS_AND_DESTRUCTORS = frozenset({"__init__", "__new__", "__del__"})
+# A result can open with markup or brackets, as in "Returns ``True`` when the file exists" or "Returns [] on any error".
+# The words before it matter, because "is_null() returns ``True``" describes another callable.
+_MARKED_RESULT = re.compile(
+    r"(?:^|[.:;,]\)?\s+|\b(?:and|or|it|this|this will|it will)\s+)(?:returns?|yields?)\s+[^\w\s]",
+    re.IGNORECASE,
+)
+# docstring_parser drops some written entries, such as ``Return: text`` or a ``:return:`` that follows a malformed field.
+_RESULT_FIELD = re.compile(
+    r"^[ \t]*(?::returns?(?:[ \t][^:\n]*)?:|(?:Returns?|Yields?):)[ \t]*(?:\n+[ \t]+)?\S",
+    re.MULTILINE,
+)
 
 
 class MissingReturnDocRule(Rule):
@@ -73,7 +94,7 @@ class MissingReturnDocRule(Rule):
             context: Rule context whose everyCallable option controls whether all documented callables are checked.
 
         Returns:
-            One finding per eligible callable missing return documentation, including a test with no docstring under everyCallable.
+            One finding per eligible callable missing return documentation. Under everyCallable, that includes some tests with no docstring.
             A Returns type hint or qualifying prose can satisfy the rule. Empty when the tree is absent or no function qualifies.
         """
         if unit.tree is None:
@@ -82,7 +103,7 @@ class MissingReturnDocRule(Rule):
         every_callable = every_callable_enabled(context, definition)
         tests = set()
         if every_callable and is_test_file(unit.file.display_path):
-            tests = {node for node, scope in iter_test_functions(unit) if scope.kind is not TestScopeKind.CONFTEST}
+            tests = {node for node, _scope in iter_test_functions(unit)}
         return [
             _missing_return_doc_finding(unit, definition, node, style)
             for node, style in _missing_return_doc_nodes(unit.tree, tests, every_callable=every_callable)
@@ -94,7 +115,7 @@ def _missing_return_doc_nodes(tree: ast.AST, tests: set[FunctionNode], *, every_
 
     Args:
         tree: Parsed module tree; ast.walk visits every function and async function in it, including methods and nested functions.
-        tests: Test declarations that require a return description even without a docstring.
+        tests: Test declarations, which can need a return description before they have a docstring.
         every_callable: Whether the rule's everyCallable option is on; passed to _missing_return_doc_style to widen which functions are in scope.
 
     Returns:
@@ -124,25 +145,56 @@ def _missing_return_doc_style(node: FunctionNode, properties: set[str], *, every
         node: Function or async function to inspect.
         properties: Decorator names that expose a documented value in this module.
         every_callable: Whether the rule's ``everyCallable`` option is on; passed to _should_skip_return_doc_check.
-        is_test: Whether a missing or blank docstring still needs a return finding on this declaration.
+        is_test: Whether the function is a test, which can need a return finding before it has a docstring.
 
     Returns:
-        The detected style for a missing return description, or UNKNOWN for a test without a nonblank docstring.
+        The detected style for a missing return description, or UNKNOWN for an undocumented test with parameters or exceptions to describe.
         None when the function is exempt, its docstring cannot be parsed, or its result is documented.
     """
     if _should_skip_return_doc_check(node, every_callable=every_callable):
         return None
     text = extract_docstring(node)
     if not text or not text.strip():
-        return DocstringStyle.UNKNOWN if is_test else None
+        return DocstringStyle.UNKNOWN if is_test and _needs_parameters_or_exceptions(node) else None
     parsed = parse_docstring(text)
     if parsed is None:
         return None
     if parsed.returns is not None and (parsed.returns.description or parsed.returns.type_hint):
         return None
-    if _has_prose_return_doc(node, parsed, properties):
+    if _has_unparsed_result(node, inspect.cleandoc(text)) or _has_prose_return_doc(node, parsed, properties):
         return None
     return parsed.style
+
+
+def _needs_parameters_or_exceptions(node: FunctionNode) -> bool:
+    """Check whether the first docstring of a test must cover more than its intent and result.
+
+    Args:
+        node: Test without a docstring.
+
+    Returns:
+        True when a docstring holding only a summary would get a finding for its parameters or its exceptions.
+    """
+    return has_raise_in_body(node) or any(not name.startswith("_") for name in signature_param_names(node))
+
+
+def _has_unparsed_result(node: FunctionNode, docstring: str) -> bool:
+    """Accept result descriptions that docstring_parser and the plain-prose check both miss.
+
+    Args:
+        node: Documented callable, whose annotation decides whether "never returns" describes it.
+        docstring: Docstring text without its common indentation.
+
+    Returns:
+        True for a dropped result field, a result that opens with markup, or a statement that a ``NoReturn`` callable never returns.
+    """
+    if _RESULT_FIELD.search(docstring):
+        return True
+    # Sample code is indented, and its ``return`` describes nothing. A blank line ends the sentence before it.
+    prose = " ".join(line or "." for line in docstring.splitlines() if not line[:1].isspace())
+    if _MARKED_RESULT.search(prose):
+        return True
+    return never_returns(node) and re.search(r"\b(?:never|not) returns?\b", prose, re.IGNORECASE) is not None
 
 
 def _has_prose_return_doc(node: FunctionNode, parsed: ParsedDocstring, properties: set[str]) -> bool:
@@ -234,15 +286,16 @@ def _should_skip_return_doc_check(node: FunctionNode, *, every_callable: bool) -
         every_callable: Whether documented private, unannotated and None-returning functions are also checked.
 
     Returns:
-        True for overload stubs in either mode.
+        True for overload stubs, constructors and destructors in either mode.
         With everyCallable off, also True for private names, property setters and deleters, and callables annotated -> None or not annotated.
         False when the definition must be checked for a return description.
     """
+    if node.name in _CONSTRUCTORS_AND_DESTRUCTORS or is_overload_stub(node):
+        return True
     if every_callable:
-        return is_overload_stub(node)
+        return False
     return (
-        is_overload_stub(node)
-        or not is_in_documentation_scope(node.name, every_callable=False)
+        not is_in_documentation_scope(node.name, every_callable=False)
         or is_property_setter_or_deleter(node)
         or has_none_only_return(node)
         or not has_return_annotation(node)
@@ -267,17 +320,23 @@ def _missing_return_doc_finding(
         Finding naming the callable and describing the missing return documentation, with its docstring style in metadata.
     """
     symbol = qualified_symbol(node, parent_chain(node))
-    result = "a non-None value"
+    problem = "returns a non-None value but no result description was recognized in its docstring"
     remediation = (
         "Describe the result's shape and meaning in prose or a Returns / :returns: section, including meaningful None, empty or sentinel outcomes."
     )
+    if node.returns is None and is_left_to_subclasses(node):
+        problem = "leaves its result to subclasses but no result description was recognized in its docstring"
+        remediation = "Describe what the methods that replace it return, or state that they return None."
+    elif never_returns(node):
+        problem = "never returns but its docstring does not say so"
+        remediation = "State that the callable never returns, and name the exception or exit that ends it."
     # A callable annotated -> None, or unannotated with no value return or yield, is asked to state None instead of describing a result.
-    if has_none_only_return(node) or (node.returns is None and not returns_value(node)):
-        result = "None"
+    elif has_none_only_return(node) or (node.returns is None and not returns_value(node)):
+        problem = "returns None but no result description was recognized in its docstring"
         remediation = "State that the callable returns None in prose or a Returns / :returns: section."
     return Finding(
         rule_id=definition.id,
-        message=f"Function {symbol!r} returns {result} but no result description was recognized in its docstring.",
+        message=f"Function {symbol!r} {problem}.",
         file_path=unit.file.display_path,
         line=node.lineno,
         severity=definition.default_severity,

@@ -101,14 +101,18 @@ def test_reversed_main_guard_is_clean():
     assert _analyse(src) == []
 
 
-def test_append_in_tests_directory_is_clean():
-    """Report nothing for a module-level append in a file under tests.
+@pytest.mark.parametrize("display_path", ["tests/helpers.py", "test/base/helpers.py", "benchmarks/part15/test_safety.py"])
+def test_append_in_test_code_is_clean(display_path):
+    """Report nothing for a module-level append in a file that a test folder or a test file name marks as test code.
+
+    Args:
+        display_path: Project-relative path of the test code.
 
     Returns:
-        None after asserting the append in tests/helpers.py produces no findings.
+        None after asserting the append produces no findings.
     """
     src = 'import sys\n\nsys.path.append("/helpers")\n'
-    assert _analyse(src, display_path="tests/helpers.py") == []
+    assert _analyse(src, display_path=display_path) == []
 
 
 def test_conftest_is_clean():
@@ -171,8 +175,9 @@ _SIBLING_IMPORT_SCRIPT = (
         (_SIBLING_IMPORT_SCRIPT, "scripts/eval-role-heuristic.py"),
         (_SIBLING_IMPORT_SCRIPT, "bin/eval_role_heuristic.py"),
         (_SIBLING_IMPORT_SCRIPT, "tools/release/eval_role_heuristic.py"),
+        (_SIBLING_IMPORT_SCRIPT, "noxfile.py"),
     ],
-    ids=["main-guard-anywhere", "shebang", "scripts-directory", "bin-directory", "tools-directory"],
+    ids=["main-guard-anywhere", "shebang", "scripts-directory", "bin-directory", "tools-directory", "nox-sessions"],
 )
 def test_top_level_insert_in_a_standalone_script_is_clean(source: str, display_path: str) -> None:
     """Exempt top-level inserts in scripts recognized by a main guard, shebang or script directory.
@@ -185,6 +190,21 @@ def test_top_level_insert_in_a_standalone_script_is_clean(source: str, display_p
         None. Asserts that each standalone script case produces no findings.
     """
     assert _analyse(source, display_path=display_path) == []
+
+
+def test_sphinx_configuration_may_change_the_path_at_top_level():
+    """Exempt the top level of a Sphinx ``conf.py``, which Sphinx runs by itself, but not a package module of the same name.
+
+    Returns:
+        None. Checks the Sphinx file, a function inside it, and a ``conf.py`` without Sphinx's ``extensions``.
+    """
+    insert = 'import sys\n\nsys.path.insert(0, "..")\n'
+    extensions = 'extensions = ["sphinx.ext.autodoc"]\n'
+    nested = 'import sys\n\nextensions = []\n\n\ndef setup(app):\n    sys.path.insert(0, "..")\n'
+    assert _analyse(insert + extensions, display_path="docs/conf.py") == []
+    assert [finding.line for finding in _analyse(nested, display_path="docs/conf.py")] == [7]
+    assert len(_analyse(insert, display_path="src/app/conf.py")) == 1
+    assert len(_analyse(insert + extensions, display_path="src/app/settings.py")) == 1
 
 
 def test_top_level_insert_in_an_importable_module_still_fires():

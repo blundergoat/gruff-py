@@ -2,7 +2,7 @@
 
 Fires on GitHub Actions workflow files whose ``run:`` scripts pipe a network
 download straight into a shell interpreter (``curl ... | bash``, ``wget ... |
-sh``). The fetched script is unverified and can change between runs, so a
+sh``, ``bash <(curl ...)``). The fetched script is unverified and can change between runs, so a
 reviewer cannot vouch for what executes on the runner.
 """
 
@@ -20,9 +20,10 @@ from gruffpy.rule.rule import SourceTextRule
 from gruffpy.rule.security._github_actions_helper import is_workflow_file, source_line
 from gruffpy.rule.security._security_metadata import finding_security_metadata
 
+_SHELL = r"(?:bash|sh|zsh|dash|ksh|ash)\b"
 _REMOTE_SHELL_RE = re.compile(
-    r"(?:curl|wget)\b[^\n|]*\|\s*(?:sudo\s+)?(?:bash|sh|zsh|dash|ksh|ash)\b",
-    re.MULTILINE,
+    # A backslash carries the command over to the next line, and sudo takes options such as -E.
+    rf"(?:curl|wget)\b(?:(?!(?:curl|wget)\b)[^\n|\\]|\\\n?)*+\|\s*(?:sudo\s+(?:-\S+\s+)*)?{_SHELL}|{_SHELL}\s+<\(\s*(?:curl|wget)\b",
 )
 
 

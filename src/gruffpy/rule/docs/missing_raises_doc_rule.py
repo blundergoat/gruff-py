@@ -5,6 +5,7 @@ Only explicit raises that can escape the call need documentation. Nested functio
 """
 
 import ast
+import re
 
 from gruffpy.finding.confidence import Confidence
 from gruffpy.finding.finding import Finding
@@ -13,7 +14,7 @@ from gruffpy.finding.rule_tier import RuleTier
 from gruffpy.finding.severity import Severity
 from gruffpy.parser.analysis_unit import AnalysisUnit
 from gruffpy.parser.node_index import walk_nodes
-from gruffpy.rule._python_dynamism import is_overload_stub
+from gruffpy.rule._python_dynamism import _decorator_name, is_overload_stub
 from gruffpy.rule.context import RuleContext
 from gruffpy.rule.definition import RuleDefinition
 from gruffpy.rule.docs._docstring_parser import DocstringStyle, extract_docstring, parse_docstring
@@ -23,6 +24,7 @@ from gruffpy.rule.docs._helpers import (
     has_raise_in_body,
     is_in_documentation_scope,
     is_property_setter_or_deleter,
+    own_body_nodes,
 )
 from gruffpy.rule.rule import Rule
 from gruffpy.rule.size._lines import parent_chain, qualified_symbol
@@ -118,9 +120,41 @@ def _missing_raises_doc_style(node: FunctionNode, *, every_callable: bool) -> Do
     if text is None:
         return None
     parsed = parse_docstring(text)
-    if parsed is None or parsed.raises:
+    if parsed is None or parsed.raises or _prose_names_every_raise(node, text):
         return None
     return parsed.style
+
+
+def _prose_names_every_raise(node: FunctionNode, docstring: str) -> bool:
+    """Accept sentences such as ``Raise ValueError if the port is negative.`` in place of a Raises section.
+
+    Args:
+        node: Function whose own raise statements supply the exception names. A bare ``raise`` names none.
+        docstring: Raw docstring text.
+
+    Returns:
+        True when the function raises at least one named exception and the prose ties each of them to a form of ``raise``.
+    """
+    raised = {_exception_name(child.exc) for child in own_body_nodes(node) if isinstance(child, ast.Raise) and child.exc is not None}
+    prose = " ".join(docstring.split())
+    return bool(raised) and all(
+        # ``raise ValueError(...)`` in sample code is not a sentence about this function.
+        name and re.search(rf"\b[Rr]ais(?:e|es|ing)\b.{{0,120}}?\b{re.escape(name)}\b(?!\()|\b{re.escape(name)}\b.{{0,60}}?\braised\b", prose)
+        for name in raised
+    )
+
+
+def _exception_name(raised: ast.expr) -> str:
+    """Name the class in ``raise Error``, ``raise Error(...)`` or ``raise module.Error(...)``.
+
+    Args:
+        raised: Expression after the ``raise`` keyword.
+
+    Returns:
+        Final class name; empty when the statement raises a variable or another expression, which prose cannot name.
+    """
+    name = _decorator_name(raised).split(".")[-1]
+    return name if name[:1].isupper() else ""
 
 
 def _should_skip_raises_doc_check(node: FunctionNode, *, every_callable: bool) -> bool:

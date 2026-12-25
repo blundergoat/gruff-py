@@ -1,6 +1,6 @@
 ---
 category: rules
-last_reviewed: 2026-12-10
+last_reviewed: 2026-12-25
 ---
 
 ## Footgun: `RuleDefinition.description` is a short label, not sentence-level prose
@@ -167,10 +167,17 @@ kept request data through `base64.b64decode` but not through
 `pickle.loads(b64decode(request.form[...]))` stopped reporting. This time the
 miss was a false negative on an unsafe load.
 `src/gruffpy/rule/security/_security_taint_helper.py` (search:
-`_base64_decoder_bindings`) now resolves those bindings once per file.
+`_TAINT_PRESERVING_CALLS`) now resolves those bindings once per file.
+
+The eighth incident was the other way round, found by the integration tests on
+2026-12-25 before the change was applied. Three security rules had learned to
+follow imports and then missed `requests.get(..., verify=False)`,
+`tempfile.mktemp()` and `ssl.PROTOCOL_TLSv1` in a file without the import line.
+The written-out name must keep counting beside the imported one.
 
 When matching a shape for an exemption or safe guard, enumerate equivalent
-spellings up front: aliases and direct imports, Boolean conjunctions,
+spellings up front: aliases, direct imports and the written-out name without an
+import, Boolean conjunctions,
 `Optional`/`Union` wrappers, prefix and suffix filename conventions, attribute
 and bare-name references, and modifier predicates that change safety. Add one
 focused fixture for each supported spelling and rerun the real source that
@@ -259,30 +266,24 @@ coverage lived in
 `test_project_global_store_before_a_later_load_hides_the_import` and
 `test_project_global_store_does_not_reach_a_module_level_load`).
 
-## Footgun: Six separate test-path helpers disagree across rules (and `naming.identifier-quality` skips none)
+## Footgun: Separate test-path checks disagree across rules
 
 **Status:** active | **Created:** 2026-11-25 | **Evidence:** ACTUAL_MEASURED
-**Decision changed:** Open each rule's own test-path predicate before assuming test files are skipped consistently across `test/`, `testing/test_*.py`, `*_test.py`, or `conftest.py`.
+**Decision changed:** Open each rule's own test-path check before assuming test files are skipped consistently across `test/`, `testing/test_*.py`, `*_test.py`, or `conftest.py`.
 **Trigger phase:** READ
 **Caught at:** VERIFY
 **hallucination-risk:** high
 
-**Prevention:** Before editing or auditing any test-path exemption, inspect the rule's own helper instead of assuming it shares `is_built_in_test_path` or `docs._helpers.is_test_file`. Exercise `tests/`, singular `test/`, `testing/test_*.py`, `*_test.py`, and `conftest.py` in focused fixtures whenever changing test-path logic.
+**Prevention:** Call one of the two shared checks instead of copying one into a rule. Exercise `tests/`, singular `test/`, `testing/test_*.py`, `*_test.py`, `conftest.py` and `examples/` in focused fixtures whenever changing test-path logic.
 
-Six separate helpers currently define "test file" differently across `src/gruffpy/`: `src/gruffpy/suppression/sensitive_exclusion_filter.py` (search: `def is_built_in_test_path`) matches the family list case-insensitively at any depth; `src/gruffpy/rule/docs/_helpers.py` (search: `def is_test_file`) matches `tests/` plus root-only `test_*.py`; `src/gruffpy/rule/naming/short_variable_rule.py` (search: `def _is_test_file`) and `src/gruffpy/rule/naming/abbreviation_rule.py` (search: `def _is_test_file`) match `test`/`tests` plus root-only `test_*.py`; `src/gruffpy/rule/naming/test_naming_consistency_rule.py` (search: `def _is_test_file`) keeps its own copy; and `src/gruffpy/rule/waste/empty_function_rule.py` (search: `def _is_test_path`) is case-sensitive and skips `tests/` and `test_*` only. Meanwhile, `src/gruffpy/rule/naming/identifier_quality_rule.py` (search: `class IdentifierQualityRule`) skips no test paths at all.
+The two shared checks differ on purpose:
 
-Measured on 2026-11-25 against the external Python corpus: `pytest` stores its suite under `testing/test_*.py`, causing `docs.missing-function-docstring` to emit `3,834` warnings versus `10` advisories; across `fastapi`, `django`, `sqlalchemy`, and `pytest`, `1,646` of `1,701` (`96.8%`) `naming.identifier-quality` warnings fired inside test files (`foo`, `FooBaseModel`, `Thing`).
+- `src/gruffpy/rule/docs/_helpers.py` (search: `def is_test_file`) matches `test`, `tests` and `testing` folders, and `test_*.py` or `*_test.py` files at any depth. The documentation, naming, size and `waste.empty-function` rules use it.
+- `src/gruffpy/suppression/sensitive_exclusion_filter.py` (search: `def is_built_in_test_path`) is the family contract's class. It also matches `examples/` and `fixtures/`, but not a `testing/` folder. The security and sensitive-data rules use it, and so does `complexity.cyclomatic`.
 
-## Footgun: `docs.todo-density` scans raw text with no minimum marker floor
+Four rules still have a check of their own. `src/gruffpy/rule/naming/test_naming_consistency_rule.py` (search: `def _is_test_file`) and `src/gruffpy/rule/dead_code/exported_but_unreferenced_rule.py` (search: `def _is_test_unit`) accept no folder name but `tests`. `src/gruffpy/rule/test_quality/setup_bloat_rule.py` (search: `def _is_test_setup_path`) adds `conftest.py`, and `src/gruffpy/rule/test_quality/no_assertions_rule.py` (search: `_DEFAULT_PYTHON_FILES`) follows pytest's own file patterns.
 
-**Status:** active | **Created:** 2026-11-25 | **Evidence:** ACTUAL_MEASURED
-**Decision changed:** Check marker count, file length, and comment-versus-string context before treating a `docs.todo-density` error as genuine TODO sprawl, and never assume the rule tokenizes comments only.
-**Trigger phase:** READ
-**Caught at:** VERIFY
-
-**Prevention:** When modifying `docs.todo-density` or writing short Python files or test fixtures that mention `TODO`, `FIXME`, `HACK`, `XXX`, or `BUG`, account for raw-source matching across strings and identifiers and for the missing minimum-count floor. Keep self-check fixtures free of those tokens unless explicitly exercising the rule.
-
-`src/gruffpy/rule/docs/todo_density_rule.py` (search: `_MARKER_PATTERN`) runs a regex over raw `unit.source` and compares `marker_count * 1000 / max(1, line_count)` against the default threshold of `10` at `Severity.ERROR`. With no minimum marker floor, a single `TODO` or `BUG` token anywhere in a file shorter than 100 lines exceeds `10/1000` and emits an `error`. Measured on 2026-11-25 on external repositories: single-marker files in `django` (`49` lines, density `20.41`; `68` lines, density `14.71`) and `sqlalchemy` (`97` lines, density `10.31`) each triggered a hard `error`. The rule's exemption list (`_RULE_DEFINITION_FILE_SUFFIXES`) also still names retired `gruffpy/rule/waste/commented_out_code_rule.py`.
+Copies drift. Commit `e18f596` widened `is_test_file` on 2026-11-26, but three rules kept their private copies. Measured on 2026-12-24 on 12 external projects, `naming.short-variable` and `naming.abbreviation` reported 917 names in test code that the documentation rules already recognised, 910 of them in the `testing/` folders of pytest and sqlalchemy. The three copies are gone.
 
 ## Footgun: Banded rules must not interpolate `threshold_match.severity` into finding messages
 
@@ -330,7 +331,7 @@ Regression coverage: `tests/unit/parser/test_python_parser.py` (search: `def tes
 **Trigger phase:** ACT
 **Caught at:** VERIFY
 
-`_unexplained_directive` in `src/gruffpy/rule/docs/ignore_directive_reason_rule.py` (search: `for pattern in _DIRECTIVE_PATTERNS`) tries the patterns in tuple order and returns on the first one that matches the comment. It judges that comment's reason and never tries a later pattern, so a pattern's position decides which comment is judged.
+`_unexplained_directive` in `src/gruffpy/rule/docs/ignore_directive_reason_rule.py` (search: `for pattern in _DIRECTIVE_PATTERNS`) tries the patterns in tuple order and returns on the first one that matches the comment. It judges that comment's reason and never tries a later pattern, so a pattern's position decides which comment is judged. The one exception is `noqa: E501`, which needs no reason: there the next pattern is tried (search: `_LINE_LENGTH_IGNORE.fullmatch`).
 
 On 2026-12-06 a pattern for ty's ignore comment was first placed after the pyright pattern, ahead of the `pragma: no cover` pattern and the pattern for gruff's own disable comment. A line with an explained ty comment followed by an unexplained `# pragma: no cover` reported the pragma at commit `3b8eaf0` and reported nothing with the new pattern in place. The ty comment matched first, its reason was accepted, and the pragma was never judged. The rule's 24 tests and the full gate passed. Only a run of the rule with and without the pattern on mixed comments showed the lost finding.
 
@@ -349,9 +350,44 @@ A comment of about 9,984 to 9,986 `+a` terms was reported serially and not with 
 The serial bound itself moves with the caller: 9989 under Click's test runner. On Python 3.11 the parse counts against the Python limit, and workers matched exactly.
 
 Do not add a rule that parses unbounded text from a file, such as comments, strings or docstrings, without bounding that text first.
+`waste.empty-function` does this: it takes a comment of more than 500 characters for prose (`src/gruffpy/rule/waste/empty_function_rule.py`, search: `_LONGEST_CODE_COMMENT`).
 Text inside the parsed tree is safe: the parser's 320-level guard (`src/gruffpy/parser/python_parser.py`, search: `MAX_SYNTAX_TREE_DEPTH = 320`) keeps it far below the bound.
 
+## Footgun: a pattern with neighbouring whitespace matches can stall a scan on a run of spaces
+
+**Status:** active | **Created:** 2026-12-25 | **Evidence:** ACTUAL_MEASURED
+**Decision changed:** Time every new pattern that reads docstrings or comments on 2,000 spaces before trusting its tests.
+**Trigger phase:** ACT
+**Caught at:** VERIFY
+
+**Prevention:** Start each part of a pattern with a character that the part before it cannot match, so a run of spaces can be split in only one way.
+
+In `0.8.0`, `_TYPED_SPHINX_PARAM` in `src/gruffpy/rule/docs/_docstring_parser.py` read a Sphinx type with `[ \t]+([^:\n]+?)[ \t]+`. All three parts accept a space. On 2026-12-25 it was still searching after 12 seconds when 2,000 spaces followed `:param`. Two new patterns had a milder form of the same fault, although the full gate passed. The parser now matches the type word by word. That takes no measurable time, and both versions agreed on 5,420 docstrings from 12 external projects.
+
+`tests/unit/rule/docs/test_docstring_parser.py` (search: `def test_many_spaces_after_a_sphinx_field_do_not_stall_the_scan`) covers only the parser's pattern.
+
+## Footgun: one Python file that does not parse makes a full scan partial
+
+**Status:** active | **Created:** 2026-12-25 | **Evidence:** ACTUAL_MEASURED
+**Decision changed:** Before a rule reports less when `scan_scope` is not `full-project`, scan a project that holds a broken test file, and use `has_unparsed_files` if the findings vanish.
+**Trigger phase:** ACT
+**Caught at:** VERIFY
+
+`_resolve_scan_scope` in `src/gruffpy/analysis/runner.py` (search: `return "partial-scope" if _has_unparsed_files(units) else scope`) gives a hook run and a full scan with one unparsable file the same label.
+On 2026-12-25 `waste.empty-function` was changed to skip methods in partial scans, because a hook cannot see every subclass. All tests passed, but 240 findings vanished from full scans of 8 of 43 public projects. Django and SQLAlchemy keep broken files as test input.
+A project rule cannot see the cause itself, because it receives only the files that parsed (`src/gruffpy/rule/registry.py`, search: `def _project_units`).
+
+Regression coverage: `tests/unit/rule/waste/test_empty_class_and_function.py` (search: `def test_partial_scan_leaves_methods_to_the_full_scan`).
+
 ## Resolved Entries
+
+## Footgun: `docs.todo-density` scans raw text with no minimum marker floor
+
+**Status:** resolved | **Created:** 2026-11-25 | **Resolved:** 2026-12-25 | **Evidence:** ACTUAL_MEASURED
+
+Resolved in two steps. `0.8.0` counts markers in Python comments only, and the rule now needs three of them (`src/gruffpy/rule/docs/todo_density_rule.py`, search: `_MINIMUM_MARKERS = 3`).
+
+The rule used to search the raw source with no minimum count. A single `TODO` or `BUG` token anywhere in a file shorter than 100 lines exceeded the default limit of 10 per 1,000 lines and emitted an `error`. Measured on 2026-11-25 on external repositories: single-marker files in `django` (`49` lines, density `20.41`; `68` lines, density `14.71`) and `sqlalchemy` (`97` lines, density `10.31`) each triggered a hard `error`.
 
 ## Footgun: a weak-key scope cache kept discarded syntax trees alive
 

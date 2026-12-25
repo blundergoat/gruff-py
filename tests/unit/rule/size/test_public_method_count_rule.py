@@ -9,21 +9,22 @@ from gruffpy.rule.size.public_method_count_rule import PublicMethodCountRule
 from gruffpy.source.source_file import SourceFile
 
 
-def _make_unit(source: str) -> AnalysisUnit:
-    """Parse source, link every non-root AST node to its parent and wrap it as an analysis unit for x.py.
+def _make_unit(source: str, display_path: str = "x.py") -> AnalysisUnit:
+    """Parse source, link every non-root AST node to its parent and wrap it as an analysis unit.
 
     Args:
         source: Python source to parse.
+        display_path: Path the unit displays.
 
     Returns:
-        A unit for x.py whose AST nodes carry parent links. Shared AST operator and context nodes retain the last assigned parent.
+        A unit at display_path whose AST nodes carry parent links. Shared AST operator and context nodes retain the last assigned parent.
         This can overwrite parent links visible in previously parsed trees.
     """
     tree = ast.parse(source)
     for parent in ast.walk(tree):
         for child in ast.iter_child_nodes(parent):
             child.parent = parent  # type: ignore[attr-defined]  # Match the parser's dynamically added parent links.
-    file = SourceFile(absolute_path="/x.py", display_path="x.py", type="python")
+    file = SourceFile(absolute_path=f"/{display_path}", display_path=display_path, type="python")
     return AnalysisUnit(file=file, source=source, tree=tree)
 
 
@@ -141,3 +142,15 @@ def test_pydantic_basemodel_subclass_is_exempt():
     body = "\n".join(f"    def m{i}(self):\n        return {i}" for i in range(20))
     source = f"from pydantic import BaseModel\nclass S(BaseModel):\n{body}\n"
     assert PublicMethodCountRule().analyse(_make_unit(source), _ctx()) == []
+
+
+def test_test_class_with_a_project_named_base_is_exempt_only_in_test_files():
+    """Recognise a test class by its ``test*`` methods when neither its name nor its base says so, but only in a test file.
+
+    Returns:
+        None. Asserts that the same class is exempt under tests/ and reported in production code.
+    """
+    methods = "\n".join(f"    def test_a{i}(self):\n        return {i}" for i in range(20))
+    source = f"class QueryBehaviour(FixtureBase):\n{methods}\n"
+    assert PublicMethodCountRule().analyse(_make_unit(source, "tests/orm/queries.py"), _ctx()) == []
+    assert len(PublicMethodCountRule().analyse(_make_unit(source, "src/orm/queries.py"), _ctx())) == 1

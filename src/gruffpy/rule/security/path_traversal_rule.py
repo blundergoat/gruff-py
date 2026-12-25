@@ -16,13 +16,14 @@ Recognised sinks (file gated to web-framework imports):
 - ``os.remove(<path>)``, ``os.unlink(<path>)`` - first argument.
 - ``shutil.copyfile/copy/copy2/move/rename(<src>, ...)`` - source argument.
 - ``pathlib.Path(<path>).read_text/read_bytes/write_text/write_bytes/open(...)``
-  - chained shape; the rule inspects the path passed to ``Path(...)``.
+  - chained shape; the rule inspects the parts passed to ``Path(...)`` or joined with ``/``.
 
 Recognised sanitisers (their return values are treated as untainted):
 
 - ``secure_filename`` (Werkzeug) - strips ``..``, absolute prefixes, and
   separators.
 - ``os.path.basename`` - strips any directory component.
+- ``.name`` of a Django upload - Django keeps only its last component.
 
 The assigned-then-called form (``p = Path(tainted); p.read_text()``)
 requires Path-aware identifier propagation and is out of scope for v1.
@@ -107,73 +108,40 @@ class PathTraversalRule(Rule):
         """
         if unit.tree is None or not any(needle in unit.source for needle in _SOURCE_NEEDLES):
             return []
-        if not (frameworks_in_use(unit.tree) & _FRAMEWORK_GATE):
+        frameworks = frameworks_in_use(unit.tree) & _FRAMEWORK_GATE
+        if not frameworks:
             return []
-        taint_map = TaintAnalyser(_PATH_TRAVERSAL_SANITISERS).analyse_tree(unit.tree)
+        taint_map = TaintAnalyser(_PATH_TRAVERSAL_SANITISERS | ({"name"} if "django" in frameworks else set())).analyse_tree(unit.tree)
         definition = self.definition()
         findings: list[Finding] = []
         for node in walk_nodes(unit.tree):
             if not isinstance(node, ast.Call):
                 continue
-            path_arg = _path_sink_argument(node)
-            if path_arg is None or not taint_map.is_tainted(path_arg):
+            if not any(taint_map.is_tainted(part) for part in _path_sink_parts(node)):
                 continue
             findings.append(_build_finding(definition, unit, node))
         return findings
 
 
-def _path_sink_argument(call: ast.Call) -> ast.expr | None:
-    """Select the path expression to query in the taint map for a supported file call.
-
-    For a recognized chained call, use the constructor's first positional argument.
-    Direct sinks use the outer call's first positional argument.
+def _path_sink_parts(call: ast.Call) -> list[ast.expr]:
+    """Select the path expressions to query in the taint map for a supported file call.
 
     Args:
         call: Call expression to inspect for a supported direct or chained sink shape.
 
     Returns:
-        The first path argument, or None when the target shape or required argument is absent.
+        The first argument of a direct file call, or every part of a chained path.
+        Empty when the target shape or the argument is absent.
     """
-    if _is_path_chained_sink(call):
-        assert isinstance(call.func, ast.Attribute)  # noqa: S101  # narrowed by helper
-        receiver = call.func.value
-        if isinstance(receiver, ast.Call) and receiver.args:
-            return receiver.args[0]
-        return None
-    target = call_target_name(call)
-    if target is None or not call.args:
-        return None
-    parts = target.split(".")
-    leaf = parts[-1]
-    if leaf == "open" and len(parts) == 1:
-        return call.args[0]
-    if leaf in _OS_REMOVE_LEAVES and parts[0] == "os":
-        return call.args[0]
-    if leaf in _SHUTIL_SOURCE_LEAVES and parts[0] == "shutil":
-        return call.args[0]
-    return None
-
-
-def _is_path_chained_sink(call: ast.Call) -> bool:
-    """Recognize a supported file method on a call whose target ends in a recognized pathlib constructor name.
-
-    Args:
-        call: Call to check for a supported method and constructor-name suffix.
-
-    Returns:
-        True for the chained syntactic shape, without resolving imports or checking constructor arguments.
-    """
-    if not isinstance(call.func, ast.Attribute):
-        return False
-    if call.func.attr not in _PATH_READ_WRITE_LEAVES:
-        return False
-    receiver = call.func.value
-    if not isinstance(receiver, ast.Call):
-        return False
-    receiver_target = call_target_name(receiver)
-    if receiver_target is None:
-        return False
-    return receiver_target.split(".")[-1] in _PATH_CONSTRUCTORS
+    root, _, leaf = (call_target_name(call) or "").partition(".")
+    if root == "open" and not leaf or root == "os" and leaf in _OS_REMOVE_LEAVES or root == "shutil" and leaf in _SHUTIL_SOURCE_LEAVES:
+        return call.args[:1]
+    match call.func:
+        case ast.Attribute(value=ast.BinOp(op=ast.Div()) as joined, attr=method) if method in _PATH_READ_WRITE_LEAVES:
+            return [joined]
+        case ast.Attribute(value=ast.Call(args=parts) as built, attr=method) if method in _PATH_READ_WRITE_LEAVES:
+            return parts if (call_target_name(built) or "").split(".")[-1] in _PATH_CONSTRUCTORS else []
+    return []
 
 
 def _build_finding(

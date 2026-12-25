@@ -1,3 +1,7 @@
+from textwrap import indent
+
+import pytest
+
 from gruffpy.rule.docs.missing_param_doc_rule import MissingParamDocRule
 from tests.unit.rule.docs._helpers import default_ctx, every_callable_ctx, make_unit
 
@@ -111,3 +115,87 @@ def test_entry_without_description_counts_only_without_every_callable():
         assert MissingParamDocRule().analyse(make_unit(src), every_callable_ctx(MissingParamDocRule.ID, enabled=False)) == []
         findings = MissingParamDocRule().analyse(make_unit(src), every_callable_ctx(MissingParamDocRule.ID))
         assert [f.metadata["parameters"] for f in findings] == [["x"]]
+
+
+def test_parameters_documented_in_the_signature_or_a_list_count():
+    """Accept ``Annotated[..., Doc("text")]``, a bulleted entry and a name with indented text, but not a bare annotation or sample code.
+
+    Returns:
+        None. Checks that only the undescribed parameters are named.
+    """
+    source = '''def send(
+    url: Annotated[str, Doc("Where to send it.")],
+    method: Annotated[str, Query()],
+    sender: object,
+    weak: bool,
+    name: str,
+    **extra: Annotated[object, Doc("Sent as form fields.")],
+):
+    """Send a request.
+
+    * sender: who sends it.
+
+    weak
+        Whether to keep only a weak reference.
+
+    ```
+    class Item:
+        name: str
+    ```
+    """
+'''
+    [finding] = MissingParamDocRule().analyse(make_unit(source), default_ctx())
+    assert finding.metadata["parameters"] == ["method", "name"]
+
+
+@pytest.mark.parametrize(
+    ("signature", "comment"),
+    [
+        ("*args, **kwargs", "Args:\n    *args: Passed to the callback.\n    **kwargs: Passed to the callback."),
+        ("real, imag", "Keyword arguments:\nreal -- the real part (default 0.0)\nimag -- the imaginary part (default 0.0)"),
+        ("state", "Parameters:\n    state - the initial state. Changed in-place."),
+        ("strict", ":param bool strict - if True, return the number of errors.\n\n:return number of errors."),
+        ("text, version", "Args:\n    text: Text to split.\n    a line without its colon\n    version (str): Unicode version."),
+        ("commit, branch", "`commit` / `branch`: captured once per run."),
+    ],
+    ids=["variadic", "PEP 257", "dash", "field with a dash", "beside a malformed line", "marked-up names"],
+)
+def test_entries_the_parsing_library_drops_still_count(signature: str, comment: str) -> None:
+    """Accept a described parameter whichever of the common forms its entry takes.
+
+    Args:
+        signature: Parameters of the documented function.
+        comment: Docstring body after the summary.
+
+    Returns:
+        None. Checks that nothing is reported.
+    """
+    source = f'def f({signature}):\n    """Summary.\n\n{indent(comment, "    ")}\n    """\n'
+    assert MissingParamDocRule().analyse(make_unit(source), default_ctx()) == []
+
+
+@pytest.mark.parametrize(
+    "comment",
+    [
+        "Subtract, giving\nx - y",
+        "Parameters\n----------\nx : int\ny : int",
+        "Route it::\n\n    x('<y:x>', serve, {})\n    y('<x:y>', serve, {})",
+        "Args:\n    x:\n    y:",
+        "Returns:\n    x: first half of the result.\n    y: second half of the result.",
+        "Examples:\n    x: str = 'the first word'\n    y: str = 'the second word'",
+        "Returns\n-------\nx\n    First half of the result.\ny\n    Second half of the result.",
+    ],
+    ids=["arithmetic", "NumPy types only", "sample call", "no descriptions", "parts of the result", "sample code", "NumPy result"],
+)
+def test_text_that_only_resembles_an_entry_does_not_count(comment: str) -> None:
+    """Keep asking for both parameters when the docstring names them without describing them.
+
+    Args:
+        comment: Docstring body after the summary.
+
+    Returns:
+        None. Checks the names in the single finding.
+    """
+    source = f'def f(x, y):\n    """Summary.\n\n{indent(comment, "    ")}\n    """\n'
+    [finding] = MissingParamDocRule().analyse(make_unit(source), default_ctx())
+    assert finding.metadata["parameters"] == ["x", "y"]

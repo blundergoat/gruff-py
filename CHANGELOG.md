@@ -4,6 +4,81 @@ All notable changes to `gruff-py`, in [Keep a Changelog](https://keepachangelog.
 
 ## [Unreleased]
 
+### Changed
+
+- `security.xxe` reports the standard library's XML parsers only in files that turn on `feature_external_ges`. Without it, those parsers ignore external entities.
+  The rule still reports lxml calls, unless you pass a parser created with `resolve_entities=False`.
+- `dead-code.unused-private-attribute` counts reads in every scanned file, names written as strings, and names that an f-string builds for `getattr`.
+  It also accepts assignments to a property, or to a class attribute built by a call, because these run code.
+  Hooks and other scans of selected files now check only `__name` attributes, because they cannot see every read.
+- Documentation, naming and empty-function findings no longer appear in a file whose header says that a tool generated it.
+  Every other rule still checks that file. A header does not count if it credits an AI assistant or says that somebody edited the file by hand.
+- `waste.empty-function` accepts a method that a scanned subclass implements, and a body with a comment that says why it is empty.
+  It also accepts a docstring that says the function does nothing or exists to be overridden, and names such as `noop` or `NullHandler`.
+  A comment or docstring that says work remains, such as `# Implement this method`, does not count as a reason.
+  In test files it reports only empty tests. Hooks and other scans of selected files now skip other empty methods, because they cannot see every subclass.
+- `security.silent-except` also reports a broad handler that only continues the loop. A comment inside the handler or on its `except` line can explain it.
+- `waste.unreachable-code` also finds code after an `if`, `try`, `match` or endless loop that never lets the code below it run.
+- `test-quality.trivial-assertion` also reads unittest calls such as `self.assertTrue(True)`, and `assert (value, "message")`.
+  It accepts an `assert False` that a test uses only to raise an exception for its handler.
+  It accepts `assert False` where the test must not get to, unless a broad handler hides the failure.
+- `size.attribute-count` leaves out class constants written in capitals, and `size.parameter-count` skips `@overload` declarations.
+- A test without a docstring now gets one documentation finding instead of two, unless it has parameters or raises an exception.
+- A blank docstring now counts as a missing one.
+- `naming.identifier-quality` skips test files.
+- `docs.ignore-directive-reason` accepts `# noqa: E501` without a reason, and a reason in the comment directly above the line.
+- `docs.todo-density` reports a file only when it has at least three markers.
+- If you use a baseline, some accepted findings can come back as new. Most are `docs.ignore-directive-reason` where a line has `noqa: E501` and a second ignore,
+  or `security.weak-crypto` for passwords, whose message changed. Review them, then run `analyse --generate-baseline`.
+
+### Fixed
+
+- `docs.missing-return-doc` no longer checks constructors and destructors, and accepts more ways to describe a result, such as `Return: text`.
+  It gives its own advice for functions that never return and for methods left to subclasses.
+- `docs.missing-function-docstring` also asks for the result, so writing the docstring no longer leads to a second finding. It skips stubs under `TYPE_CHECKING`.
+- `docs.missing-param-doc` and `docs.stale-param-doc` read bulleted entries, names with an escape or a default value, and several names in one entry.
+  `docs.missing-param-doc` also reads `Annotated[..., Doc("...")]`, and so does `docs.missing-function-docstring` for constructors.
+- A docstring line that starts with a Sphinx role, such as ``:class:`Plugin` ``, no longer hides the `Args:` section below it.
+- `docs.missing-raises-doc` accepts a sentence that names every raised exception, and skips methods that only raise `NotImplementedError`.
+- `docs.missing-class-docstring` skips nested `Meta` classes and Django migrations.
+- `docs.dataclass-attributes` accepts comments beside the fields, `:param` entries, typed `:ivar` entries and prose that names the fields.
+  It no longer counts class attributes without a type as fields.
+- `naming.short-variable` and `naming.identifier-quality` report a name once per function, class or module.
+- `naming.short-variable` and `naming.abbreviation` skip `testing/` folders and `test_*.py` or `*_test.py` files in any folder.
+- `naming.identifier-quality` accepts names such as `temp_directory`, `x509` and `x1`, and `bar` unless the file also uses `foo`, `baz` or `qux`.
+- `naming.short-variable` accepts `r, g, b` unpacked together, and type variables however `typing` was imported.
+- `size.public-method-count` and `size.attribute-count` skip test classes that extend a project's own base class.
+- `design.runtime-sys-path-mutation` accepts a Sphinx `conf.py`, a `noxfile.py` and test files in any folder.
+- Rules that skip protocols and enums now recognise `Protocol[T]`, `IntFlag` and Django's `TextChoices` and `IntegerChoices` too.
+  They no longer skip classes that extend `asyncio.Protocol`.
+- `test-quality.mock-only-test` no longer mistakes an HTTP call such as `client.patch(...)` for a mock.
+- `test-quality.naming-consistency` ignores classes that hold no tests.
+- Test-quality rules no longer check `conftest.py`, because pytest never collects a test there.
+- `waste.unreachable-code` accepts a `yield` after a `raise` when it is what makes the function a generator.
+- `security.silent-except` no longer mistakes a library class such as `pytest.fail.Exception` for `Exception`.
+- Security rules find the same call under any import name, such as `from subprocess import run` or `import hashlib as h`.
+- `security.shell-injection` accepts commands built only from fixed text or from values quoted with `shlex`, unless such a value stands inside other quotes.
+- `security.path-traversal` and `security.ssrf` follow request data through joined paths and fallback values.
+  They accept a value that the code checked first, for example with `isalnum()` or against a fixed list. For a whole host name, only known values count.
+- `security.disabled-ssl-verification` also finds `verify = False` on a requests session, `ssl=False` in aiohttp and unchecked `ssl` contexts.
+  Its message for `urllib3.disable_warnings()` now says that the call hides warnings, not that certificate checks are off. Save a baseline again if it holds that finding.
+- `sensitive-data.private-key` also reports OpenPGP private keys.
+- `security.hardcoded-framework-secret-key` also finds a Flask `secret_key` and a Django key set through a constant.
+- `security.cors-wildcard-with-credentials` also checks Starlette and FastAPI middleware.
+- `security.paramiko-no-host-key-check` also finds a policy passed as a class, such as `paramiko.AutoAddPolicy` without brackets.
+- `security.insecure-tls-protocol` also finds `minimum_version` set to an old version, and ignores constants that are only compared or translated.
+- `security.insecure-random` and `security.weak-crypto` no longer read `author` as `auth`.
+- `security.unsafe-pickle` also covers `cloudpickle`, `joblib.load` and `pandas.read_pickle`.
+- `security.github-actions-remote-shell` also finds `bash <(curl ...)` and a download that continues on the next line.
+- `security.github-actions-pull-request-target` no longer reports a checkout that the workflow's own conditions make unreachable.
+- `security.github-actions-unpinned-action` no longer reports actions of the project's own GitHub owner. It reads the owner from `[project.urls]` in `pyproject.toml`.
+- `sensitive-data.private-key` no longer reports a block that is empty or holds only a mask, such as `...` or `****`, or a placeholder such as `<your key here>`.
+- A docstring with thousands of spaces after `:param`, or a file with thousands of empty functions, no longer stalls a scan.
+- A `.gitignore` line with a reversed range, such as `[z-a]`, no longer stops the scan. Gruff skips that line and applies the others.
+- A file with thousands of private-key headers and no closing marker no longer makes gruff-py hang.
+- A `.gruff-py.yaml`, `.gruff.yaml` or `pyproject.toml` that is a pipe or a link to a device no longer makes gruff-py hang or run out of memory.
+  Scans treat such a file as missing, and `init --force` leaves it unchanged.
+
 ## v0.8.0 - 2026-12-24
 
 ### Added

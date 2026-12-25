@@ -29,8 +29,6 @@ from gruffpy.rule.test_quality._test_quality_node_helper import scopes_for_unit,
 from gruffpy.rule.test_quality._test_quality_scope import TestScopeKind
 
 GROUP_FINDINGS_OPTION = "groupFindings"
-# conftest.py functions are fixtures and helpers, so they never join a group.
-_TEST_KINDS = frozenset({TestScopeKind.BARE_TEST_FUNC, TestScopeKind.PYTEST_TEST_METHOD, TestScopeKind.UNITTEST_TEST_METHOD})
 
 _TestFunction = ast.FunctionDef | ast.AsyncFunctionDef
 
@@ -177,7 +175,7 @@ def _group_findings(unit: AnalysisUnit, definition: RuleDefinition, min_group: i
     groups: dict[tuple[bool, tuple[ast.AST, ...], tuple[str, ...], str], list[_TestFunction]] = collections.defaultdict(list)
     for fn, scope in test_functions(unit):
         body = _body_without_docstring(fn)
-        if scope.kind not in _TEST_KINDS or len(body) < 2 or _is_table_driven(fn, body):
+        if len(body) < 2 or _is_table_driven(fn, body):
             continue
         groups[(scope.kind is TestScopeKind.UNITTEST_TEST_METHOD, _container_key(fn), _attribute_key(fn), _body_shape(body))].append(fn)
     reported = [(unittest, sorted(members, key=_position)) for (unittest, _, _, _), members in groups.items() if len(members) >= min_group]

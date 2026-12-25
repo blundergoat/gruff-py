@@ -4,6 +4,11 @@ Catches calls to ``xml.etree.ElementTree.parse/fromstring/iterparse``,
 ``xml.sax.parse/parseString``, ``xml.dom.minidom.parse/parseString``,
 ``xml.dom.pulldom.parse/parseString``, and ``lxml.etree.parse/fromstring``.
 
+The standard library ignores external entities by default, so its parsers
+report only in a file that turns ``feature_external_ges`` on. lxml 6.1.2 and
+older read external DTDs by default, and 4.9 reads files too, so an lxml call
+reports unless it is given a parser that sets ``resolve_entities=False``.
+
 Suppresses the entire file when ``defusedxml`` is imported - assumes the
 developer is migrating to defusedxml's hardened parsers and that any
 remaining stdlib calls are part of a transitional state.
@@ -28,7 +33,7 @@ from gruffpy.rule.context import RuleContext
 from gruffpy.rule.definition import RuleDefinition
 from gruffpy.rule.rule import Rule
 from gruffpy.rule.security._security_metadata import finding_security_metadata
-from gruffpy.rule.security._security_node_helper import call_target_name
+from gruffpy.rule.security._security_node_helper import call_keyword, call_target_name
 
 _UNSAFE_XML_TARGETS: frozenset[str] = frozenset(
     {
@@ -48,12 +53,18 @@ _UNSAFE_XML_TARGETS: frozenset[str] = frozenset(
     }
 )
 _SOURCE_NEEDLES: tuple[str, ...] = ("xml", "lxml", "etree", "minidom", "pulldom", "sax")
-_REMEDIATION = (
-    "Replace stdlib or lxml XML parsers with the matching `defusedxml` module "
-    "(for example `from defusedxml.ElementTree import parse`). defusedxml refuses "
-    "entity declarations and external references by default; pass "
-    "`forbid_dtd=True` to reject DTDs as well."
+_EXTERNAL_ENTITY_FEATURE = "feature_external_ges"
+_EXTERNAL_ENTITY_FEATURE_URL = "http://xml.org/sax/features/external-general-entities"
+_STANDARD_REMEDIATION = (
+    "Leave `feature_external_ges` off, which is the default, so the parser reads no other file. "
+    "To refuse entity declarations as well, use the matching `defusedxml` module "
+    "(for example `from defusedxml.pulldom import parse`)."
 )
+_LXML_REMEDIATION = (
+    "Pass `parser=etree.XMLParser(resolve_entities=False)` to the call. By default, lxml 6.1.2 and older read external DTDs, and 4.9 reads files too."
+)
+# Any of these makes lxml read another file. ``None`` is the key of a ``**options`` argument, whose content is unknown.
+_LXML_READING_OPTIONS: frozenset[str | None] = frozenset({"resolve_entities", "load_dtd", "dtd_validation", "attribute_defaults", None})
 _XML_MODULE_PREFIXES: tuple[str, ...] = ("xml.", "lxml.")
 
 
@@ -78,7 +89,7 @@ class XxeRule(Rule):
         )
 
     def analyse(self, unit: AnalysisUnit, context: RuleContext) -> list[Finding]:
-        """Flag XML parser call targets after resolving aliases from direct module-body imports.
+        """Flag calls to XML parsers that can read other files, after resolving aliases from direct module-body imports.
 
         A direct defusedxml import suppresses findings for the file.
 
@@ -95,6 +106,8 @@ class XxeRule(Rule):
             return []
         definition = self.definition()
         aliases = _XmlAliases.from_tree(unit.tree)
+        reads_other_files = _turns_external_entities_on(unit.tree)
+        hardened_parsers = _hardened_parser_names(unit.tree)
         findings: list[Finding] = []
         for node in walk_nodes(unit.tree):
             if not isinstance(node, ast.Call):
@@ -102,8 +115,109 @@ class XxeRule(Rule):
             target = aliases.normalize(call_target_name(node))
             if target not in _UNSAFE_XML_TARGETS:
                 continue
-            findings.append(_build_finding(definition, unit, node, target))
+            is_safe = _uses_hardened_lxml_parser(node, hardened_parsers) if target.startswith("lxml.") else not reads_other_files
+            if not is_safe:
+                findings.append(_build_finding(definition, unit, node, target))
         return findings
+
+
+def _turns_external_entities_on(tree: ast.AST) -> bool:
+    """Check whether a file lets the standard XML parsers read other files, which they do not do by default.
+
+    Args:
+        tree: File whose ``setFeature(feature_external_ges, ...)`` calls are read, under an import alias or the feature's address too.
+
+    Returns:
+        True when any such call passes something other than a literal False. A value the rule cannot read counts as on.
+    """
+    names = {_EXTERNAL_ENTITY_FEATURE, _EXTERNAL_ENTITY_FEATURE_URL}
+    names.update(node.asname for node in walk_nodes(tree) if isinstance(node, ast.alias) and node.name == _EXTERNAL_ENTITY_FEATURE and node.asname)
+    return any(
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr == "setFeature"
+        and len(setting := [*node.args, *(keyword.value for keyword in node.keywords)]) == 2
+        and _name_or_text(setting[0]) in names
+        and not _is_literal_false(setting[1])
+        for node in walk_nodes(tree)
+    )
+
+
+def _hardened_parser_names(tree: ast.AST) -> set[str]:
+    """Find the names a file only ever gives a hardened lxml parser.
+
+    Args:
+        tree: File whose assignments are read.
+
+    Returns:
+        Final parts of the names, so ``_parser`` in a class body and ``self._parser`` are one.
+    """
+    hardened: dict[object, bool] = {}
+    for node in walk_nodes(tree):
+        if isinstance(node, ast.Assign | ast.AnnAssign) and node.value is not None:
+            for target in node.targets if isinstance(node, ast.Assign) else [node.target]:
+                name = _name_or_text(target)
+                hardened[name] = hardened.get(name, True) and _is_hardened_parser(node.value)
+    return {name for name, is_hardened in hardened.items() if isinstance(name, str) and is_hardened}
+
+
+def _is_hardened_parser(value: ast.expr | None) -> bool:
+    """Accept an ``XMLParser(...)`` that leaves entities alone.
+
+    Args:
+        value: Expression that supplies a parser.
+
+    Returns:
+        True when the call sets ``resolve_entities=False`` and no option that loads a DTD.
+    """
+    if not isinstance(value, ast.Call) or _name_or_text(value.func) != "XMLParser":
+        return False
+    options = {keyword.arg: keyword.value for keyword in value.keywords}
+    return "resolve_entities" in options and all(_is_literal_false(options[name]) for name in options.keys() & _LXML_READING_OPTIONS)
+
+
+def _uses_hardened_lxml_parser(call: ast.Call, hardened_names: set[str]) -> bool:
+    """Accept an lxml call that is given a parser which leaves entities alone.
+
+    Args:
+        call: Matched lxml call.
+        hardened_names: Names that only hold hardened parsers.
+
+    Returns:
+        True for a hardened parser written in the call or behind one of the names. False for no parser and for one the rule cannot read.
+    """
+    parser = call.args[1] if len(call.args) > 1 else call_keyword(call, "parser")
+    return parser is not None and (
+        _is_hardened_parser(parser) or (isinstance(parser, ast.Name | ast.Attribute) and _name_or_text(parser) in hardened_names)
+    )
+
+
+def _name_or_text(expression: ast.expr) -> object:
+    """Read the last part of a plain or dotted name, or the value of a literal.
+
+    Args:
+        expression: Argument or callee expression.
+
+    Returns:
+        Final identifier or literal value; None for any other expression.
+    """
+    if isinstance(expression, ast.Attribute):
+        return expression.attr
+    if isinstance(expression, ast.Name):
+        return expression.id
+    return expression.value if isinstance(expression, ast.Constant) else None
+
+
+def _is_literal_false(expression: ast.expr) -> bool:
+    """Tell a written ``False`` or ``0`` from any other value.
+
+    Args:
+        expression: Option or argument value.
+
+    Returns:
+        True only for a literal that switches the option off.
+    """
+    return isinstance(expression, ast.Constant) and expression.value in (False, 0)
 
 
 def _has_defusedxml_import(tree: ast.AST) -> bool:
@@ -241,7 +355,7 @@ def _build_finding(
         tier=definition.tier,
         confidence=definition.confidence,
         end_line=call.end_lineno,
-        remediation=_REMEDIATION,
+        remediation=_LXML_REMEDIATION if target.startswith("lxml.") else _STANDARD_REMEDIATION,
         secondary_pillars=definition.secondary_pillars,
         metadata={
             "target": target,

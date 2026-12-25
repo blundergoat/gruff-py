@@ -1,3 +1,5 @@
+import pytest
+
 from gruffpy.rule.security.insecure_temp_file_rule import InsecureTempFileRule
 from tests.unit.rule.security._helpers import default_ctx, make_unit
 
@@ -130,3 +132,27 @@ def test_carries_security_metadata():
     finding = InsecureTempFileRule().analyse(make_unit(src), default_ctx())[0]
     assert finding.metadata["sinkLabel"] == "temp-file-creation"
     assert finding.metadata["sourceLabel"] == "filesystem"
+
+
+@pytest.mark.parametrize(
+    ("source", "reported"),
+    [
+        pytest.param("import tempfile as tf\npath = tf.mktemp()\n", 1, id="renamed-module"),
+        pytest.param("from tempfile import mktemp as temp_name\npath = temp_name()\n", 1, id="renamed-function"),
+        pytest.param("def build():\n    from tempfile import mktemp\n    return mktemp()\n", 1, id="inside-a-function"),
+        pytest.param("def mktemp(): ...\npath = mktemp()\n", 0, id="own-function"),
+        pytest.param("tempfile.mktemp()\n", 1, id="written-out-without-an-import"),
+        pytest.param("def make(tmp_path_factory):\n    return tmp_path_factory.mktemp('data')\n", 0, id="pytest-factory"),
+    ],
+)
+def test_only_the_standard_mktemp_reports(source, reported):
+    """Report the standard library's mktemp under any imported name and leave other mktemp functions alone.
+
+    Args:
+        source: Code to scan; the cases cover aliases, a function-level import and a project's own mktemp.
+        reported: Number of findings expected.
+
+    Returns:
+        None; assertion failures report mismatches to the test runner.
+    """
+    assert len(InsecureTempFileRule().analyse(make_unit(source), default_ctx())) == reported

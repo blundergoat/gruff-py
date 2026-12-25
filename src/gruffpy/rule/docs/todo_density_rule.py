@@ -2,7 +2,8 @@
 
 Only Python comments count. A string or variable named TODO is not a reminder. Density is
 ``markers / max(1, line_count) * 1000`` and compared against the configured
-threshold. Default threshold: 10 markers per 1000 lines at error severity.
+threshold. Default threshold: 10 markers per 1000 lines at error severity. One or two
+markers never report, because in a short file they would exceed any threshold.
 """
 
 import re
@@ -20,6 +21,7 @@ from gruffpy.source.comment_scanner import scan_comments
 
 _MARKER_PATTERN = re.compile(r"\b(TODO|FIXME|HACK|XXX|BUG)\b")
 _RULE_DEFINITION_FILE_SUFFIXES = ("gruffpy/rule/docs/todo_density_rule.py",)
+_MINIMUM_MARKERS = 3
 
 
 class TodoDensityRule(Rule):
@@ -52,7 +54,7 @@ class TodoDensityRule(Rule):
 
         Returns:
             One finding when markers per 1000 lines exceed the configured threshold.
-            Empty for absent source, exempt rule modules, no markers or no matching threshold.
+            Empty for absent source, exempt rule modules, fewer than three markers or no matching threshold.
         """
         # Most files have no marker at all. Tokenize only candidates to distinguish comments from strings and identifiers.
         if not _MARKER_PATTERN.search(unit.source):
@@ -62,7 +64,7 @@ class TodoDensityRule(Rule):
         definition = self.definition()
         settings = context.settings_for(definition)
         marker_count = sum(len(_MARKER_PATTERN.findall(comment.body)) for comment in scan_comments(unit.source))
-        if marker_count == 0:
+        if marker_count < _MINIMUM_MARKERS:
             return []
         line_count = max(1, unit.line_count())
         density = marker_count * 1000 / line_count

@@ -179,6 +179,8 @@ def test_sha256_on_password_emits_with_kdf_metadata():
     findings = WeakCryptoRule().analyse(make_unit(src), default_ctx())
 
     assert len(findings) == 1
+    # The code already uses SHA-256, so advising SHA-256 would not help.
+    assert findings[0].message == "`hashlib.sha256` hashes a password with a fast algorithm - use a password-hashing KDF."
     assert findings[0].metadata["algorithm"] == "sha256"
     assert findings[0].metadata["sourceLabel"] == "password-material"
     assert findings[0].metadata["sinkLabel"] == "fast-hash"
@@ -363,3 +365,26 @@ def test_random_input_keeps_password_and_replaced_value_warnings(source: str) ->
         None. Checks that the rule emits exactly one finding.
     """
     assert len(WeakCryptoRule().analyse(make_unit(source), default_ctx())) == 1
+
+
+@pytest.mark.parametrize(
+    ("source", "reported"),
+    [
+        pytest.param("from hashlib import md5 as digest_of\npassword_hash = digest_of(value).hexdigest()\n", 1, id="renamed-import"),
+        pytest.param("import hashlib\npassword_hash = hashlib.new('MD5', value).hexdigest()\n", 1, id="new-weak"),
+        pytest.param("import hashlib\npassword_salt = hashlib.new('sha3_256', value).hexdigest()\n", 0, id="new-strong"),
+        pytest.param("import hashlib\npassword_salt = hashlib.new(algorithm, value).hexdigest()\n", 0, id="new-unknown"),
+        pytest.param("import hashlib\nauthor_id = hashlib.md5(name).hexdigest()\n", 0, id="author-is-not-auth"),
+    ],
+)
+def test_hash_spelling_does_not_change_the_result(source, reported):
+    """Report weak hashes of security data however the constructor is written.
+
+    Args:
+        source: Code to scan; the cases cover import aliases, hashlib.new and a harmless author name.
+        reported: Number of findings expected.
+
+    Returns:
+        None; assertion failures report mismatches to the test runner.
+    """
+    assert len(WeakCryptoRule().analyse(make_unit(source), default_ctx())) == reported

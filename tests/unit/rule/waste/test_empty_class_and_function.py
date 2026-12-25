@@ -32,11 +32,13 @@ def _unit(source: str, display_path: str = "x.py") -> AnalysisUnit:
     )
 
 
-def _ctx_for(rule_id: str) -> RuleContext:
+def _ctx_for(rule_id: str, scan_scope: str = "full-project", *, has_unparsed_files: bool = False) -> RuleContext:
     """Build a context whose config holds only the given rule's settings, with that rule enabled.
 
     Args:
         rule_id: Identifier of the rule to enable.
+        scan_scope: Whether the scan covered the whole project or only part of it.
+        has_unparsed_files: Whether a scanned file could not be parsed.
 
     Returns:
         A context rooted at / with that one-rule config.
@@ -44,6 +46,8 @@ def _ctx_for(rule_id: str) -> RuleContext:
     return RuleContext(
         project_root="/",
         config=AnalysisConfig(rules={rule_id: RuleSettings(enabled=True)}),
+        scan_scope=scan_scope,
+        has_unparsed_files=has_unparsed_files,
     )
 
 
@@ -54,7 +58,7 @@ def test_empty_function_pass_fires():
         None. Asserts that a pass-only function produces one finding naming f.
     """
     src = "def f():\n    pass\n"
-    findings = EmptyFunctionRule().analyse(_unit(src), _ctx_for("waste.empty-function"))
+    findings = EmptyFunctionRule().analyse_project([_unit(src)], _ctx_for("waste.empty-function"))
     assert len(findings) == 1
     assert findings[0].symbol == "f"
 
@@ -66,7 +70,7 @@ def test_empty_function_ellipsis_fires():
         None. Asserts that an ellipsis-only function produces one finding.
     """
     src = "def f():\n    ...\n"
-    findings = EmptyFunctionRule().analyse(_unit(src), _ctx_for("waste.empty-function"))
+    findings = EmptyFunctionRule().analyse_project([_unit(src)], _ctx_for("waste.empty-function"))
     assert len(findings) == 1
 
 
@@ -77,7 +81,7 @@ def test_abstract_method_does_not_fire():
         None. Asserts that an abstract method with an ellipsis body produces no findings.
     """
     src = "from abc import ABC, abstractmethod\nclass A(ABC):\n    @abstractmethod\n    def m(self): ...\n"
-    findings = EmptyFunctionRule().analyse(_unit(src), _ctx_for("waste.empty-function"))
+    findings = EmptyFunctionRule().analyse_project([_unit(src)], _ctx_for("waste.empty-function"))
     assert findings == []
 
 
@@ -88,7 +92,7 @@ def test_overload_stub_does_not_fire():
         None. Asserts that an overload stub followed by its implementation produces no findings.
     """
     src = "from typing import overload\n@overload\ndef f(x: int) -> int: ...\ndef f(x): return x\n"
-    findings = EmptyFunctionRule().analyse(_unit(src), _ctx_for("waste.empty-function"))
+    findings = EmptyFunctionRule().analyse_project([_unit(src)], _ctx_for("waste.empty-function"))
     assert findings == []
 
 
@@ -99,7 +103,7 @@ def test_protocol_method_stub_does_not_fire():
         None. Asserts that a Protocol method with an ellipsis body produces no findings.
     """
     src = "from typing import Protocol\nclass P(Protocol):\n    def m(self):\n        ...\n"
-    findings = EmptyFunctionRule().analyse(_unit(src), _ctx_for("waste.empty-function"))
+    findings = EmptyFunctionRule().analyse_project([_unit(src)], _ctx_for("waste.empty-function"))
     assert findings == []
 
 
@@ -110,7 +114,7 @@ def test_pytest_fixture_does_not_fire():
         None. Asserts that a pytest fixture with an ellipsis body produces no findings.
     """
     src = "import pytest\n@pytest.fixture\ndef setup():\n    ...\n"
-    findings = EmptyFunctionRule().analyse(_unit(src), _ctx_for("waste.empty-function"))
+    findings = EmptyFunctionRule().analyse_project([_unit(src)], _ctx_for("waste.empty-function"))
     assert findings == []
 
 
@@ -121,7 +125,7 @@ def test_function_with_body_does_not_fire():
         None. Asserts that a function returning a value produces no findings.
     """
     src = "def f():\n    return 1\n"
-    findings = EmptyFunctionRule().analyse(_unit(src), _ctx_for("waste.empty-function"))
+    findings = EmptyFunctionRule().analyse_project([_unit(src)], _ctx_for("waste.empty-function"))
     assert findings == []
 
 
@@ -136,7 +140,7 @@ def test_function_with_docstring_and_pass_fires():
     """A function."""
     pass
 '''
-    findings = EmptyFunctionRule().analyse(_unit(src), _ctx_for("waste.empty-function"))
+    findings = EmptyFunctionRule().analyse_project([_unit(src)], _ctx_for("waste.empty-function"))
     assert len(findings) == 1
 
 
@@ -147,8 +151,8 @@ def test_test_double_empty_method_does_not_fire():
         None. Asserts that the empty FakeTerminal.close method produces no findings under tests/.
     """
     src = "class FakeTerminal:\n    def close(self):\n        pass\n"
-    findings = EmptyFunctionRule().analyse(
-        _unit(src, "tests/unit/test_terminal.py"),
+    findings = EmptyFunctionRule().analyse_project(
+        [_unit(src, "tests/unit/test_terminal.py")],
         _ctx_for("waste.empty-function"),
     )
     assert findings == []
@@ -161,8 +165,8 @@ def test_production_test_double_name_still_fires():
         None. Asserts that the fixture with an empty FakeTerminal.close method under src/ produces one finding.
     """
     src = "class FakeTerminal:\n    def close(self):\n        pass\n"
-    findings = EmptyFunctionRule().analyse(
-        _unit(src, "src/gruffpy/terminal.py"),
+    findings = EmptyFunctionRule().analyse_project(
+        [_unit(src, "src/gruffpy/terminal.py")],
         _ctx_for("waste.empty-function"),
     )
     assert len(findings) == 1
@@ -211,7 +215,7 @@ def test_source_proven_declarations(source: str, exempt: bool) -> None:
     Returns:
         None. Asserts that findings are absent exactly when exempt is true.
     """
-    findings = EmptyFunctionRule().analyse(_unit(source), _ctx_for("waste.empty-function"))
+    findings = EmptyFunctionRule().analyse_project([_unit(source)], _ctx_for("waste.empty-function"))
     assert (not findings) is exempt
 
 
@@ -222,25 +226,122 @@ def test_nested_inner_test_double_class_exempts_its_method():
         None. Asserts that an empty method on a nested FakeClient in a test file produces no findings.
     """
     src = "class Suite:\n    class FakeClient:\n        def close(self):\n            pass\n"
-    findings = EmptyFunctionRule().analyse(
-        _unit(src, "tests/unit/test_terminal.py"),
+    findings = EmptyFunctionRule().analyse_project(
+        [_unit(src, "tests/unit/test_terminal.py")],
         _ctx_for("waste.empty-function"),
     )
     assert findings == []
 
 
-def test_nested_plain_class_in_test_double_outer_still_fires():
-    """Report one finding for the empty method of a plain class nested in a FakeSuite class, in a test file.
+def test_only_collected_tests_are_unfinished_in_a_test_file() -> None:
+    """Report an empty test even when it carries a comment, but not helpers or tests that another test builds as input.
 
     Returns:
-        None. Asserts that the test fixture with an empty method on Helper inside FakeSuite produces one finding.
+        None. Asserts that only the empty top-level test is reported.
     """
-    src = "class FakeSuite:\n    class Helper:\n        def close(self):\n            pass\n"
-    findings = EmptyFunctionRule().analyse(
-        _unit(src, "tests/unit/test_terminal.py"),
-        _ctx_for("waste.empty-function"),
+    src = (
+        "def test_total():\n    # Adds two rows.\n    pass\n"
+        "def _on_close():\n    pass\n"
+        "def test_runner_collects_methods():\n    class Suite:\n        def test_input(self):\n            pass\n    assert collect(Suite)\n"
     )
-    assert len(findings) == 1
+    findings = EmptyFunctionRule().analyse_project([_unit(src, "tests/test_totals.py")], _ctx_for("waste.empty-function"))
+    assert [finding.symbol for finding in findings] == ["test_total"]
+
+
+@pytest.mark.parametrize(
+    ("comment", "explained"),
+    [
+        ("# Oracle has no RELEASE SAVEPOINT.", True),
+        ("# not needed", True),
+        ("## Closed by the pool", True),
+        ("# TODO: release the savepoint", False),
+        ("# noqa: ARG001", False),
+        ("# self.connection.release(name)", False),
+        ("# total = " + " + ".join(["amount"] * 9_000), True),
+        ("# Implement this method", False),
+        ("# Add your logic here", False),
+        ("# To be completed", False),
+        ("# TODO: release it\n    # The pool needs a name first.", False),
+        ("# Subclasses implement this.", True),
+        ("# There is nothing to be done here.", True),
+        ("# It is too complicated to implement a sensible limit.", True),
+    ],
+    ids=[
+        "reason",
+        "words-that-parse-as-code",
+        "doubled-hash",
+        "unfinished",
+        "tool-comment",
+        "disabled-code",
+        "too-long-to-parse",
+        "asks-for-the-code",
+        "asks-to-add-code",
+        "promises-code",
+        "unfinished-beside-a-second-comment",
+        "left-to-subclasses",
+        "nothing-to-do",
+        "says-why-not",
+    ],
+)
+def test_comment_can_explain_an_empty_body(comment: str, explained: bool) -> None:
+    """Accept a written reason for an empty body, but not a tool comment, disabled code or a note that work remains.
+
+    Args:
+        comment: Comment placed inside an empty production function.
+        explained: Whether the comment is a reason.
+
+    Returns:
+        None. Asserts that the function is reported exactly when the comment gives no reason.
+    """
+    src = f"def release(name):\n    {comment}\n    pass\n"
+    findings = EmptyFunctionRule().analyse_project([_unit(src)], _ctx_for("waste.empty-function"))
+    assert (not findings) is explained
+
+
+def test_comment_after_the_docstring_belongs_to_the_function() -> None:
+    """Accept a reason written after the docstring, but not a comment that introduces the next function.
+
+    Returns:
+        None. Asserts that only the function without a reason of its own is reported.
+    """
+    # The form feed is not a line break, so it must not shift the comments away from their functions.
+    src = (
+        '\x0c\ndef release():\n    """Release."""\n    # The pool closes it.\n'
+        'def flush():\n    """Flush."""\n# Helpers for the pool.\ndef count():\n    return 1\n'
+    )
+    findings = EmptyFunctionRule().analyse_project([_unit(src)], _ctx_for("waste.empty-function"))
+    assert [finding.symbol for finding in findings] == ["flush"]
+
+
+def test_method_that_a_subclass_implements_is_a_hook() -> None:
+    """Keep a base class's empty hook quiet when a subclass in another file gives it a body.
+
+    Returns:
+        None. Asserts that only the method no subclass implements is reported.
+    """
+    base = "class Backend:\n    def open(self):\n        pass\n    def close(self):\n        pass\n"
+    subclass = "class SmtpBackend(mail.Backend):\n    def open(self):\n        self.connect()\n"
+    unrelated = "class File:\n    def close(self):\n        self.handle.close()\n"
+    units = [_unit(base, "mail.py"), _unit(subclass, "smtp.py"), _unit(unrelated, "files.py")]
+    findings = EmptyFunctionRule().analyse_project(units, _ctx_for("waste.empty-function"))
+    assert [finding.symbol for finding in findings] == ["Backend.close"]
+
+
+def test_partial_scan_leaves_methods_to_the_full_scan() -> None:
+    """Keep methods quiet when a subclass may be in a file that was left out, but still report functions and empty tests.
+
+    Returns:
+        None. Asserts what a partial scan reports, and that a file that does not parse hides nothing.
+    """
+    units = [
+        _unit("class Backend:\n    def close(self):\n        pass\ndef flush():\n    pass\n", "mail.py"),
+        _unit("class TestMail:\n    def test_close(self):\n        pass\n", "tests/test_mail.py"),
+    ]
+    rule = "waste.empty-function"
+    partial = EmptyFunctionRule().analyse_project(units, _ctx_for(rule, "partial-scope"))
+    unparsed = EmptyFunctionRule().analyse_project(units, _ctx_for(rule, "partial-scope", has_unparsed_files=True))
+    assert {finding.symbol for finding in partial} == {"flush", "TestMail.test_close"}
+    assert {finding.symbol for finding in unparsed} == {"Backend.close", "flush", "TestMail.test_close"}
 
 
 @pytest.mark.parametrize(
@@ -295,10 +396,73 @@ def test_nested_test_doubles_exempt_while_production_lone_docstring_warns(
     Returns:
         None. Asserts exact finding count and warning severity when a finding is expected.
     """
-    findings = EmptyFunctionRule().analyse(
-        _unit(source, display_path),
+    findings = EmptyFunctionRule().analyse_project(
+        [_unit(source, display_path)],
         _ctx_for("waste.empty-function"),
     )
     assert len(findings) == expected_count
     if expected_count:
         assert findings[0].severity.value == "warning"
+
+
+@pytest.mark.parametrize(
+    ("source", "explained"),
+    [
+        ('def set_title(title):\n    """No-op on macOS, where it crashes."""\n', True),
+        ('def show(layout):\n    """Does not do anything in this reporter."""\n    pass\n', True),
+        ('def prune(cache):\n    """Do nothing for now. TODO: drop old entries."""\n', False),
+        ('def ignore_user(user):\n    """Ignore a user."""\n    pass\n', False),
+        ("def _noop_log(message): ...\n", True),
+        ("def DO_NOTHING(collector, field): pass\n", True),
+        ("def noop():\n    # TODO: send the event\n    pass\n", False),
+        ("def build_dummy(name): pass\n", False),
+        ('class Prompt:\n    def ask(self):\n        """Hook to display something before the prompt."""\n', True),
+        ('class Endpoint:\n    def on_close(self):\n        """Override to handle a disconnecting websocket."""\n', True),
+        ('class Repository:\n    def install(self):\n        """Install the commit hook."""\n', False),
+        ('class Shape:\n    def area(self):\n        """Subclasses must implement this."""\n', False),
+        ('def apply(settings):\n    """Override this value with the settings."""\n', False),
+        ("class NullPool(Pool):\n    def dispose(self): pass\n", True),
+        ("class NullableField(Field):\n    def validate(self, value): pass\n", False),
+        ("class NullBooleanField(Field):\n    def validate(self, value): pass\n", False),
+        ("class NoSQLStore(Store):\n    def save(self, item): pass\n", False),
+        ("class Timer:\n    def __exit__(self, *error): pass\n", True),
+        ("class CachedStore(Store):\n    def save(self, item): pass\n", False),
+        ("class Names(NodeVisitor):\n    def visit_Name(self, node): self.names.add(node.id)\n    def visit_Lambda(self, node): pass\n", True),
+        ("class Names(NodeVisitor):\n    def visit_Name(self, node): pass\n", False),
+    ],
+    ids=[
+        "docstring-says-no-op",
+        "docstring-says-it-does-not-do-anything",
+        "docstring-admits-unfinished-work",
+        "docstring-describes-work",
+        "no-op-name",
+        "do-nothing-name",
+        "no-op-name-with-a-todo",
+        "name-promises-a-dummy",
+        "hook-docstring",
+        "override-docstring",
+        "docstring-about-another-hook",
+        "should-be-abstract",
+        "function-cannot-be-overridden",
+        "null-object",
+        "nullable-is-not-null",
+        "null-field-is-a-field",
+        "no-prefix-is-not-null",
+        "with-block-needs-the-method",
+        "unexplained-override",
+        "visitor-skips-a-node",
+        "visitor-nobody-has-written",
+    ],
+)
+def test_docstring_or_name_can_explain_an_empty_body(source: str, explained: bool) -> None:
+    """Accept a docstring or name that says a body does nothing, but not one that promises work or admits that work remains.
+
+    Args:
+        source: Module source with one empty function or method.
+        explained: Whether its docstring or name is a reason.
+
+    Returns:
+        None. Asserts that the function is reported exactly when neither gives a reason.
+    """
+    findings = EmptyFunctionRule().analyse_project([_unit(source)], _ctx_for("waste.empty-function"))
+    assert (not findings) is explained

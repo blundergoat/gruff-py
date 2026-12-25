@@ -19,7 +19,7 @@ _KEY_BODY = "MIIEow" + "IBAAKCAQEAq7Zx9fT2Lm4Rk8Wp3Vd" + "Hs6Jq1Ye5Nc0Ub9Xa2Gt7K
 _FRAMEWORK_SECRET = "fixture-" + "framework-secret-value-7781"
 _FIRING_FILES: dict[str, str] = {
     "app/settings.py": f"from flask import Flask\n\nSECRET_KEY = '{_FRAMEWORK_SECRET}'\napp = Flask(__name__)\n",
-    "app/xml_reader.py": "import xml.etree.ElementTree as ET\n\n\ndef read(path):\n    return ET.parse(path)\n",
+    "app/xml_reader.py": "from lxml import etree\n\n\ndef read(path):\n    return etree.parse(path)\n",
     "app/report.py": "def save(data):\n    with open('/tmp/report.txt', 'w') as handle:\n        handle.write(data)\n",
     "app/cache.py": "import pickle\n\nfrom flask import request\n\n\ndef load():\n    return pickle.loads(request.data)\n",
     "app/runner.py": "import subprocess\n\n\ndef run(command):\n    subprocess.run(command, shell=True)\n",

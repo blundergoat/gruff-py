@@ -1,13 +1,18 @@
 """Flag stubbed-out functions and methods whose body is only `pass`, `...`, or a constant during `gruff-py analyse` and `hook` runs.
 
 Use this rule to catch unfinished AI-generated placeholders and leftover no-op methods before they silently ship.
-Intentional interface declarations and test doubles stay quiet so teams only review suspicious empty bodies.
+An empty body that is clearly deliberate stays quiet so teams only review suspicious ones.
 
 - Exempt declarations: abstract methods, `@typing.overload` stubs, `Protocol`/ABC/pluggy/`TYPE_CHECKING` stubs, and framework-hook decorators.
-- Exempt test helpers: empty methods inside test-double classes (`Dummy`, `Fake`, `Mock`, `Spy`, `Stub`) or classes nested inside tests.
+- Exempt hooks: a method that a subclass in the scanned files implements. A scan of selected files cannot see every subclass, so there every
+  method is exempt, except a test.
+- Exempt explained bodies: a comment, the docstring or a name such as `noop` says why it is empty.
+- Exempt test inputs: in a test file only an empty `test*` function is reported, because helpers there are stand-ins.
 """
 
 import ast
+import re
+from collections.abc import Iterable
 
 from gruffpy.finding.confidence import Confidence
 from gruffpy.finding.finding import Finding
@@ -17,6 +22,7 @@ from gruffpy.finding.severity import Severity
 from gruffpy.parser.analysis_unit import AnalysisUnit
 from gruffpy.parser.node_index import walk_nodes
 from gruffpy.rule._python_dynamism import (
+    _decorator_name,
     _is_empty_body,
     has_framework_decorator,
     is_abstract_method,
@@ -27,18 +33,47 @@ from gruffpy.rule._python_dynamism import (
 )
 from gruffpy.rule.context import RuleContext
 from gruffpy.rule.definition import RuleDefinition
-from gruffpy.rule.naming._identifier_tokenizer import lower_tokens
-from gruffpy.rule.rule import Rule
+from gruffpy.rule.docs._helpers import is_test_file
 from gruffpy.rule.size._lines import parent_chain, qualified_symbol
+from gruffpy.source.comment_scanner import is_tool_comment, scan_comments
 
-_TEST_DOUBLE_TOKENS: frozenset[str] = frozenset({"dummy", "fake", "mock", "spy", "stub"})
+# A comment that admits the body is unfinished does not explain it.
+_UNFINISHED = re.compile(
+    r"""
+    \b(?:todo|fixme|xxx|hack|placeholder|stub|later|implemented|implementation|goes\ here|your\ (?:code|logic)|tbd|wip|unfinished)\b
+    |\b(?:work\ in\ progress|coming\ soon|will\ be\ added|fill\ (?:this\ |it\ |me\ )?in|not\ (?:done|finished|ready|written)\ yet)\b
+    |(?<!nothing\ )\bto\ be\ (?:added|completed|done|filled)\b
+    |\b(?:add|insert|put|write)(?!\ nothing)(?:\ \w+){1,4}\ here\b
+    |\A\W*(?:please\ |to\ )?implement\b
+    """,
+    re.IGNORECASE | re.VERBOSE,
+)
+# No line of disabled code is this long, and parsing text of any length could exceed Python's stack.
+_LONGEST_CODE_COMMENT = 500
+# A docstring that opens by saying so: "No-op on macOS" or "Do nothing.". "Ignore layouts" is not one, because it usually describes real work.
+_SAYS_NOTHING = re.compile(
+    r"\s*(?:this\s+(?:is\s+)?)?(?:an?\s+)?(?:(?:no|null)-?op|do(?:es)?\s+nothing|nothing\s+to\s+do|do(?:es)?(?:\s+not|n't)\s+do\s+anything)\b",
+    re.IGNORECASE,
+)
+# A docstring that offers the method to subclasses. "Subclasses must" is left out, because such a method should be marked abstract.
+_SAYS_HOOK = re.compile(
+    r"\A\s*(?:an?\s+(?:\w+\s+)?)?hook\b|\boverride\s+(?:this|to)\b|\b(?:be|for)\s+overrid(?:den|ing)\b|\bsubclass(?:es)?\s+(?:should|can|may|could|might)\b",
+    re.IGNORECASE,
+)
+# Function names that promise no work: noop, _noop_log, DO_NOTHING and dummy, but not build_dummy.
+_NO_OP_NAME = re.compile(r"_*(?:no_?op|nop|dummy)(?:_\w*)?|(?:\w*_)?(?:no_?op|nothing)_*", re.IGNORECASE)
+# Stand-in classes: NullPool and DummyCache, but not NullCharField, which is a field that may be empty. NoCapture is left out, because lint
+# rules and errors have such names too.
+_NULL_OBJECT_NAME = re.compile(r"(?!\w*Field$)\w*(?:Null|No[Oo]p|Dummy)(?=[A-Z]|$)")
+_WITH_METHODS = frozenset({"__enter__", "__exit__", "__aenter__", "__aexit__"})
+_VISIT_METHOD = re.compile(r"(?:visit|leave|depart)_")
 
 
-class EmptyFunctionRule(Rule):
+class EmptyFunctionRule:
     """Detect functions and methods whose body is only a no-op placeholder (`pass`, `...`, or a constant).
 
     The analyser runs this rule on every parsed Python file so reviewers catch unfinished stubs before merging.
-    Abstract interfaces, typing overloads, framework hook declarations, and test-double stubs are exempted automatically.
+    Abstract interfaces, typing overloads, framework hook declarations, subclass hooks and test helpers are exempted automatically.
     """
 
     ID = "waste.empty-function"
@@ -58,171 +93,213 @@ class EmptyFunctionRule(Rule):
             confidence=Confidence.MEDIUM,
         )
 
-    def analyse(self, unit: AnalysisUnit, context: RuleContext) -> list[Finding]:
-        """Scan one parsed Python file for non-exempt placeholder functions and methods.
+    def analyse_project(self, units: list[AnalysisUnit], context: RuleContext) -> list[Finding]:
+        """Report non-exempt placeholder functions in the scanned files.
 
-        Called by the analysis runner during `analyse`, `summary`, `report`, and `hook` runs once AST parsing succeeds.
+        The files are read together because a subclass in one file shows that an empty method in another is a hook.
 
         Args:
-            unit: Parsed source file to inspect; `unit.tree` is None for non-Python files, syntax errors, or budget-skipped files.
-            context: Rule execution context (unused because this rule has no configurable thresholds).
+            units: Parsed source files. A partial scan supplies only its own files, so it leaves empty methods to the full scan.
+            context: Says whether the scan covers the whole project.
 
         Returns:
-            One finding per qualifying empty callable; an empty list when the AST is absent or every empty body is exempt.
+            One finding per qualifying empty callable; an empty list when every empty body is exempt.
         """
-        # Skip non-Python files, syntax errors, and budget-skipped files that have no AST to inspect.
-        if unit.tree is None:
-            return []
         definition = self.definition()
-        return [_empty_function_finding(unit, definition, node, parents) for node, parents in _empty_functions(unit.tree, unit.file.display_path)]
+        # A partial scan cannot see every subclass that would show an empty method to be a hook. A file that does not parse hides few.
+        has_all_files = context.scan_scope == "full-project" or context.has_unparsed_files
+        parsed = [(unit, unit.tree) for unit in units if unit.tree is not None]
+        implemented = _methods_implemented_by_subclasses(tree for _, tree in parsed)
+        return [
+            _empty_function_finding(unit, definition, node, parents)
+            for unit, tree in parsed
+            for node, parents in _empty_functions(unit, tree)
+            if not _may_be_hook(node, parents, implemented, has_all_files=has_all_files or is_test_file(unit.file.display_path))
+        ]
 
 
-def _empty_functions(
-    tree: ast.AST,
-    display_path: str,
-) -> list[tuple[ast.FunctionDef | ast.AsyncFunctionDef, list[ast.AST]]]:
-    """Walk the module AST and collect non-exempt empty callables together with their enclosing AST chain.
+def _may_be_hook(
+    node: ast.FunctionDef | ast.AsyncFunctionDef, parents: list[ast.AST], implemented: set[tuple[str, str]], *, has_all_files: bool
+) -> bool:
+    """Tell whether an empty method may be there for a subclass to implement.
 
     Args:
-        tree: Parsed module AST whose attached parent links supply enclosing classes and test functions.
-        display_path: Relative file path used to limit test-double exemptions to recognized test locations.
+        node: Empty function or method.
+        parents: Its outermost-to-innermost ancestors.
+        implemented: Base class and method names that a scanned subclass gives a real body.
+        has_all_files: False when a subclass may be in a file that this scan left out. An empty test is judged without that doubt.
+
+    Returns:
+        True for a method that a scanned subclass implements, and for every method when files were left out. False for plain functions.
+    """
+    if not parents or not isinstance(parents[-1], ast.ClassDef):
+        return False
+    return not has_all_files or (parents[-1].name, node.name) in implemented
+
+
+def _methods_implemented_by_subclasses(trees: Iterable[ast.AST]) -> set[tuple[str, str]]:
+    """Pair each base class name with the methods that a direct subclass gives a real body.
+
+    Args:
+        trees: Parsed files to search for class definitions.
+
+    Returns:
+        Base name and method name pairs. Classes are matched by their final name, without resolving imports.
+    """
+    return {
+        (_decorator_name(base.value if isinstance(base, ast.Subscript) else base).split(".")[-1], method.name)
+        for tree in trees
+        for cls in walk_nodes(tree)
+        if isinstance(cls, ast.ClassDef) and cls.bases
+        for method in cls.body
+        if isinstance(method, ast.FunctionDef | ast.AsyncFunctionDef) and not _is_empty_body(method.body)
+        for base in cls.bases
+    }
+
+
+def _empty_functions(unit: AnalysisUnit, tree: ast.AST) -> list[tuple[ast.FunctionDef | ast.AsyncFunctionDef, list[ast.AST]]]:
+    """Collect the empty callables of one file that no declaration, comment or test-file exemption covers.
+
+    Args:
+        unit: Source file whose path and comments are read.
+        tree: Parsed module of that file, with parent links attached.
 
     Returns:
         Pairs of reportable empty functions and their outermost-to-innermost ancestors; an empty list when none qualify.
     """
-    candidates: list[tuple[ast.FunctionDef | ast.AsyncFunctionDef, list[ast.AST]]] = []
-    # Walk the whole tree so nested helper classes and test-suite methods are checked alongside top-level functions.
-    for node in walk_nodes(tree):
-        # Skip non-callable AST nodes while walking the module.
-        if not isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
-            continue
-        parents = parent_chain(node)
-        # Keep only functions with placeholder bodies that fall outside all declaration and test-double exemptions.
-        if _should_report_empty_function(node, parents, display_path):
-            candidates.append((node, parents))
-    return candidates
+    candidates = [
+        (node, parent_chain(node))
+        for node in walk_nodes(tree)
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef) and _is_empty_body(node.body)
+    ]
+    reportable = [(node, parents) for node, parents in candidates if not _is_declaration(node, parents)]
+    if is_test_file(unit.file.display_path):
+        # A comment cannot excuse these, because an empty test passes without checking anything.
+        return [(node, parents) for node, parents in reportable if _is_collected_test(node, parents)]
+    if not reportable:
+        return []
+    lines = unit.source.split("\n")
+    comments = {comment.line: comment.body for comment in scan_comments(unit.source)}
+    return [
+        (node, parents)
+        for node, parents in reportable
+        if not _is_deliberate(node, parents, [comments[line] for line in _body_lines(node, lines) if line in comments])
+    ]
 
 
-def _should_report_empty_function(
-    node: ast.FunctionDef | ast.AsyncFunctionDef,
-    parents: list[ast.AST],
-    display_path: str,
-) -> bool:
-    """Decide whether one callable has an empty placeholder body that should be shown to the developer.
+def _body_lines(node: ast.FunctionDef | ast.AsyncFunctionDef, lines: list[str]) -> range:
+    """Span a function from its ``def`` to the last comment indented under it.
 
     Args:
-        node: Function or method whose body and decorators are checked.
-        parents: Outermost-to-innermost ancestors used for protocol, pluggy, TYPE_CHECKING, and test-double exemptions.
-        display_path: Relative source path used to confine the test-double exemption to test files.
+        node: Function whose syntax-tree node ends at its last statement, so a comment after that statement lies outside it.
+        lines: Source lines of the file.
 
     Returns:
-        True when the body is a no-op placeholder and no declaration or test-double exemption applies; False otherwise.
+        One-based line numbers of the function, including trailing comments.
     """
-    # Real implementations with statements beyond pass/ellipsis/docstring need no further checks.
-    if not _is_empty_body(node.body):
-        return False
-    return not (
+    last = node.end_lineno or node.lineno
+    while last < len(lines) and re.match(rf"\s{{{node.col_offset + 1},}}#", lines[last]):
+        last += 1
+    return range(node.lineno, last + 1)
+
+
+def _is_collected_test(node: ast.FunctionDef | ast.AsyncFunctionDef, parents: list[ast.AST]) -> bool:
+    """Find the empty functions of a test file that a runner would collect and pass without checking anything.
+
+    Args:
+        node: Function or method with an empty body.
+        parents: Its outermost-to-innermost ancestors.
+
+    Returns:
+        False for helpers, and for ``test*`` functions defined inside another function, which are inputs of the test around them.
+    """
+    return node.name.startswith("test") and not any(isinstance(parent, ast.FunctionDef | ast.AsyncFunctionDef) for parent in parents)
+
+
+def _is_declaration(node: ast.FunctionDef | ast.AsyncFunctionDef, parents: list[ast.AST]) -> bool:
+    """Recognise empty bodies that Python or a framework expects to be empty.
+
+    Args:
+        node: Function or method with an empty body.
+        parents: Outermost-to-innermost ancestors used for the protocol, pluggy and TYPE_CHECKING exemptions.
+
+    Returns:
+        True for abstract methods, overloads, hook specifications, protocol stubs and framework-registered callables.
+    """
+    return (
         is_abstract_method(node)
         or is_overload_stub(node)
         or is_pluggy_hookspec(node, parents)
         or is_type_checking_stub(node, parents)
         or is_protocol_method_stub(node, parents)
         or has_framework_decorator(node)
-        or _is_test_double_method(parents, display_path)
     )
 
 
-def _is_test_double_method(parents: list[ast.AST], display_path: str) -> bool:
-    """Exempt no-op methods on test-double classes (`Fake*`, `Stub*`, etc.) or classes nested inside tests.
+def _is_deliberate(node: ast.FunctionDef | ast.AsyncFunctionDef, parents: list[ast.AST], notes: list[str]) -> bool:
+    """Find the author's reason for an empty body in a comment, the docstring or a name.
 
-    Prevents `gruff-py analyse` from nagging developers about intentional no-op stubs written to satisfy an interface in unit tests.
+    An empty override without such words stays reported, because an unfinished one looks the same.
 
     Args:
-        parents: Ancestors from outermost to immediate parent; walked inward-out so nested stubs check their own class name first.
-        display_path: Relative source path; production files return False immediately so production classes named `Fake*` still scan.
+        node: Function or method with an empty body.
+        parents: Its outermost-to-innermost ancestors.
+        notes: Comments inside the function, without their leading ``#``.
 
     Returns:
-        True when the method belongs to a recognized test double or test-nested helper class in a test file; False otherwise.
+        False when nothing gives a reason, or when the docstring or a comment says that work remains.
     """
-    # Never apply test-double exemptions outside test files so production stubs cannot silently slip through.
-    if not _is_test_path(display_path):
+    if any(_UNFINISHED.search(note) for note in notes):
         return False
-    # Walk from innermost parent outward so a nested stub inside a suite checks its own name before outer containers.
-    for index in range(len(parents) - 1, -1, -1):
-        parent_class = parents[index]
-        # Inspect only the nearest enclosing class definition; stop once we classify it.
-        if isinstance(parent_class, ast.ClassDef):
-            # A class named like `FakeTransport` or `DummyClock` is an explicit test double.
-            if any(token in _TEST_DOUBLE_TOKENS for token in lower_tokens(parent_class.name)):
-                return True
-            # For example, `class LocalClient:` declared inside `def test_timeout():` or `class TestRetry:` is also an inline test double.
-            return any(_is_test_container(ancestor) for ancestor in parents[:index])
-    return False
-
-
-def _is_test_container(node: ast.AST) -> bool:
-    """Check whether an ancestor node above a nested helper class is a test function or test suite class.
-
-    Args:
-        node: Enclosing AST node sitting outside a nested class inside a test file.
-
-    Returns:
-        True for an enclosing function or a test-suite class; False for module nodes or non-test helper classes.
-    """
-    # Any class declared inside a function/method in a test file is a local fixture or double for that test.
-    if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
+    if any(_explains(note) for note in notes):
         return True
-    # A class nested inside `class TestFoo:` or a `unittest.TestCase` subclass is scoped to that test suite.
-    if isinstance(node, ast.ClassDef):
-        return _is_test_class(node)
-    return False
-
-
-def _is_test_class(node: ast.ClassDef) -> bool:
-    """Check whether a class follows pytest or unittest test-suite conventions by name or `TestCase` base.
-
-    Args:
-        node: Class definition evaluated as an enclosing test suite container.
-
-    Returns:
-        True when the class starts with `Test`, ends with `Test`/`TestCase`, or inherits from a `*TestCase` base; False otherwise.
-    """
-    # Recognize standard pytest (`Test*`) and unittest (`*Test`, `*TestCase`) suite names directly.
-    if node.name.startswith("Test") or node.name.endswith(("Test", "TestCase")):
+    docstring = ast.get_docstring(node) or ""
+    if _UNFINISHED.search(docstring):
+        return False
+    if _SAYS_NOTHING.match(docstring) or _NO_OP_NAME.fullmatch(node.name):
         return True
-    return any(_base_leaf_name(base).endswith("TestCase") for base in node.bases)
+    owner = parents[-1] if parents else None
+    # Python calls both methods of a `with` block, so a class that needs only one of them must still define the other.
+    return isinstance(owner, ast.ClassDef) and bool(
+        node.name in _WITH_METHODS or _SAYS_HOOK.search(docstring) or _NULL_OBJECT_NAME.match(owner.name) or _skips_a_node(node, owner)
+    )
 
 
-def _base_leaf_name(base: ast.expr) -> str:
-    """Extract the trailing class identifier from a bare (`TestCase`) or dotted (`unittest.TestCase`) base expression.
-
-    Args:
-        base: Base-class AST expression from a class definition's `bases` list.
-
-    Returns:
-        Trailing identifier string, or an empty string for complex expressions such as calls or subscripts.
-    """
-    # Simple imported base such as `class Suite(TestCase):`.
-    if isinstance(base, ast.Name):
-        return base.id
-    # Module-qualified base such as `class Suite(unittest.TestCase):`.
-    if isinstance(base, ast.Attribute):
-        return base.attr
-    return ""
-
-
-def _is_test_path(display_path: str) -> bool:
-    """Recognize test locations for the empty-function test-double exemption.
+def _skips_a_node(method: ast.FunctionDef | ast.AsyncFunctionDef, owner: ast.ClassDef) -> bool:
+    """Recognise an empty ``visit_X`` beside working ones, which is how a visitor skips a kind of node.
 
     Args:
-        display_path: Display path whose separators are normalized before checking directory segments and the filename.
+        method: Empty method of the class.
+        owner: Class that defines it.
 
     Returns:
-        True for a path starting with tests/, containing /tests/, or having a filename starting with test_; checks are case-sensitive.
+        False when every visit method of the class is empty, as in a visitor nobody has written yet.
     """
-    normalised = display_path.replace("\\", "/")
-    filename = normalised.rsplit("/", 1)[-1]
-    return normalised.startswith("tests/") or "/tests/" in normalised or filename.startswith("test_")
+    return _VISIT_METHOD.match(method.name) is not None and any(
+        isinstance(other, ast.FunctionDef | ast.AsyncFunctionDef) and _VISIT_METHOD.match(other.name) and not _is_empty_body(other.body)
+        for other in owner.body
+    )
+
+
+def _explains(comment: str) -> bool:
+    """Tell a reason such as ``Oracle has no RELEASE SAVEPOINT`` from a tool comment or disabled code.
+
+    Args:
+        comment: Comment text without its leading ``#``.
+
+    Returns:
+        True when the comment has at least two words and is not Python code.
+    """
+    if len(re.findall(r"[A-Za-z]{2,}", comment)) < 2 or is_tool_comment(comment):
+        return False
+    if len(comment) > _LONGEST_CODE_COMMENT:
+        return True
+    try:
+        nodes = list(ast.walk(ast.parse(comment.lstrip("#: "))))
+    except (SyntaxError, RecursionError, MemoryError):
+        return True
+    # Plain words such as ``not needed`` can also parse, as an expression that calls nothing.
+    return not any(isinstance(node, ast.Call) or (isinstance(node, ast.stmt) and not isinstance(node, ast.Expr)) for node in nodes)
 
 
 def _empty_function_finding(
@@ -254,7 +331,7 @@ def _empty_function_finding(
         confidence=definition.confidence,
         end_line=node.end_lineno,
         symbol=symbol,
-        remediation=("Implement the function, delete it, or mark it as abstract/overload."),
+        remediation="Implement the function, delete it, mark it as abstract/overload, or say in a comment inside it why it is empty.",
         secondary_pillars=definition.secondary_pillars,
         metadata={},
     )

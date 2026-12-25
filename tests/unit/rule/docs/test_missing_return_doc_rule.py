@@ -44,6 +44,31 @@ def test_test_return_gap_survives_adding_the_first_docstring():
     assert rule.analyse(make_unit(declaration + result + assertion, path), default_ctx()) == []
 
 
+@pytest.mark.parametrize(
+    ("source", "reported"),
+    [
+        ("def test_total():\n    assert total() == 3\n", False),
+        ('def test_total():\n    """ """\n    assert total() == 3\n', False),
+        ("def test_total(_ledger):\n    assert total() == 3\n", False),
+        ("def test_total(ledger):\n    assert ledger.total() == 3\n", True),
+        ("def test_total():\n    if total() != 3:\n        raise AssertionError\n", True),
+        ('def test_total():\n    """The total is three."""\n    assert total() == 3\n', True),
+    ],
+    ids=["nothing-else-to-describe", "blank-docstring", "private-parameter", "parameter", "exception", "documented"],
+)
+def test_undocumented_test_reports_its_return_only_when_its_docstring_needs_more(source: str, reported: bool) -> None:
+    """Leave an undocumented test to the docstring rule, unless its parameters or exceptions would add a finding of their own.
+
+    Args:
+        source: Test declaration.
+        reported: Whether the return rule reports it.
+
+    Returns:
+        None. Checks whether the return rule reports the test.
+    """
+    assert bool(MissingReturnDocRule().analyse(make_unit(source, "tests/test_ledger.py"), default_ctx())) is reported
+
+
 def test_undocumented_test_scope_and_public_only_option():
     """Check the return requirement on a test method while leaving helpers and opted-out tests alone.
 
@@ -51,14 +76,14 @@ def test_undocumented_test_scope_and_public_only_option():
         None. Compares test and production paths and the public-only setting on the same definitions.
     """
     source = """class TestLedger:
-    async def test_total(self):
-        def test_nested(): pass
+    async def test_total(self, ledger):
+        def test_nested(ledger): pass
         assert self.total == 3
 
 class Ledger:
-    def test_total(self): pass
+    def test_total(self, ledger): pass
 
-def helper(): pass
+def helper(ledger): pass
 """
     rule = MissingReturnDocRule()
     tests = make_unit(source, "tests/test_ledger.py")
@@ -361,3 +386,63 @@ class Table:
         return len(self.data)
 '''
     assert [f.symbol for f in MissingReturnDocRule().analyse(make_unit(source), default_ctx())] == ["Table.rows"]
+
+
+def test_constructors_and_destructors_have_no_result_to_describe():
+    """Skip the methods whose result Python fixes, but keep asking for a result on other special methods.
+
+    Returns:
+        None. Checks that only ``__enter__`` is reported.
+    """
+    names = ("__init__", "__new__", "__del__", "__enter__")
+    source = "class Pool:\n" + "".join(f'    def {name}(self):\n        """Prepare the pool."""\n        self.open = True\n' for name in names)
+    findings = MissingReturnDocRule().analyse(make_unit(source), default_ctx())
+    assert [finding.symbol for finding in findings] == ["Pool.__enter__"]
+
+
+@pytest.mark.parametrize(
+    ("docstring", "described"),
+    [
+        ("Returns ``True`` for 2xx status codes.", True),
+        ("Compare two bounds. Return -1, 0 or 1.", True),
+        ("Look up the name.\n\n    Return: the qualified name.", True),
+        ("Look up the name.\n\n    :return:", False),
+        ("Read the list from the server\n\n    Returns [] on any error.", True),
+        ("Stop when ``is_null()`` returns ``True``.", False),
+        ("read_all() returns [].", False),
+        ("Register a path.\n\n    ```\n    def read():\n        return [1]\n    ```", False),
+    ],
+    ids=["markup-first", "sign-first", "singular-field", "empty-field", "brackets-first", "another-callable", "another-call", "sample-code"],
+)
+def test_result_that_opens_with_markup_or_an_unparsed_field(docstring: str, described: bool) -> None:
+    """Accept a written result whatever markup it opens with, but not sample code, an empty field or another callable's result.
+
+    Args:
+        docstring: Docstring of an annotated function.
+        described: Whether it describes the function's own result.
+
+    Returns:
+        None. Checks that the function is reported exactly when its result is undescribed.
+    """
+    source = f'def read() -> int:\n    """{docstring}"""\n    return 1\n'
+    assert (MissingReturnDocRule().analyse(make_unit(source), default_ctx()) == []) is described
+
+
+def test_function_that_never_returns_is_asked_to_say_so():
+    """Ask a function that can only end by raising to say so, instead of claiming that it returns a value or None.
+
+    Returns:
+        None. Checks an annotated function, an unannotated one with and without another way out, and a method that subclasses replace.
+    """
+    source = 'def abort(code: int) -> NoReturn:\n    """{}"""\n    raise HTTPException(code)\n'
+    [finding] = MissingReturnDocRule().analyse(make_unit(source.format("Raise an HTTPException.")), default_ctx())
+    assert finding.message == "Function 'abort' never returns but its docstring does not say so."
+    assert MissingReturnDocRule().analyse(make_unit(source.format("Raise an HTTPException. Never returns.")), default_ctx()) == []
+    refuse = 'def refuse(name):\n    """Refuse to delete."""\n{}    raise PermissionError(name)\n'
+    [always] = MissingReturnDocRule().analyse(make_unit(refuse.format("")), default_ctx())
+    [sometimes] = MissingReturnDocRule().analyse(make_unit(refuse.format("    if not name:\n        return\n")), default_ctx())
+    assert "never returns" in always.message
+    assert "returns None" in sometimes.message
+    storage = 'class Storage:\n    """Store files."""\n\n    def delete(self):\n        """Delete a file."""\n        raise NotImplementedError\n'
+    [replaced] = MissingReturnDocRule().analyse(make_unit(storage), default_ctx())
+    assert "leaves its result to subclasses" in replaced.message

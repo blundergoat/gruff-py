@@ -1,10 +1,10 @@
 """Flag functions and methods missing a docstring during `gruff-py analyse` and `hook` runs.
 
 Use this rule so reviewers and agents know each callable's contract without reconstructing edge cases from the body.
-Every finding tells the developer only the sections that callable actually needs (intent, parameters, Returns/Yields, and Raises).
+Every finding tells the developer only what that callable actually needs: its intent, parameters, result and exceptions.
 
-- Constructors can document their parameters on the class or the method. Other dunders, abstract methods, overloads, protocol stubs,
-  property setters/deleters and single-callsite closures retain their exemptions.
+- Constructors can document their parameters on the class, on the method or in the signature. Other dunders, abstract methods, overloads,
+  protocol stubs, `TYPE_CHECKING` stubs, property setters/deleters and single-callsite closures retain their exemptions.
 - Default scope (`everyCallable: true`): production and helper callables emit `warning`, while `test_*` functions in test files emit `advisory`.
 - Narrow scope (`everyCallable: false`): limits findings to public callables and skips underscore-private helpers and `test_*` functions.
 """
@@ -22,20 +22,24 @@ from gruffpy.rule._python_dynamism import (
     is_abstract_method,
     is_overload_stub,
     is_protocol_method_stub,
+    is_type_checking_stub,
 )
 from gruffpy.rule.context import RuleContext
 from gruffpy.rule.definition import RuleDefinition
 from gruffpy.rule.docs._docstring_parser import extract_docstring, parse_docstring
 from gruffpy.rule.docs._helpers import (
     EVERY_CALLABLE_OPTION,
+    annotated_doc_parameters,
     every_callable_enabled,
     has_none_only_return,
     has_raise_in_body,
     has_return_annotation,
     is_generator,
     is_in_documentation_scope,
+    is_left_to_subclasses,
     is_property_setter_or_deleter,
     is_test_file,
+    never_returns,
     quoted_names,
     returns_value,
     signature_param_names,
@@ -102,7 +106,12 @@ class MissingFunctionDocstringRule(Rule):
                 owner = parents[-1]
                 if not every_callable and owner.name.startswith("_"):
                     continue
-                if is_overload_stub(node) or is_abstract_method(node) or is_protocol_method_stub(node, parents):
+                if (
+                    is_overload_stub(node)
+                    or is_abstract_method(node)
+                    or is_protocol_method_stub(node, parents)
+                    or is_type_checking_stub(node, parents)
+                ):
                     continue
                 missing = _missing_constructor_parameters(node, owner)
                 if not missing:
@@ -111,7 +120,7 @@ class MissingFunctionDocstringRule(Rule):
                 message = f"Describe {quoted_names(missing)} in the docstring for {symbol!r} or its class."
             elif _should_report_missing_function_docstring(node, parents, unit.file.display_path, every_callable=every_callable):
                 symbol = qualified_symbol(node, parents)
-                message = _missing_docstring_message(node, symbol)
+                message = _missing_docstring_message(node, symbol, every_callable=every_callable)
             else:
                 continue
             findings.append(_missing_function_docstring_finding(unit, definition, node, symbol, message))
@@ -119,7 +128,7 @@ class MissingFunctionDocstringRule(Rule):
 
 
 def _missing_constructor_parameters(node: FunctionNode, owner: ast.ClassDef) -> list[str]:
-    """Find constructor inputs whose purpose is absent from both accepted documentation sites.
+    """Find constructor inputs that neither a docstring nor the signature describes.
 
     Args:
         node: Constructor whose signature supplies public parameter names.
@@ -128,7 +137,7 @@ def _missing_constructor_parameters(node: FunctionNode, owner: ast.ClassDef) -> 
     Returns:
         Undescribed parameters in signature order, excluding the receiver and private names.
     """
-    described: set[str] = set()
+    described = annotated_doc_parameters(node)
     for host in (owner, node):
         parsed = parse_docstring(extract_docstring(host) or "")
         if parsed:
@@ -145,11 +154,11 @@ def _should_report_missing_function_docstring(
 ) -> bool:
     """Check whether one function or method is in scope, lacks a docstring, and matches no exemption.
 
-    Keeps boilerplate stubs (abstract methods, overloads, property setters/deleters, protocol stubs, single-use closures) out of developer reports.
+    Keeps boilerplate stubs (abstract methods, overloads, property setters/deleters, protocol and type-checking stubs, single-use closures) quiet.
 
     Args:
         node: Callable definition whose name, existing docstring, and exemption markers are checked.
-        parents: Parent chain from module down to immediate parent, used for protocol-stub and nested-closure checks.
+        parents: Parent chain from module down to immediate parent, used for the stub and nested-closure checks.
         display_path: Relative file path used to recognize pytest-style `test_*` functions inside test files.
         every_callable: True includes private helpers and `test_*` functions; False limits findings to public non-test callables.
 
@@ -163,11 +172,13 @@ def _should_report_missing_function_docstring(
     if not every_callable and node.name.startswith("test_") and is_test_file(display_path):
         return False
     return not (
-        extract_docstring(node) is not None
+        # A blank docstring says nothing, so it counts as missing.
+        (extract_docstring(node) or "").strip()
         or is_abstract_method(node)
         or is_overload_stub(node)
         or is_property_setter_or_deleter(node)
         or is_protocol_method_stub(node, parents)
+        or is_type_checking_stub(node, parents)
         or _is_single_callsite_closure(node, parents)
     )
 
@@ -258,15 +269,16 @@ def _missing_function_docstring_finding(unit: AnalysisUnit, definition: RuleDefi
     )
 
 
-def _missing_docstring_message(node: FunctionNode, symbol: str) -> str:
+def _missing_docstring_message(node: FunctionNode, symbol: str, *, every_callable: bool) -> str:
     """Tailor the finding message to the callable's signature and body so developers are only asked for applicable sections.
 
     Args:
         node: Undocumented function node whose parameters, return behaviour, and raise statements are inspected.
         symbol: Qualified symbol rendered in the developer-facing message.
+        every_callable: Whether callables that return nothing must say so. A public-only scan does not ask for that.
 
     Returns:
-        Human-readable prompt listing intent, non-private parameters, Returns/Yields when applicable, and Raises for exceptions that may escape.
+        Human-readable prompt listing intent, non-private parameters, the result (even None), and Raises for exceptions that may escape.
     """
     wanted = ["a brief intent description"]
     parameters = [name for name in signature_param_names(node) if not name.startswith("_")]
@@ -274,11 +286,16 @@ def _missing_docstring_message(node: FunctionNode, symbol: str) -> str:
     if parameters:
         entries = "an entry for parameter" if len(parameters) == 1 else "entries for parameters"
         wanted.append(f"{entries} {quoted_names(parameters)}")
-    # Generators document yielded items; non-generators ask for Returns only when a meaningful value is returned.
+    # Every callable documents its result, so asking now saves a second finding once the docstring exists.
     if is_generator(node):
         wanted.append("a Yields section")
-    elif _returns_documentable_value(node):
+    # The body of a method left to subclasses says nothing about the result that callers get.
+    elif _returns_documentable_value(node) or (node.returns is None and is_left_to_subclasses(node)):
         wanted.append("a Returns section")
+    elif never_returns(node):
+        wanted.append("a statement that it never returns")
+    elif every_callable:
+        wanted.append("a statement that it returns None")
     # A locally handled exception adds no obligation to the caller.
     if has_raise_in_body(node):
         wanted.append("a Raises section")
@@ -293,9 +310,9 @@ def _returns_documentable_value(node: FunctionNode) -> bool:
         node: Function inspected for a non-None return annotation or an explicit value-bearing return/yield statement.
 
     Returns:
-        True when callers receive a non-None value; False for `-> None` annotations or procedures with no returned value.
+        True when callers receive a non-None value; False for `-> None` or `-> NoReturn` annotations and procedures with no returned value.
     """
-    # Trust an explicit return type annotation first so `-> None` procedures never get a noisy Returns prompt.
+    # Trust an explicit return type annotation first, so a `-> None` procedure is asked to state None.
     if has_return_annotation(node):
-        return not has_none_only_return(node)
+        return not has_none_only_return(node) and not never_returns(node)
     return returns_value(node)

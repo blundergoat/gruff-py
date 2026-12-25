@@ -1,5 +1,6 @@
 """Reads and applies project ``.gitignore`` files for source discovery."""
 
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -28,10 +29,11 @@ def _load_spec(directory: Path) -> GitIgnoreSpec | None:
 
 
 def _usable_lines(lines: list[str]) -> list[str]:
-    """Drop each .gitignore line pathspec cannot compile, so one bad line costs only itself, as it does in git.
+    """Drop each .gitignore line pathspec cannot compile, so one bad line costs only itself instead of ending the scan with a traceback.
 
     Git treats a lone ``!`` or a pattern ending in an unescaped backslash as matching nothing; pathspec raises a
-    ValueError for both, which would otherwise end the whole scan with a traceback.
+    ValueError for both. A reversed range such as ``[z-a]`` gets past pathspec, but ``re`` refuses to compile it.
+    Git still matches that range's first character; here the line is dropped like the others.
 
     Args:
         lines: The file's lines, comments and blank lines included.
@@ -43,7 +45,7 @@ def _usable_lines(lines: list[str]) -> list[str]:
     for line in lines:
         try:
             GitIgnoreSpec.from_lines([line])
-        except ValueError:
+        except (ValueError, re.error):
             continue
         usable.append(line)
     return usable

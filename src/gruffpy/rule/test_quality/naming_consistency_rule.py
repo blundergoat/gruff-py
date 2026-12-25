@@ -12,6 +12,7 @@ from gruffpy.finding.pillar import Pillar
 from gruffpy.finding.rule_tier import RuleTier
 from gruffpy.finding.severity import Severity
 from gruffpy.parser.analysis_unit import AnalysisUnit
+from gruffpy.rule._python_dynamism import _decorator_name, defines_test_method
 from gruffpy.rule.context import RuleContext
 from gruffpy.rule.definition import RuleDefinition
 from gruffpy.rule.rule import Rule
@@ -55,7 +56,7 @@ class NamingConsistencyRule(Rule):
             return []
         conventions: set[str] = set()
         for node in unit.tree.body:
-            if not isinstance(node, ast.ClassDef):
+            if not isinstance(node, ast.ClassDef) or not _holds_tests(node):
                 continue
             if node.name.startswith("Test"):
                 conventions.add("TestPrefix")
@@ -79,3 +80,15 @@ class NamingConsistencyRule(Rule):
                 metadata={"conventions": sorted(conventions)},
             ),
         ]
+
+
+def _holds_tests(cls: ast.ClassDef) -> bool:
+    """Tell a test class from a model or mixin that only has a test-like name, such as ``TestPoint``.
+
+    Args:
+        cls: Top-level class in a test file.
+
+    Returns:
+        True when the class defines a ``test*`` method or extends a base named like a test class.
+    """
+    return defines_test_method(cls) or any(_decorator_name(base).endswith(("Test", "Tests", "TestCase", "TestBase")) for base in cls.bases)

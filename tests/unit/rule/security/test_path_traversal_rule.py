@@ -1,3 +1,5 @@
+import pytest
+
 from gruffpy.rule.security.path_traversal_rule import PathTraversalRule
 from tests.unit.rule.security._helpers import default_ctx, make_unit
 
@@ -166,3 +168,469 @@ def test_carries_security_metadata():
     finding = PathTraversalRule().analyse(make_unit(src), default_ctx())[0]
     assert finding.metadata["sinkLabel"] == "filesystem"
     assert finding.metadata["sourceLabel"] == "user-controlled-path"
+
+
+@pytest.mark.parametrize(
+    ("source", "reported"),
+    [
+        pytest.param(
+            "import os\n"
+            "from pathlib import Path\n"
+            "from flask import abort, request\n"
+            "BASE = Path('/srv')\n"
+            "ALLOWED = {'a.txt'}\n"
+            "def show():\n"
+            "    name = request.args['name']\n"
+            "    return open(os.path.join('/srv', name)).read()\n",
+            1,
+            id="joined",
+        ),
+        pytest.param(
+            "from os.path import join as j\n"
+            "import os\n"
+            "from pathlib import Path\n"
+            "from flask import abort, request\n"
+            "BASE = Path('/srv')\n"
+            "ALLOWED = {'a.txt'}\n"
+            "def show():\n"
+            "    name = request.args['name']\n"
+            "    return open(j('/srv', name)).read()\n",
+            1,
+            id="joined-by-imported-name",
+        ),
+        pytest.param(
+            "import os\n"
+            "from pathlib import Path\n"
+            "from flask import abort, request\n"
+            "BASE = Path('/srv')\n"
+            "ALLOWED = {'a.txt'}\n"
+            "def show():\n"
+            "    name = request.args['name']\n"
+            "    return open(BASE / name).read()\n",
+            1,
+            id="slash",
+        ),
+        pytest.param(
+            "import os\n"
+            "from pathlib import Path\n"
+            "from flask import abort, request\n"
+            "BASE = Path('/srv')\n"
+            "ALLOWED = {'a.txt'}\n"
+            "def show():\n"
+            "    name = request.args['name']\n"
+            "    return (BASE / name).read_text()\n",
+            1,
+            id="slash-then-read",
+        ),
+        pytest.param(
+            "import os\n"
+            "from pathlib import Path\n"
+            "from flask import abort, request\n"
+            "BASE = Path('/srv')\n"
+            "ALLOWED = {'a.txt'}\n"
+            "def show():\n"
+            "    name = request.args['name']\n"
+            "    return Path('/srv', name).read_text()\n",
+            1,
+            id="second-part-of-path",
+        ),
+        pytest.param(
+            "import os\n"
+            "from pathlib import Path\n"
+            "from flask import abort, request\n"
+            "BASE = Path('/srv')\n"
+            "ALLOWED = {'a.txt'}\n"
+            "def show():\n"
+            "    return open(request.args.get('name') or 'index.html').read()\n",
+            1,
+            id="fallback",
+        ),
+        pytest.param(
+            "import os\n"
+            "from pathlib import Path\n"
+            "from flask import abort, request\n"
+            "BASE = Path('/srv')\n"
+            "ALLOWED = {'a.txt'}\n"
+            "def show():\n"
+            "    with lock:\n"
+            "        name = request.args['name']\n"
+            "        return open(name).read()\n",
+            1,
+            id="inside-with",
+        ),
+        pytest.param(
+            "import os\n"
+            "from pathlib import Path\n"
+            "from flask import abort, request\n"
+            "BASE = Path('/srv')\n"
+            "ALLOWED = {'a.txt'}\n"
+            "def show():\n"
+            "    name = request.args['name']\n"
+            "    with lock:\n"
+            "        name = 'a.txt'\n"
+            "        return open(name).read()\n",
+            0,
+            id="replaced-inside-with",
+        ),
+        pytest.param(
+            "import os\n"
+            "from pathlib import Path\n"
+            "from flask import abort, request\n"
+            "BASE = Path('/srv')\n"
+            "ALLOWED = {'a.txt'}\n"
+            "def show():\n"
+            "    for name in request.form.getlist('names'):\n"
+            "        os.remove(name)\n",
+            1,
+            id="loop-over-names",
+        ),
+        pytest.param(
+            "import os\n"
+            "from pathlib import Path\n"
+            "from flask import abort, request\n"
+            "BASE = Path('/srv')\n"
+            "ALLOWED = {'a.txt'}\n"
+            "def show():\n"
+            "    name = request.args['name']\n"
+            "    for name in ALLOWED:\n"
+            "        os.remove(name)\n",
+            0,
+            id="loop-reuses-the-name",
+        ),
+        pytest.param(
+            "import os\n"
+            "from pathlib import Path\n"
+            "from flask import abort, request\n"
+            "BASE = Path('/srv')\n"
+            "ALLOWED = {'a.txt'}\n"
+            "def show():\n"
+            "    if request.method == 'POST':\n"
+            "        name = request.form['name']\n"
+            "    else:\n"
+            "        return ''\n"
+            "    return open(name).read()\n",
+            1,
+            id="other-branch-returns",
+        ),
+        pytest.param(
+            "import os\n"
+            "from pathlib import Path\n"
+            "from flask import abort, request\n"
+            "BASE = Path('/srv')\n"
+            "ALLOWED = {'a.txt'}\n"
+            "def show():\n"
+            "    try:\n"
+            "        name = request.args['name']\n"
+            "    except KeyError:\n"
+            "        abort(400)\n"
+            "    return open(name).read()\n",
+            1,
+            id="handler-aborts",
+        ),
+        pytest.param(
+            "import os\n"
+            "from pathlib import Path\n"
+            "from flask import abort, request\n"
+            "BASE = Path('/srv')\n"
+            "ALLOWED = {'a.txt'}\n"
+            "def show():\n"
+            "    try:\n"
+            "        name = request.args['name']\n"
+            "    except KeyError:\n"
+            "        name = 'a.txt'\n"
+            "    return open(name).read()\n",
+            0,
+            id="handler-replaces",
+        ),
+        pytest.param(
+            "import os\n"
+            "from pathlib import Path\n"
+            "from flask import abort, request\n"
+            "BASE = Path('/srv')\n"
+            "ALLOWED = {'a.txt'}\n"
+            "def show():\n"
+            "    name = request.args['name']\n"
+            "    if name not in ALLOWED:\n"
+            "        abort(404)\n"
+            "    return open(os.path.join('/srv', name)).read()\n",
+            0,
+            id="allowed-names",
+        ),
+        pytest.param(
+            "import os\n"
+            "from pathlib import Path\n"
+            "from flask import abort, request\n"
+            "BASE = Path('/srv')\n"
+            "ALLOWED = {'a.txt'}\n"
+            "def show():\n"
+            "    name = request.args['name']\n"
+            "    if name not in ALLOWED:\n"
+            "        log(name)\n"
+            "    return open(name).read()\n",
+            1,
+            id="check-without-exit",
+        ),
+        pytest.param(
+            "import os\n"
+            "from pathlib import Path\n"
+            "from flask import abort, request\n"
+            "BASE = Path('/srv')\n"
+            "ALLOWED = {'a.txt'}\n"
+            "def show():\n"
+            "    name = request.args['name']\n"
+            "    if name not in ALLOWED:\n"
+            "        abort(404)\n"
+            "    name = request.args['other']\n"
+            "    return open(name).read()\n",
+            1,
+            id="replaced-after-the-check",
+        ),
+        pytest.param(
+            "import os\n"
+            "from pathlib import Path\n"
+            "from flask import abort, request\n"
+            "BASE = Path('/srv')\n"
+            "ALLOWED = {'a.txt'}\n"
+            "def show():\n"
+            "    name = request.args['name']\n"
+            "    if name == request.args['other']:\n"
+            "        return open(name).read()\n",
+            1,
+            id="compared-with-request-data",
+        ),
+        pytest.param(
+            "import os\n"
+            "from pathlib import Path\n"
+            "from flask import abort, request\n"
+            "BASE = Path('/srv')\n"
+            "ALLOWED = {'a.txt'}\n"
+            "def show():\n"
+            "    path = os.path.join('/srv', request.args['name'])\n"
+            "    if not os.path.realpath(path).startswith('/srv/'):\n"
+            "        return ''\n"
+            "    return open(path).read()\n",
+            0,
+            id="resolved-path-checked",
+        ),
+        pytest.param(
+            "import os\n"
+            "from pathlib import Path\n"
+            "from flask import abort, request\n"
+            "BASE = Path('/srv')\n"
+            "ALLOWED = {'a.txt'}\n"
+            "def show():\n"
+            "    name = request.args['name']\n"
+            "    if '..' in name:\n"
+            "        abort(400)\n"
+            "    return open(os.path.join('/srv', name)).read()\n",
+            1,
+            id="dots-refused-only",
+        ),
+        pytest.param(
+            "import os\n"
+            "from pathlib import Path\n"
+            "from flask import abort, request\n"
+            "BASE = Path('/srv')\n"
+            "ALLOWED = {'a.txt'}\n"
+            "def show():\n"
+            "    upload = request.files['file']\n"
+            "    return open(os.path.join('/srv', upload.filename), 'wb')\n",
+            1,
+            id="flask-upload-name",
+        ),
+        pytest.param(
+            "import os\n"
+            "from django.http import HttpResponse\n"
+            "def save(request):\n"
+            "    upload = request.FILES['file']\n"
+            "    return open(os.path.join('/srv', upload.name), 'wb')\n",
+            0,
+            id="django-upload-name",
+        ),
+        pytest.param(
+            "import os, re\n"
+            "from flask import abort, request\n"
+            "def show(tx):\n"
+            "    name = request.args['name']\n"
+            "    if os.path.exists(os.path.abspath(name)):\n"
+            "        return open(name).read()\n",
+            1,
+            id="path-only-tested-for-existence",
+        ),
+        pytest.param(
+            "import os, re\n"
+            "from flask import abort, request\n"
+            "def show(tx):\n"
+            "    name = request.args['name']\n"
+            "    if os.path.realpath(name).startswith('/srv/'):\n"
+            "        return ''\n"
+            "    return open(name).read()\n",
+            1,
+            id="wrong-side-of-the-path-check",
+        ),
+        pytest.param(
+            "import os, re\n"
+            "from flask import abort, request\n"
+            "_ANY = re.compile('.*')\n"
+            "def show(tx):\n"
+            "    name = request.args['name']\n"
+            "    if _ANY.fullmatch(name):\n"
+            "        return open(name).read()\n",
+            1,
+            id="compiled-pattern-that-allows-any-text",
+        ),
+        pytest.param(
+            "import os, re\n"
+            "from flask import abort, request\n"
+            "def show(tx):\n"
+            "    name = request.args['name']\n"
+            "    if re.fullmatch('[a-z./]+', name):\n"
+            "        return open(name).read()\n",
+            1,
+            id="pattern-with-a-slash",
+        ),
+        pytest.param(
+            "import os, re\n"
+            "from flask import abort, request\n"
+            "def show(tx):\n"
+            "    name = request.args['name']\n"
+            "    if not name.isalnum():\n"
+            "        tx.abort()\n"
+            "    return open(name).read()\n",
+            1,
+            id="another-abort-does-not-leave",
+        ),
+        pytest.param(
+            "import os, re\n"
+            "from flask import abort, request\n"
+            "def show(tx):\n"
+            "    name = request.args['name']\n"
+            "    if not name.isalnum():\n"
+            "        return ''\n"
+            "    if tx:\n"
+            "        name = request.args['other']\n"
+            "    return open(name).read()\n",
+            1,
+            id="new-value-in-one-branch",
+        ),
+        pytest.param(
+            "import os, re\n"
+            "from flask import abort, request\n"
+            "def show(tx):\n"
+            "    name = request.args['name']\n"
+            "    if not name.isalnum():\n"
+            "        return ''\n"
+            "    while tx.next():\n"
+            "        open(name)\n"
+            "        name = request.args['other']\n",
+            1,
+            id="new-value-for-the-next-round",
+        ),
+        pytest.param(
+            "import os, re\n"
+            "from flask import abort, request\n"
+            "def show(tx):\n"
+            "    name = request.args['name']\n"
+            "    if name.isalnum():\n"
+            "        with tx:\n"
+            "            return open(name).read()\n",
+            0,
+            id="checked-name-inside-a-block",
+        ),
+        pytest.param(
+            "import os\n"
+            "from flask import request\n"
+            "from werkzeug.utils import secure_filename\n"
+            "def show():\n"
+            "    name = request.args['name']\n"
+            "    if os.path.realpath(name) == name:\n"
+            "        return open(name)\n",
+            1,
+            id="compared-with-its-own-full-path",
+        ),
+        pytest.param(
+            "import os\n"
+            "from flask import request\n"
+            "from werkzeug.utils import secure_filename\n"
+            "def show():\n"
+            "    name = request.args['name']\n"
+            "    if name == name.strip():\n"
+            "        return open('/srv/' + name)\n",
+            1,
+            id="compared-with-itself",
+        ),
+        pytest.param(
+            "import os\n"
+            "from flask import request\n"
+            "from werkzeug.utils import secure_filename\n"
+            "def show():\n"
+            "    name = request.args['name']\n"
+            "    if name in [request.args['other']]:\n"
+            "        return open('/srv/' + name)\n",
+            1,
+            id="compared-with-another-request-value",
+        ),
+        pytest.param(
+            "import os\n"
+            "from flask import request\n"
+            "from werkzeug.utils import secure_filename\n"
+            "def show():\n"
+            "    name = request.args['name']\n"
+            "    if name not in ('a', 'b'):\n"
+            "        return ''\n"
+            "    name += request.args['rest']\n"
+            "    return open('/srv/' + name)\n",
+            1,
+            id="extended-after-the-check",
+        ),
+        pytest.param(
+            "import os\n"
+            "from flask import request\n"
+            "from werkzeug.utils import secure_filename\n"
+            "def show():\n"
+            "    name = request.args['name']\n"
+            "    if name not in ('a', 'b'):\n"
+            "        return ''\n"
+            "    name += '.txt'\n"
+            "    return open('/srv/' + name)\n",
+            0,
+            id="fixed-ending-after-the-check",
+        ),
+        pytest.param(
+            "import os\n"
+            "from flask import request\n"
+            "from werkzeug.utils import secure_filename\n"
+            "def show():\n"
+            "    name = request.args['name']\n"
+            "    if name != secure_filename(name):\n"
+            "        return ''\n"
+            "    return open('/srv/' + name)\n",
+            0,
+            id="compared-with-its-cleaned-form",
+        ),
+        pytest.param(
+            "import os\n"
+            "from flask import request\n"
+            "from werkzeug.utils import secure_filename\n"
+            "def show():\n"
+            "    name = request.args['name']\n"
+            "    path = os.path.join('/srv', name)\n"
+            "    if os.path.commonpath(['/srv', os.path.realpath(path)]) != '/srv':\n"
+            "        return ''\n"
+            "    return open(path)\n",
+            0,
+            id="folder-compared-with-the-base",
+        ),
+    ],
+)
+def test_request_data_followed_through_joins_and_checks(source, reported):
+    """Follow request data through path joins, loops and early exits, and stop where a check proved it harmless.
+
+    Args:
+        source: Code to scan; the cases cover joined paths, fallbacks, blocks, early exits, checks and upload names.
+        reported: Number of findings expected.
+
+    Returns:
+        None; assertion failures report mismatches to the test runner.
+    """
+    assert len(PathTraversalRule().analyse(make_unit(source), default_ctx())) == reported

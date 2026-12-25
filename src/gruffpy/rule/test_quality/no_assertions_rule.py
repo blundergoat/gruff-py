@@ -33,7 +33,7 @@ from gruffpy.rule.test_quality._test_quality_node_helper import (
     is_pytest_fixture_decorator,
     test_functions,
 )
-from gruffpy.rule.test_quality._test_quality_scope import TestScope, TestScopeKind
+from gruffpy.rule.test_quality._test_quality_scope import TestScopeKind
 
 _PYTEST_ASSERTION_HELPERS: frozenset[str] = frozenset({"raises", "warns", "deprecated_call", "approx", "fail"})
 # Pytest collects these files unless the project configures its own ``python_files`` globs.
@@ -122,8 +122,8 @@ class NoAssertionsRule(Rule):
         for fn, scope in test_functions(unit):
             if not collection.is_collected(scope.kind):
                 continue
-            # Fixtures, conftest helpers, and task-runner sessions support tests but are not test cases.
-            if _is_no_assertions_support_function(fn, scope, task_runner_decorators):
+            # Fixtures and task-runner sessions support tests but are not test cases.
+            if _is_no_assertions_support_function(fn, task_runner_decorators):
                 continue
             # Recognized assertion syntax satisfies this rule even when its execution cannot be established.
             if _has_any_assertion(fn, imported_pytest_assertions):
@@ -470,21 +470,16 @@ def _imported_task_runner_decorators(tree: ast.AST) -> frozenset[str]:
 
 def _is_no_assertions_support_function(
     fn: ast.FunctionDef | ast.AsyncFunctionDef,
-    scope: TestScope,
     task_runner_decorators: frozenset[str],
 ) -> bool:
     """Identify candidate functions to skip when checking for missing assertions.
 
     Args:
         fn: Candidate whose decorators are checked for an exemption.
-        scope: Classification used to exempt conftest functions.
         task_runner_decorators: Accepted spellings for nox.session and invoke.task, including recognized import aliases.
 
     Returns:
-        True for conftest functions or candidates with a recognized fixture or task-runner decorator.
+        True for candidates with a recognized fixture or task-runner decorator.
     """
-    # Treat conftest functions as support code even when their names resemble test cases.
-    if scope.kind is TestScopeKind.CONFTEST:
-        return True
     # A recognized decorator exempts even a function whose name begins with test_.
     return any(is_pytest_fixture_decorator(decorator) or _decorator_name(decorator) in task_runner_decorators for decorator in fn.decorator_list)

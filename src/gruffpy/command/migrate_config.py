@@ -157,7 +157,8 @@ def _resolve_target(project_root: Path, config_path: Path | None) -> Path:
         return config_path
     for name in (".gruff-py.yaml", ".gruff.yaml"):
         candidate = project_root / name
-        if candidate.exists():
+        # Git can store a link to a device under this name, and reading one may never end.
+        if candidate.is_file():
             return candidate
     if (project_root / "pyproject.toml").exists():
         raise ConfigError(_TOML_GUIDANCE)

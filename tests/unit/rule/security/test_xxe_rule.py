@@ -1,5 +1,10 @@
+import pytest
+
 from gruffpy.rule.security.xxe_rule import XxeRule
 from tests.unit.rule.security._helpers import default_ctx, make_unit
+
+# Python's own parsers read other files only after this setting, so the tests that expect one of them to report need it.
+_ENTITIES_ON = "from xml.sax.handler import feature_external_ges\nreader.setFeature(feature_external_ges, True)\n"
 
 
 def test_etree_parse_via_aliased_import_emits():
@@ -8,7 +13,7 @@ def test_etree_parse_via_aliased_import_emits():
     Returns:
         None. Successful completion means the assertions passed.
     """
-    src = "import xml.etree.ElementTree as ET\ntree = ET.parse('x.xml')\n"
+    src = _ENTITIES_ON + "import xml.etree.ElementTree as ET\ntree = ET.parse('x.xml')\n"
     findings = XxeRule().analyse(make_unit(src), default_ctx())
     assert len(findings) == 1
     assert findings[0].metadata["target"] == "xml.etree.ElementTree.parse"
@@ -20,7 +25,7 @@ def test_etree_fromstring_via_from_import_emits():
     Returns:
         None. Successful completion means the assertions passed.
     """
-    src = "from xml.etree import ElementTree as ET\nET.fromstring(payload)\n"
+    src = _ENTITIES_ON + "from xml.etree import ElementTree as ET\nET.fromstring(payload)\n"
     findings = XxeRule().analyse(make_unit(src), default_ctx())
     assert len(findings) == 1
     assert findings[0].metadata["target"] == "xml.etree.ElementTree.fromstring"
@@ -32,7 +37,7 @@ def test_etree_parse_via_direct_function_import_emits():
     Returns:
         None. Successful completion means the assertions passed.
     """
-    src = "from xml.etree.ElementTree import parse\nparse('x.xml')\n"
+    src = _ENTITIES_ON + "from xml.etree.ElementTree import parse\nparse('x.xml')\n"
     findings = XxeRule().analyse(make_unit(src), default_ctx())
     assert len(findings) == 1
 
@@ -43,7 +48,7 @@ def test_sax_parse_emits():
     Returns:
         None. Successful completion means the assertions passed.
     """
-    src = "import xml.sax\nxml.sax.parse(stream, handler)\n"
+    src = _ENTITIES_ON + "import xml.sax\nxml.sax.parse(stream, handler)\n"
     findings = XxeRule().analyse(make_unit(src), default_ctx())
     assert len(findings) == 1
 
@@ -54,7 +59,7 @@ def test_minidom_parse_emits():
     Returns:
         None. Successful completion means the assertions passed.
     """
-    src = "import xml.dom.minidom\nxml.dom.minidom.parse(stream)\n"
+    src = _ENTITIES_ON + "import xml.dom.minidom\nxml.dom.minidom.parse(stream)\n"
     findings = XxeRule().analyse(make_unit(src), default_ctx())
     assert len(findings) == 1
 
@@ -65,7 +70,7 @@ def test_pulldom_parse_string_emits():
     Returns:
         None. Successful completion means the assertions passed.
     """
-    src = "from xml.dom import pulldom\npulldom.parseString(payload)\n"
+    src = _ENTITIES_ON + "from xml.dom import pulldom\npulldom.parseString(payload)\n"
     findings = XxeRule().analyse(make_unit(src), default_ctx())
     assert len(findings) == 1
 
@@ -104,7 +109,7 @@ def test_defusedxml_file_suppresses_all_findings():
         "import xml.etree.ElementTree as ET\n"
         "tree = ET.parse('legacy.xml')\n"
         "safe_tree = safe_parse('new.xml')\n"
-    )
+    ) + _ENTITIES_ON
     assert XxeRule().analyse(make_unit(src), default_ctx()) == []
 
 
@@ -114,7 +119,7 @@ def test_defusedxml_top_level_import_suppresses():
     Returns:
         None. Successful completion means the assertions passed.
     """
-    src = "import defusedxml\nimport xml.etree.ElementTree as ET\nET.parse('x.xml')\n"
+    src = _ENTITIES_ON + "import defusedxml\nimport xml.etree.ElementTree as ET\nET.parse('x.xml')\n"
     assert XxeRule().analyse(make_unit(src), default_ctx()) == []
 
 
@@ -144,7 +149,86 @@ def test_carries_security_metadata():
     Returns:
         None. Successful completion means the assertions passed.
     """
-    src = "import xml.etree.ElementTree as ET\nET.parse('x.xml')\n"
+    src = _ENTITIES_ON + "import xml.etree.ElementTree as ET\nET.parse('x.xml')\n"
     finding = XxeRule().analyse(make_unit(src), default_ctx())[0]
     assert finding.metadata["sinkLabel"] == "xml-parser"
     assert finding.metadata["sourceLabel"] == "xml-input"
+
+
+@pytest.mark.parametrize(
+    ("setting", "reported"),
+    [
+        ("", False),
+        ("parser.setFeature(handler.feature_external_ges, False)", False),
+        ("parser.setFeature(handler.feature_external_ges, True)", True),
+        ("parser.setFeature(handler.feature_external_ges, allow_files)", True),
+        ('parser.setFeature("http://xml.org/sax/features/external-general-entities", 1)', True),
+        ("from xml.sax.handler import feature_external_ges as files\nparser.setFeature(files, True)", True),
+        ("parser.setFeature(handler.feature_namespaces, True)", False),
+        ("parser.setFeature(handler.feature_external_ges, state=True)", True),
+    ],
+    ids=["default", "off", "on", "unknown-value", "on-by-address", "on-by-alias", "another-feature", "on-by-keyword"],
+)
+def test_standard_parser_reports_only_when_external_entities_are_on(setting: str, reported: bool) -> None:
+    """Report Python's own parsers only in a file that lets them read other files.
+
+    Args:
+        setting: Code that configures the parser.
+        reported: Whether the parser can then read another file, or the rule cannot tell.
+
+    Returns:
+        None. Successful completion means the assertions passed.
+    """
+    src = f"from xml.dom import pulldom\nfrom xml.sax import handler\nparser = build_parser()\n{setting}\npulldom.parse(stream, parser)\n"
+    assert bool(XxeRule().analyse(make_unit(src), default_ctx())) is reported
+
+
+@pytest.mark.parametrize(
+    ("call", "reported"),
+    [
+        ("etree.parse(path, etree.XMLParser(resolve_entities=False))", False),
+        ("etree.fromstring(text, parser=etree.XMLParser(resolve_entities=False, load_dtd=False))", False),
+        ("etree.parse(path, etree.XMLParser(huge_tree=True))", True),
+        ("etree.parse(path, etree.XMLParser(resolve_entities=False, load_dtd=True))", True),
+        ("etree.parse(path, etree.XMLParser(resolve_entities=False, dtd_validation=True))", True),
+        ("etree.parse(path, etree.XMLParser(resolve_entities=False, attribute_defaults=True))", True),
+        ("etree.parse(path, etree.XMLParser(resolve_entities=False, **options))", True),
+        ("etree.parse(path, shared_parser)", True),
+    ],
+    ids=["entities-off", "entities-and-dtd-off", "other-option", "loads-dtd", "validates-dtd", "dtd-defaults", "unknown-options", "unknown-parser"],
+)
+def test_lxml_call_is_safe_only_with_a_parser_that_reads_no_other_file(call: str, reported: bool) -> None:
+    """Report an lxml call unless its parser refuses entities and every option that loads a DTD.
+
+    Args:
+        call: lxml call with its own parser.
+        reported: Whether some lxml release would read another file through it, or the rule cannot tell.
+
+    Returns:
+        None. Successful completion means the assertions passed.
+    """
+    findings = XxeRule().analyse(make_unit(f"from lxml import etree\n{call}\n"), default_ctx())
+    assert bool(findings) is reported
+    assert all("resolve_entities=False" in (finding.remediation or "") for finding in findings)
+
+
+def test_a_safe_lxml_parser_excuses_only_the_calls_that_get_it() -> None:
+    """Keep reporting calls with no parser, an unknown one or one that is replaced, although the file also has a safe parser.
+
+    Returns:
+        None. Successful completion means the assertions passed.
+    """
+    src = (
+        "from lxml import etree\n"
+        "class Reader:\n"
+        "    _parser = etree.XMLParser(resolve_entities=False)\n"
+        "    def read(self, data, other):\n"
+        "        etree.fromstring(data, self._parser)\n"
+        "        etree.fromstring(data, parser=self._parser)\n"
+        "        etree.fromstring(data, parser=None)\n"
+        "        etree.fromstring(data, other)\n"
+        "changed = etree.XMLParser(resolve_entities=False)\n"
+        "changed = etree.XMLParser()\n"
+        "etree.fromstring(data, changed)\n"
+    )
+    assert sorted(finding.line or 0 for finding in XxeRule().analyse(make_unit(src), default_ctx())) == [7, 8, 11]

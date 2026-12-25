@@ -3911,7 +3911,7 @@ def test_cli_fail_on_config_applies_when_no_flag(tmp_path: Path, monkeypatch: py
     src = tmp_path / "src"
     src.mkdir()
     # Keep the module at the same size as in test_cli_fail_on_flag_wins_over_fail_on_config so the gate inputs are comparable.
-    warning_lines = "\n".join(f"x{i} = {i}" for i in range(500)) + "\n"
+    warning_lines = "\n".join(f"value{i} = {i}" for i in range(500)) + "\n"
     (src / "warn.py").write_text(warning_lines)
     (tmp_path / ".gruff-py.yaml").write_text("schemaVersion: gruff-py.config.v0.1\nfailOn:\n  analyse: error\n")
 
@@ -3934,7 +3934,7 @@ def test_cli_fail_on_flag_wins_over_fail_on_config(tmp_path: Path, monkeypatch: 
     monkeypatch.chdir(tmp_path)
     src = tmp_path / "src"
     src.mkdir()
-    warning_lines = "\n".join(f"x{i} = {i}" for i in range(500)) + "\n"
+    warning_lines = "\n".join(f"value{i} = {i}" for i in range(500)) + "\n"
     (src / "warn.py").write_text(warning_lines)
     (tmp_path / ".gruff-py.yaml").write_text("schemaVersion: gruff-py.config.v0.1\nfailOn:\n  analyse: error\n")
 

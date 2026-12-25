@@ -5,8 +5,11 @@ Only real comments can affect a finding or trigger a request for a reason.
 """
 
 import io
+import re
 import tokenize
 from dataclasses import dataclass
+
+_TOOL_COMMENT = re.compile(r"(?:mypy|pyright|pylint|ruff|flake8|fmt|isort|type|ty|pragma|gruff)\s*:|(?:noqa|nosec|noinspection)\b", re.IGNORECASE)
 
 
 @dataclass(frozen=True, slots=True)
@@ -58,3 +61,15 @@ def scan_comments(source: str) -> tuple[SourceComment, ...]:
         # If the user scans a file with an unfinished triple-quoted string, keep earlier comments. The parser reports the syntax failure.
         return tuple(comments)
     return tuple(comments)
+
+
+def is_tool_comment(body: str) -> bool:
+    """Tell an instruction to a linter, type checker or formatter from a comment written for people.
+
+    Args:
+        body: Comment text without its leading ``#``.
+
+    Returns:
+        True for text such as ``noqa: F401`` or ``type: ignore``, which explains nothing to a reader.
+    """
+    return _TOOL_COMMENT.match(body.lstrip(": ")) is not None

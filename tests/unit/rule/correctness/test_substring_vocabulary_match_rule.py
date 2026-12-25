@@ -140,8 +140,9 @@ def test_phrase_only_vocabulary_is_clean():
     Returns:
         None after checking that the rule reports no findings.
     """
-    src = 'PHRASES = ("reset my password", "talk to a human")\n\ndef route(message):\n    return any(term in message for term in PHRASES)\n'
+    src = 'PHRASES = ("reset my password", "settings/usage")\n\ndef route(message):\n    return any(term in message for term in PHRASES)\n'
     assert _analyse(src) == []
+    assert len(_analyse(src.replace("settings/usage", "fee"))) == 1
 
 
 def test_non_free_text_name_is_clean():
