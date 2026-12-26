@@ -1080,6 +1080,8 @@ _REPORT_COMMAND_DECORATORS: tuple[ClickDecorator, ...] = (
 
 _SUMMARY_COMMAND_DECORATORS: tuple[ClickDecorator, ...] = (
     *_GLOBAL_COMMAND_DECORATORS,
+    _option("--baseline", type=click.Path(path_type=Path), help="Apply the named baseline instead of the project default."),
+    _option("--no-baseline", is_flag=True, help="Skip the project baseline."),
     _option(
         "--deep-scan-budget",
         default="",

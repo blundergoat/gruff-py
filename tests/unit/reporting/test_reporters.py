@@ -25,10 +25,46 @@ from gruffpy.reporting.html_reporter import HtmlReporter
 from gruffpy.reporting.json_reporter import JsonReporter
 from gruffpy.reporting.markdown_reporter import MarkdownReporter
 from gruffpy.reporting.sarif_reporter import SarifReporter
+from gruffpy.reporting.terminal import examples
 from gruffpy.reporting.text_reporter import TextReporter
 from gruffpy.rule.registry import RuleRegistry
 from gruffpy.scoring.score_calculator import ScoreCalculator
 from tests.unit.rule.security._helpers import ctx_enabling, default_ctx, make_text_unit
+
+
+@pytest.mark.parametrize("count", [0, 9, 10, 11])
+def test_terminal_examples_are_limited_per_rule(count: int) -> None:
+    """Keep all nonlisted findings and limit only listed examples.
+
+    Args:
+        count: Number of documentation findings.
+
+    Returns:
+        None. Compares both visible and omitted counts.
+    """
+    rule = "docs.missing-function-docstring"
+    docs = tuple(_finding(rule_id=rule, pillar=Pillar.DOCUMENTATION, line=index + 1) for index in range(count))
+    security = (_finding(),) * 11
+    shown, omitted = examples(docs + security)
+    assert shown == [*security, *docs[:10]]
+    assert omitted == ({rule: 1} if count > 10 else {})
+
+
+def test_terminal_order_preserves_ties_and_rejects_unranked_pillars() -> None:
+    """Show a security warning first, followed by other errors and then warnings.
+
+    Returns:
+        None. Checks example order and unknown rank handling.
+    """
+    security = _finding(severity=Severity.WARNING)
+    size = _finding(pillar=Pillar.SIZE)
+    first = _finding(pillar=Pillar.TEST_QUALITY, severity=Severity.WARNING, file_path="a.py")
+    tied = replace(first, message="Second in input")
+    later = replace(first, file_path="b.py")
+    shown, _ = examples((later, first, tied, size, security))
+    assert shown == [security, size, first, tied, later]
+    with pytest.raises(KeyError, match="coupling"):
+        examples((_finding(pillar=Pillar.COUPLING),))
 
 
 @dataclass(frozen=True, slots=True)
