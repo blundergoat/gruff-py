@@ -12,7 +12,7 @@ import os
 import re
 import subprocess
 from collections.abc import Iterator
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path, PurePosixPath
 
 from gruffpy.analysis.patch_binary import (
@@ -60,11 +60,13 @@ class ChangedRegionSet:
         source: Human-readable source for the changed-region data.
         ranges_by_file: Changed hunks keyed by project-relative display path.
         whole_files: Paths treated as entirely changed, such as untracked files.
+        introduced_files: New files and rename or copy destinations in a piped patch, the only files whose whole-file findings it can show.
     """
 
     source: str
     ranges_by_file: dict[str, tuple[LineRange, ...]] = field(default_factory=dict)
     whole_files: frozenset[str] = frozenset()
+    introduced_files: frozenset[str] = frozenset()
 
     @property
     def active(self) -> bool:
@@ -141,6 +143,7 @@ class _PatchState:
     in_git_metadata: bool = False
     deleted: bool = False
     rename_target: str | None = None
+    introduced_files: set[str] = field(default_factory=set)
     # Hunk-body state, set by a hunk header and cleared when the hunk ends.
     # new_line is the next new-side line number, or None outside a hunk; the remaining counts track lines left on each side.
     # hunk_path is the file that records added lines; None when that file is covered whole or the hunk adds nothing.
@@ -230,11 +233,7 @@ def parse_unified_diff(source: str, patch: str | bytes) -> ChangedRegionSet:
     collapsed = {path: tuple(_merge_ranges(ranges)) for path, ranges in ranges_by_file.items()}
     for file_path in changed_files:
         collapsed.setdefault(file_path, ())
-    return ChangedRegionSet(
-        source=source,
-        ranges_by_file=collapsed,
-        whole_files=frozenset(whole_files),
-    )
+    return ChangedRegionSet(source, collapsed, frozenset(whole_files), frozenset(state.introduced_files))
 
 
 # These headers can complete a permission change, rename or copy without a hunk.
@@ -282,17 +281,19 @@ def changed_regions_from_stdin(project_root: Path, patch: str | bytes) -> Change
         if launch_from_repo == repo_prefix:
             return changed
         # First map launch-relative paths into the repository, then select the requested project below.
-        changed = ChangedRegionSet(
-            source=changed.source,
+        changed = replace(
+            changed,
             ranges_by_file={launch_from_repo + path: ranges for path, ranges in changed.ranges_by_file.items()},
             whole_files=frozenset(launch_from_repo + path for path in changed.whole_files),
+            introduced_files=frozenset(launch_from_repo + path for path in changed.introduced_files),
         )
     if not repo_prefix:
         return changed
-    return ChangedRegionSet(
-        source=changed.source,
+    return replace(
+        changed,
         ranges_by_file={path.removeprefix(repo_prefix): ranges for path, ranges in changed.ranges_by_file.items() if path.startswith(repo_prefix)},
         whole_files=frozenset(path.removeprefix(repo_prefix) for path in changed.whole_files if path.startswith(repo_prefix)),
+        introduced_files=frozenset(path.removeprefix(repo_prefix) for path in changed.introduced_files if path.startswith(repo_prefix)),
     )
 
 
@@ -1131,6 +1132,7 @@ def _did_consume_file_header(
             # An empty new file has no hunk to mark it as wholly new.
             if state.new_file:
                 whole_files.add(state.current_path)
+                state.introduced_files.add(state.current_path)
         return True
     # Git prints no hunks for a file it treats as binary, such as source holding a NUL byte or a path marked -diff.
     # Surviving binary files count as wholly changed; deleted binary files leave no destination to scan.
@@ -1143,6 +1145,7 @@ def _did_consume_file_header(
     if state.in_git_metadata and line.startswith(("rename to ", "copy to ")):
         state.current_path = _normalise_path(_unquote_diff_path(line.split(" to ", 1)[1]))
         state.rename_target = state.current_path
+        state.introduced_files.add(state.current_path)
         changed_files.add(state.current_path)
         return True
     if line.startswith("--- "):
@@ -1239,6 +1242,7 @@ def _consume_new_file_header(
     changed_files.add(state.current_path)
     if state.new_file:
         whole_files.add(state.current_path)
+        state.introduced_files.add(state.current_path)
 
 
 def _consume_hunk_header(
@@ -1377,32 +1381,33 @@ def changed_regions_from_git(
 
     Returns:
         Changed regions from the selected Git diff. In working-tree mode, non-ignored untracked files also get whole-file coverage.
+        In unstaged mode, files with an unresolved merge conflict get it too.
 
     Raises:
         ValueError: Git could not produce the diff or, in working-tree mode, list untracked files.
-            Also raised in staged mode when a staged file has unstaged edits.
+            Also raised in staged mode when a staged file has unstaged edits or a merge conflict remains.
     """
     paths = _with_link_targets(project_root, paths)
     if mode == "working-tree":
         return working_tree_changes(project_root, "HEAD", mode, paths)
     if mode == "staged":
-        staged = parse_unified_diff(
-            "staged",
-            _git(
-                project_root,
-                ["diff", "--cached", *GIT_PATCH_OPTIONS, "--", *paths],
-            ),
-        )
+        # Naming the folder stops Git 2.43 from crashing on `--cached --relative` while a file outside it has a merge conflict.
+        paths = paths or (".",)
+        # The index holds two or three versions of a conflicted file, so there is no staged version to check.
+        if conflicted := conflicted_files(project_root, paths):
+            names = ", ".join(conflicted)
+            raise ValueError(
+                f"staged changes cannot be checked while merge conflicts remain in {names}; resolve and stage them, or use --diff unstaged"
+            )
+        staged = parse_unified_diff("staged", _git(project_root, ["diff", "--cached", *GIT_PATCH_OPTIONS, "--", *paths]))
         _refuse_unstaged_edits(project_root, paths)
         return staged
     if mode == "unstaged":
-        return parse_unified_diff(
-            "unstaged",
-            _git(
-                project_root,
-                ["diff", *GIT_PATCH_OPTIONS, "--", *paths],
-            ),
-        )
+        conflicted = conflicted_files(project_root, paths)
+        # Git describes a conflicted file against both sides at once, which is not a line patch, so check that file whole.
+        selection = [*(paths or (".",)), *(f":(exclude,literal){path}" for path in conflicted)] if conflicted else paths
+        patch = _git(project_root, ["diff", *GIT_PATCH_OPTIONS, "--", *selection])
+        return _with_whole_files(parse_unified_diff("unstaged", patch), conflicted)
     if mode.startswith("-"):
         raise ValueError(f"Invalid Git diff ref '{mode}': refs cannot start with '-'.")
     return parse_unified_diff(
@@ -1412,6 +1417,20 @@ def changed_regions_from_git(
             ["diff", "--merge-base", *GIT_PATCH_OPTIONS, "--end-of-options", mode, "--", *paths],
         ),
     )
+
+
+def conflicted_files(project_root: Path, paths: tuple[str, ...] = ()) -> list[str]:
+    """List files with an unresolved merge conflict. Editing a file does not resolve it; only ``git add`` or ``git rm`` does.
+
+    Args:
+        project_root: Repository directory passed to git -C, which the listed paths are relative to.
+        paths: Pathspecs limiting the list. An empty tuple covers the whole project.
+
+    Returns:
+        Conflicted paths in name order, or an empty list when no merge is unfinished.
+    """
+    listing = _git(project_root, ["diff", "--name-only", "--diff-filter=U", "--relative", "-z", "--", *paths])
+    return sorted(set(listing.split("\0")) - {""})
 
 
 def _with_link_targets(project_root: Path, paths: tuple[str, ...]) -> tuple[str, ...]:
@@ -1823,11 +1842,7 @@ def _with_whole_files(changed: ChangedRegionSet, whole_paths: list[str]) -> Chan
         normalised = _normalise_path(path)
         whole.add(normalised)
         ranges_by_file.setdefault(normalised, ())
-    return ChangedRegionSet(
-        source=changed.source,
-        ranges_by_file=ranges_by_file,
-        whole_files=frozenset(whole),
-    )
+    return replace(changed, ranges_by_file=ranges_by_file, whole_files=frozenset(whole))
 
 
 def _git(project_root: Path, args: list[str]) -> str:

@@ -37,10 +37,13 @@ All notable changes to `gruff-py`, in [Keep a Changelog](https://keepachangelog.
 - `docs.todo-density` reports a file only when it has at least three markers.
 - If you use a baseline, some accepted findings can come back as new. Most are `docs.ignore-directive-reason` where a line has `noqa: E501` and a second ignore,
   or `security.weak-crypto` for passwords, whose message changed. Review them, then run `analyse --generate-baseline`.
+- `hook --diff -` now reports whole-file findings, such as `size.file-length`, for files that the patch adds, renames or copies, so `--fail-on` can stop on them. For files that the patch only edits, they stay hidden.
 
 ### Fixed
 
 - `analyse --diff` and `hook` now check edited lines even when a Git text converter hides them from the displayed patch.
+- `analyse` and `hook` no longer skip a file with merge conflicts or stop with an unrelated error. `--diff unstaged` checks the whole file, and `--diff staged` exits `2` and names the file.
+- `hook --report-size-crossings` now compares functions that share a name in the order they appear, and only if both versions have the same number of them.
 - `docs.missing-return-doc` no longer checks constructors and destructors, and accepts more ways to describe a result, such as `Return: text`.
   It gives its own advice for functions that never return and for methods left to subclasses.
 - `docs.missing-function-docstring` also asks for the result, so writing the docstring no longer leads to a second finding. It skips stubs under `TYPE_CHECKING`.

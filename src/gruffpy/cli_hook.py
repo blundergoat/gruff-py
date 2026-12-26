@@ -285,7 +285,7 @@ def _execute_hook(
     try:
         project_root = _project_root_from_targets(paths)
         scan_paths = _targets_for_root(project_root, paths)
-        base_sizes: dict[str, Finding | None] | None = None
+        base_sizes: dict[tuple[str, int], Finding | None] | None = None
         changed_regions: ChangedRegionSet | None
         if comparison.size_crossings:
             diff_ref, changed_regions = size_comparison_scope(project_root, diff_ref)
@@ -653,7 +653,7 @@ def _hook_base_identities(
     paths: tuple[str, ...],
     source_file_scope: frozenset[str] | None,
     diff_ref: str,
-    base_sizes: dict[str, Finding | None] | None,
+    base_sizes: dict[tuple[str, int], Finding | None] | None,
     config_path: Path | None,
     no_config: bool,
     include_ignored: bool,

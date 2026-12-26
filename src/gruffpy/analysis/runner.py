@@ -97,7 +97,6 @@ class _ReportAssembly:
     exit_code: int
     score: ScoreReport
     display_filter: FindingDisplayFilter
-    hidden_by_display_filter: int
     partial_context_caveat: str | None
     baseline_report: BaselineReport | None
     changed: ChangedRegionSet
@@ -105,6 +104,7 @@ class _ReportAssembly:
     config_warnings: tuple[str, ...]
     suppressions: tuple[SuppressionSummary, ...]
     suppressed_findings: tuple[SuppressedFinding, ...]
+    size_namesakes: dict[str, int]
 
 
 def _evaluated_file_count(units: list[AnalysisUnit]) -> int:
@@ -211,7 +211,6 @@ def run_analysis(request: AnalysisRunRequest) -> AnalysisReport:
     )
     display_filter = request.display_filter.with_configured_floor(config.display_floor)
     display_findings = display_filter.filter_findings(findings)
-    hidden_by_display_filter = len(findings) - len(display_findings)
     partial_context_caveat = _partial_project_context_caveat(registry, config, scan_scope)
 
     return _build_report(
@@ -228,7 +227,6 @@ def run_analysis(request: AnalysisRunRequest) -> AnalysisReport:
             exit_code=exit_code,
             score=score,
             display_filter=display_filter,
-            hidden_by_display_filter=hidden_by_display_filter,
             partial_context_caveat=partial_context_caveat,
             baseline_report=baseline_report,
             changed=changed,
@@ -236,8 +234,26 @@ def run_analysis(request: AnalysisRunRequest) -> AnalysisReport:
             config_warnings=config_warnings,
             suppressions=suppressions,
             suppressed_findings=suppressed_findings,
+            size_namesakes=_size_namesakes(findings, declaration_position),
         )
     )
+
+
+def _size_namesakes(findings: list[Finding], declaration_position: DeclarationPositionResolver) -> dict[str, int]:
+    """Count the functions that share each oversized function's name, so the hook compares lengths only when both versions hold as many.
+
+    Args:
+        findings: Findings with their baseline identities assigned.
+        declaration_position: Lists every declaration of a name in a file, including those with no finding.
+
+    Returns:
+        Counts keyed by baseline identity. A finding without an identity adds nothing.
+    """
+    return {
+        finding.baseline_identity: len(declaration_position.same_named_positions(finding))
+        for finding in findings
+        if finding.rule_id == "size.function-length" and finding.baseline_identity is not None
+    }
 
 
 def _collect_unsuppressed_findings(
@@ -324,7 +340,7 @@ def _build_report(assembly: _ReportAssembly) -> AnalysisReport:
         score=assembly.score,
         # The effective filter, so a configured minimumSeverity floor is reported exactly as the flag is.
         filters=assembly.display_filter,
-        hidden_by_display_filter=assembly.hidden_by_display_filter,
+        hidden_by_display_filter=len(assembly.summary_findings) - len(assembly.display_findings),
         partial_context_caveat=assembly.partial_context_caveat,
         extensions=ReportExtensions(
             baseline=assembly.baseline_report,
@@ -345,6 +361,7 @@ def _build_report(assembly: _ReportAssembly) -> AnalysisReport:
             include_ignored=assembly.request.include_ignored,
             summary_findings=tuple(assembly.summary_findings),
             scanned_paths=assembly.scanned_paths,
+            size_namesakes=assembly.size_namesakes,
         ),
     )
 
