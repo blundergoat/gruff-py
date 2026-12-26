@@ -6,6 +6,8 @@ All notable changes to `gruff-py`, in [Keep a Changelog](https://keepachangelog.
 
 ### Changed
 
+- `analyse --generate-baseline` refuses to overwrite a baseline if a narrower scan would discard unchecked reviews. Repeat the original scan or pass `--force` to discard them.
+- A successful baseline save exits `0` when it accepts all findings. Only unsaved findings can trip the exit gate.
 - `security.xxe` reports the standard library's XML parsers only in files that turn on `feature_external_ges`. Without it, those parsers ignore external entities.
   The rule still reports lxml calls, unless you pass a parser created with `resolve_entities=False`.
 - `dead-code.unused-private-attribute` counts reads in every scanned file, names written as strings, and names that an f-string builds for `getattr`.

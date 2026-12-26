@@ -23,7 +23,7 @@ or a `pyproject.toml` table instead. Convert legacy YAML with `gruff-py migrate-
 
 The generated file also notes that built-in ignored paths and `.gitignore`
 already apply before `paths.ignore`. After reviewing a first scan, run
-`gruff-py analyse . --generate-baseline --fail-on none` if you want future
+`gruff-py analyse . --generate-baseline` if you want future
 runs to treat current findings as known debt.
 
 ## Precedence
@@ -537,13 +537,19 @@ Baselines are for incremental adoption on existing projects. After reviewing
 the current findings, generate a baseline:
 
 ```bash
-gruff-py analyse . --generate-baseline --fail-on none
+gruff-py analyse . --generate-baseline
 ```
 
-This writes `gruff-baseline.json` using `gruff.baseline.v3` and leaves the
-current run's findings visible. Name a different destination with
-`--generate-baseline reviewed.json` or `--generate-baseline=PATH`. A failed scan preserves the existing baseline. Use `--force`
-to replace an unreadable or incompatible file at the default path.
+This writes `gruff-baseline.json` at the project root using `gruff.baseline.v3`.
+The text receipt counts accepted occurrences and shows the findings that
+couldn't be saved. Only those findings can trigger the exit gate.
+Use `--generate-baseline reviewed.json` or `--generate-baseline=PATH`
+to choose a path relative to the current directory.
+
+A failed scan preserves the existing file. If a refresh would drop unchecked
+reviews, repeat the original scan or use `--force` to discard those reviews.
+This includes reviews that a temporary configuration would hide by raising a threshold.
+
 Future `analyse` and `report` runs apply that
 default baseline automatically, suppressing findings whose line-free identity
 still matches within the count the row accepts. Use `--baseline <path>` on

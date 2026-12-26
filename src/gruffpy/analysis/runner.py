@@ -5,6 +5,7 @@ Reporters use the completed result without applying configuration or suppression
 """
 
 import ast
+from collections import Counter
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -22,6 +23,7 @@ from gruffpy.analysis.baseline import (
     migrate_baseline,
     require_overwritable_default_path,
 )
+from gruffpy.analysis.baseline_coverage import BaselineCoverage
 from gruffpy.analysis.changed_region import (
     CHANGED_REGION_DIAGNOSTIC_TYPE,
     ChangedRegionSet,
@@ -44,6 +46,7 @@ from gruffpy.finding.baseline_identity import (
     declaration_position_from_spans,
     declaration_spans,
     finding_identities,
+    has_baseline_identity,
 )
 from gruffpy.finding.confidence import Confidence
 from gruffpy.finding.fail_threshold import FailThreshold
@@ -140,7 +143,7 @@ def run_analysis(request: AnalysisRunRequest) -> AnalysisReport:
     # Explicit outer rules still use the nested project's own project-relative exclusions, including during Git replay.
     if request.launch_exclusions and request.launch_exclusions.nested_patterns is not None:
         config = config.with_ignored_path_patterns(request.launch_exclusions.nested_patterns)
-    project_selection = config.rule_selection
+    project_config = config
     config, fail_threshold = _resolve_threshold_and_exclusions(request, config, registry)
     profile_pillars = _active_security_pillars(config, registry) if request.security_profile else None
     config = _apply_deep_scan_budget_override(config, request.deep_scan_budget)
@@ -165,22 +168,18 @@ def run_analysis(request: AnalysisRunRequest) -> AnalysisReport:
         reference_trees=reference_trees or (),
     )
     # A rule that never ran cannot confirm a fix. Limit stale baseline checks while preserving file coverage for project-wide rules.
-    baseline_scope = scan_scope if config.rule_selection == project_selection else "partial-scope"
+    baseline_scope = scan_scope if config.rule_selection == project_config.rule_selection else "partial-scope"
     baseline_report, baseline_statuses = _handle_baseline(
         project_root=request.project_root,
         findings=findings,
         diagnostics=diagnostics,
-        options=request.baseline if request.baseline is not None else BaselineOptions(),
+        options=request.baseline or BaselineOptions(),
+        coverage=_write_coverage(request, config, project_config, registry, discovery_result, diagnostics),
         scan_scope=baseline_scope,
         declaration_position=declaration_position,
         changed=changed,
     )
-    changed_filter_result = filter_findings_for_changed_regions(
-        findings,
-        units,
-        changed,
-        request.changed_scope,
-    )
+    changed_filter_result = filter_findings_for_changed_regions(findings, units, changed, request.changed_scope)
     findings = changed_filter_result.findings
     suppressed_findings = _filter_suppressed_findings_for_changed_regions(
         suppressed_findings,
@@ -199,8 +198,12 @@ def run_analysis(request: AnalysisRunRequest) -> AnalysisReport:
         profile_pillars=profile_pillars,
     )
 
+    gate_findings = findings
+    if baseline_report is not None and baseline_report.stale_evaluation == "generated":
+        gate_findings = [item for item in findings if not has_baseline_identity(item)]
+        baseline_statuses = {id(item): "notEligible" for item in gate_findings}
     exit_code = compute_exit_code(
-        findings,
+        gate_findings,
         diagnostics,
         fail_threshold,
         min_confidence=request.min_confidence,
@@ -718,6 +721,73 @@ def _filter_suppressed_findings_for_changed_regions(
     return tuple(entry for entry in suppressed_findings if id(entry.finding) in kept_ids)
 
 
+def _write_coverage(
+    request: AnalysisRunRequest,
+    config: AnalysisConfig,
+    project_config: AnalysisConfig,
+    registry: RuleRegistry,
+    discovery: SourceDiscoveryResult,
+    diagnostics: list[RunDiagnostic],
+) -> BaselineCoverage | None:
+    """Keep coverage information only for writes that can replace previous reviews.
+
+    Args:
+        request: Targets, baseline options and configuration overrides.
+        config: Selected settings used by this run.
+        project_config: Settings before CLI selectors.
+        registry: Rules available to this tool.
+        discovery: Scanned and ignored inputs.
+        diagnostics: Includes per-file deep scan limits.
+
+    Returns:
+        A replacement check or None if this command does not need one.
+    """
+    options = request.baseline or BaselineOptions()
+    if options.generate_path is not None and not options.force_overwrite:
+        return BaselineCoverage(
+            root=request.project_root,
+            destination=options.generate_path,
+            scanned=frozenset(file.display_path for file in discovery.files),
+            limited=frozenset(d.file_path or d.path or "" for d in diagnostics if d.type == "bounded-deep-scan"),
+            ignored=discovery.ignored_paths,
+            active=frozenset(rule.definition().id for rule in registry.enabled_rules(config)),
+            configured=frozenset(rule.definition().id for rule in registry.enabled_rules(project_config)),
+            normal_counts=(lambda: _normal_review_counts(request)) if request.no_config or request.config_path else None,
+        )
+    return None
+
+
+def _normal_review_counts(request: AnalysisRunRequest) -> dict[str, int]:
+    """Check whether the usual project thresholds still report a disappearing review.
+
+    Args:
+        request: Original scan targets. Disable baseline operations and remove invocation filters.
+
+    Returns:
+        Counts per ordinary identity, before presentation filters.
+
+    Raises:
+        BaselineError: If project settings could not be checked.
+    """
+    ordinary = run_analysis(
+        replace(
+            request,
+            config_path=None,
+            no_config=False,
+            security_profile=False,
+            execution_include_rules=(),
+            execution_exclude_rules=(),
+            execution_include_pillars=(),
+            execution_exclude_pillars=(),
+            baseline=BaselineOptions(disabled=True),
+            fail_on_new=False,
+        )
+    )
+    if ordinary.exit_code == 2:
+        raise BaselineError("Cannot verify reviews with the project configuration.")
+    return Counter(item.baseline_identity for item in ordinary.machine_context.summary_findings or () if item.baseline_identity)
+
+
 def _handle_baseline(
     *,
     project_root: Path,
@@ -727,6 +797,7 @@ def _handle_baseline(
     scan_scope: str,
     declaration_position: DeclarationPositionResolver,
     changed: ChangedRegionSet | None = None,
+    coverage: BaselineCoverage | None = None,
 ) -> tuple[BaselineReport | None, dict[int, str]]:
     """Apply, generate or migrate the baseline requested for this scan.
     Use this before scoring, with declaration positions that keep same-named findings distinct and diagnostics that prevent unsafe writes.
@@ -736,6 +807,7 @@ def _handle_baseline(
         findings: This run's named findings; replaced in place with the surviving findings when a baseline is applied.
         diagnostics: Run diagnostics; option conflicts, baseline errors and identity collisions are appended in place.
         options: The user's baseline flags; conflicts are refused, generation precedes disabling, and disabled skips application.
+        coverage: Guard for unchecked reviews when replacing an existing file.
         scan_scope: Coverage of both files and rules. A partial scan can match reviews but cannot mark missing findings as resolved.
         declaration_position: Specifies which declaration a finding belongs to when matching or generating baseline identities.
         changed: Optional changed-region set; when active, unchanged occurrences spend reviewed counts before changed ones.
@@ -760,6 +832,7 @@ def _handle_baseline(
             path=options.generate_path,
             migrate_path=options.migrate_path,
             force_overwrite=options.force_overwrite,
+            coverage=coverage,
             declaration_position=declaration_position,
         )
         return generated, {}
@@ -935,6 +1008,7 @@ def _generate_baseline_safely(
     migrate_path: Path | None,
     force_overwrite: bool,
     declaration_position: Callable[[Finding], int],
+    coverage: BaselineCoverage | None = None,
 ) -> BaselineReport | None:
     """Write the requested baseline, from this run alone or carried across from a 0.5 file, reporting failures in-band.
 
@@ -947,6 +1021,7 @@ def _generate_baseline_safely(
         force_overwrite: When true, writing may replace a file at the shared default path that this version would not read, such as a 0.5 baseline;
             otherwise that write is refused.
         declaration_position: Resolver giving the declaration position each finding is named by.
+        coverage: Checks lost occurrences before the atomic write.
 
     Returns:
         Report for the written baseline; None when the destination cannot be overwritten or writing or migration failed, with the reason in
@@ -963,8 +1038,15 @@ def _generate_baseline_safely(
                 output_path=path,
                 findings=findings,
                 declaration_position=declaration_position,
+                check=coverage.check if coverage else None,
             )
-        return generate_baseline(project_root=project_root, path=path, findings=findings, declaration_position=declaration_position)
+        return generate_baseline(
+            project_root=project_root,
+            path=path,
+            findings=findings,
+            declaration_position=declaration_position,
+            check=coverage.check if coverage else None,
+        )
     # For example, an unwritable path, or a migration output that is its own input, explains itself without a traceback.
     except BaselineError as exc:
         diagnostics.append(RunDiagnostic(type="baseline-error", message=str(exc), path=str(path)))

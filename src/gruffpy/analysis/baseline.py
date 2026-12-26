@@ -249,6 +249,8 @@ class BaselineReport:
         not_eligible_count: Findings with no identity, which no row may hide: sensitive findings, and findings whose
             symbol carries the ordinal separator.
         sensitive_counted: Sensitive findings a generated baseline counted rather than stored; 0 on an apply run.
+        accepted: Sum of written occurrence counts for the receipt.
+        separator_count: Unsaved ordinary occurrences with a reserved separator.
     """
 
     path: str
@@ -264,6 +266,8 @@ class BaselineReport:
     collision_count: int = 0
     not_eligible_count: int = 0
     sensitive_counted: int = 0
+    accepted: int = 0
+    separator_count: int = 0
 
     def to_dict(self) -> dict[str, Any]:
         """Return baseline results in the canonical analysis-report shape.
@@ -387,6 +391,7 @@ class BaselineStore:
         path: str | Path,
         findings: Sequence[Finding],
         declaration_position: Callable[[Finding], int] | None = None,
+        check: Callable[[BaselineData], None] | None = None,
     ) -> BaselineData:
         """Record the current findings as the debt the user accepts.
 
@@ -394,6 +399,7 @@ class BaselineStore:
             path: Destination relative to the project root, or absolute.
             findings: Scan findings to record. Sensitive findings contribute only counts by rule. Other findings with # in their symbols are skipped.
             declaration_position: Declaration resolver from the runner; ``None`` ranks by line, as a direct API call does.
+            check: Optional replacement guard, called with the proposed counts before any write.
 
         Returns:
             Baseline data for the written file, including its display path, reviewed entries, and recorded sensitive counts.
@@ -402,6 +408,8 @@ class BaselineStore:
             BaselineError: When identity construction fails or the baseline file cannot be written.
         """
         data = _document_from_findings(findings, declaration_position)
+        if check is not None:
+            check(data)
         absolute_path = self._absolute_path(path)
         try:
             absolute_path.parent.mkdir(parents=True, exist_ok=True)
@@ -422,6 +430,7 @@ class BaselineStore:
         output_path: str | Path,
         findings: Sequence[Finding],
         declaration_position: Callable[[Finding], int] | None = None,
+        check: Callable[[BaselineData], None] | None = None,
     ) -> BaselineMigration:
         """Carry a 0.5 baseline's reviews into a new v3 file, leaving the original byte-identical.
 
@@ -432,6 +441,7 @@ class BaselineStore:
             input_path: The 0.5 baseline to read; it is never written to, renamed, or deleted.
             output_path: Where the migrated v3 baseline is written; it must be a different file.
             findings: This run's findings, the only source of the new identities.
+            check: Optional coverage check on the exact migrated counts before writing.
             declaration_position: Declaration resolver from the runner; ``None`` ranks by line.
 
         Returns:
@@ -445,7 +455,7 @@ class BaselineStore:
         self._require_distinct_paths(absolute_input, self._absolute_path(output_path))
         original_bytes = _read_bytes(absolute_input, _display_path(input_path))
         accepted = _accepted_by_legacy(self._read_legacy(input_path, original_bytes), findings)
-        written = self.write(output_path, accepted, declaration_position)
+        written = self.write(output_path, accepted, declaration_position, check=check)
 
         # The 0.5 file is the user's way back, so the migration proves it survived rather than assuming it did.
         if _read_bytes(absolute_input, _display_path(input_path)) != original_bytes:
@@ -575,6 +585,7 @@ def generate_baseline(
     path: str | Path,
     findings: Sequence[Finding],
     declaration_position: Callable[[Finding], int] | None = None,
+    check: Callable[[BaselineData], None] | None = None,
 ) -> BaselineReport:
     """Persist the current findings as the user's accepted debt.
 
@@ -585,11 +596,13 @@ def generate_baseline(
         path: Destination baseline file, relative or absolute.
         findings: Findings to record as the new baseline.
         declaration_position: Declaration resolver from the runner; ``None`` ranks by line.
+        check: Optional guard for an existing review file.
 
     Returns:
         Report describing the just-written baseline.
     """
-    data = BaselineStore(project_root).write(path, findings, declaration_position)
+    data = BaselineStore(project_root).write(path, findings, declaration_position, check)
+    accepted = sum(row.count for row in data.entries)
     return BaselineReport(
         path=data.path,
         generated=True,
@@ -598,6 +611,8 @@ def generate_baseline(
         stale_evaluation="generated",
         source=_baseline_source(path),
         sensitive_counted=data.sensitive_total(),
+        accepted=accepted,
+        separator_count=len(findings) - accepted - data.sensitive_total(),
     )
 
 
@@ -608,6 +623,7 @@ def migrate_baseline(
     output_path: str | Path,
     findings: Sequence[Finding],
     declaration_position: Callable[[Finding], int] | None = None,
+    check: Callable[[BaselineData], None] | None = None,
 ) -> BaselineReport:
     """Carry reviews from a 0.5 baseline into a new file when they still match this scan.
 
@@ -616,12 +632,13 @@ def migrate_baseline(
         input_path: The 0.5 baseline to read; it is left byte-identical.
         output_path: Destination for the migrated baseline. It must name a different file from input_path.
         findings: This run's findings, from which the new identities are computed.
+        check: Optional coverage check before the migrated document replaces an existing file.
         declaration_position: Declaration resolver from the runner; ``None`` ranks by line.
 
     Returns:
         Report with the written entry and sensitive finding counts. Both are zero when no legacy review matches.
     """
-    migration = BaselineStore(project_root).migrate(input_path, output_path, findings, declaration_position)
+    migration = BaselineStore(project_root).migrate(input_path, output_path, findings, declaration_position, check=check)
     return BaselineReport(
         path=migration.written_baseline.path,
         generated=True,
@@ -713,10 +730,10 @@ def require_overwritable_default_path(project_root: str | Path, path: str | Path
     Raises:
         BaselineError: When the existing file at the conventional path cannot be read as this port's baseline.
     """
-    # The caller can bypass overwrite protection by forcing the write or choosing a different filename.
-    if force or Path(path).name != DEFAULT_BASELINE_FILENAME:
+    absolute_path = Path(project_root) / path
+    # A custom alias can still write through to the shared default.
+    if force or (absolute_path.name != DEFAULT_BASELINE_FILENAME and Path(os.path.realpath(absolute_path)).name != DEFAULT_BASELINE_FILENAME):
         return
-    absolute_path = Path(path) if Path(path).is_absolute() else Path(project_root) / path
     # Nothing there to protect, which is the ordinary first-generate case.
     if not absolute_path.exists() and not absolute_path.is_symlink():
         return
@@ -724,7 +741,7 @@ def require_overwritable_default_path(project_root: str | Path, path: str | Path
         existing = BaselineStore(project_root).read(path)
         # A baseline from another port can be readable but may still contain reviews the caller needs to keep.
         if existing.tool_language != TOOL_LANGUAGE:
-            raise BaselineError(f"Baseline was written by {existing.tool_language}; this run is {TOOL_LANGUAGE}.")
+            raise BaselineError(f"Baseline was written by {existing.tool_language}. Choose a separate filename for gruff-{TOOL_LANGUAGE}.")
     except BaselineError as exc:
         # A truncated default file, for example, is kept for recovery and the diagnostic explains the explicit override.
         raise BaselineError(f"Refusing to overwrite {_display_path(path)} without --force to preserve the retreat path. {exc}") from exc
@@ -1212,21 +1229,29 @@ def _atomic_write_text(path: Path, text: str) -> None:
     """Replace a baseline only after its complete JSON text reaches disk, so an interrupted write keeps the old file.
 
     Args:
-        path: Final baseline destination; its parent directory must already exist, because the staging file is created there so the replace stays on
-            one filesystem.
+        path: Requested destination. A symlink is refreshed through its writable target. The target's directory must exist for the staged rename.
         text: The complete serialised baseline, written as UTF-8 before it replaces the destination.
 
     Returns:
-        None. Writes and syncs the staged text, then replaces the destination.
+        None. Syncs the complete text and replaces the target, preserving an existing file's permission bits.
 
     Raises:
-        Exception: Any failure while writing, syncing or replacing the staging file, typically an OSError such as a full disk, is re-raised unchanged
-            after an attempt to remove the staging file, leaving the destination as it was.
+        Exception: An unwritable target or a staging failure, such as a full disk, leaves the existing baseline in place.
+            If writing the temporary file fails, cleanup is attempted before the error reaches the caller.
     """
+    if path.is_symlink():
+        path = Path(os.path.realpath(path, strict=True))
+    mode = None
+    if path.exists():
+        if not path.is_file() or not os.access(path, os.W_OK):
+            raise PermissionError("baseline destination is not a writable regular file")
+        mode = path.stat().st_mode & 0o777
     handle_id, staging_path = tempfile.mkstemp(prefix="gruff-baseline-", dir=str(path.parent), text=True)
     try:
         with os.fdopen(handle_id, "w", encoding="utf-8") as handle:
             handle.write(text)
+            if mode is not None:
+                os.chmod(staging_path, mode)
             handle.flush()
             os.fsync(handle.fileno())
         os.replace(staging_path, path)

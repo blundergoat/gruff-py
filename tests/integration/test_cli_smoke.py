@@ -4255,6 +4255,12 @@ def test_cli_analyse_fail_on_new_blocks_ineligible_sensitive_finding(tmp_path: P
     generated = CliRunner().invoke(main, ["analyse", "--no-config", "--no-baseline", "--generate-baseline", "--fail-on", "none", "src"])
     assert generated.exit_code == 0, generated.output
 
+    assert "1 sensitive" in generated.stdout
+    assert synthetic_key not in generated.output
+    saved = CliRunner().invoke(main, ["analyse", "--no-config", "--generate-baseline", "--fail-on", "none", "--fail-on-new", "src"])
+    assert saved.exit_code == 1, saved.output
+    assert synthetic_key not in saved.output
+
     gated = CliRunner().invoke(main, ["analyse", "--no-config", "--fail-on", "none", "--fail-on-new", "src"])
     assert gated.exit_code == 1, gated.output
 

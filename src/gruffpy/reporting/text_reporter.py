@@ -4,11 +4,15 @@ The reporter keeps the family score/finding block stable while adding Python
 run details that help users distinguish scan context from scoring mode.
 """
 
+import os
 import shlex
+from pathlib import Path
 
+from gruffpy.analysis.baseline import DEFAULT_BASELINE_FILENAME
 from gruffpy.analysis.report import AnalysisReport
 from gruffpy.analysis.run_diagnostic import RunDiagnostic
 from gruffpy.analysis.suppression_summary import suppression_audit_text
+from gruffpy.finding.baseline_identity import has_baseline_identity
 from gruffpy.finding.finding import Finding
 from gruffpy.version import TOOL_NAME
 
@@ -31,9 +35,23 @@ class TextReporter:
         Returns:
             Trailing-newline-terminated text suitable for stdout.
         """
+        baseline = report.extensions.baseline
+        if baseline is not None and baseline.stale_evaluation == "generated":
+            path = Path(baseline.path)
+            destination = Path(report.machine_context.project_root) / path
+            if path != Path(DEFAULT_BASELINE_FILENAME) and not path.is_absolute():
+                path = Path(os.path.relpath(destination)) if destination.anchor == Path.cwd().anchor else destination
+            lines = [
+                f"Baseline saved to {path} ({baseline.accepted} accepted, {baseline.sensitive_counted} sensitive, {baseline.separator_count} with #)."
+            ]
+            if baseline.path != DEFAULT_BASELINE_FILENAME:
+                lines.append(f"Load this file with --baseline {shlex.quote(str(path))}.")
+            _append_diagnostics(lines, report.diagnostics)
+            lines.extend(f"- [{item.severity.value}] {item.file_path} {item.rule_id}" for item in report.findings if not has_baseline_identity(item))
+            return "\n".join(lines) + "\n"
         counts = report.finding_counts()
         # FAMILY-CONTRACT section 1 keeps the composite and finding tally immediately below the masthead.
-        lines: list[str] = [f"{TOOL_NAME} {report.tool_version} analyse"]
+        lines = [f"{TOOL_NAME} {report.tool_version} analyse"]
         _append_canonical_block(lines, report, counts)
         lines += [
             f"Format: {report.format}",

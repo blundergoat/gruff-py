@@ -75,7 +75,7 @@ uv run gruff-py analyse src/ --fail-on warning
 uv run gruff-py analyse src/ --format sarif --fail-on none > gruff.sarif
 
 # Generate a fresh-start baseline.
-uv run gruff-py analyse src/ --generate-baseline --fail-on none
+uv run gruff-py analyse src/ --generate-baseline
 
 # Start the local dashboard.
 uv run gruff-py dashboard src/ --report-interactive
@@ -101,7 +101,7 @@ Open `http://127.0.0.1:8765/` for the dashboard.
 
 Global options mirror the broader gruff CLI surface: `--silent`, `--quiet`, `--version`, `--ansi` / `--no-ansi`, `--no-interaction`, and `--verbose`.
 
-On `analyse` and `report`, `--profile default` keeps the configured rules and score, just like omitting the flag. `--profile security` enables security and sensitive-data rules even when project settings disable them. CLI filters then narrow the selection. Only pillars with active rules count toward the grade. The command exits with code `2` if the filters remove every rule or `--include-rule` names a rule outside the profile. Don't save your usual baseline with `--profile security` or `--include-rule`. The save replaces the whole file with only what that run found, so every other review is lost. Use a separate file name instead.
+On `analyse` and `report`, `--profile default` keeps the configured rules and score, just like omitting the flag. `--profile security` enables security and sensitive-data rules even when project settings disable them. CLI filters then narrow the selection. Only pillars with active rules count toward the grade. The command exits with code `2` if the filters remove every rule or `--include-rule` names a rule outside the profile. If a filtered save would discard unchecked reviews, it exits `2` and preserves the baseline. Use a separate filename for the filtered scan, or pass `--force` to discard those reviews.
 
 ## Output Formats
 
@@ -210,10 +210,16 @@ Baselines suppress reviewed findings by a line-free identity and a count, so an 
 that shifts line numbers does not re-open reviewed debt:
 
 ```bash
-uv run gruff-py analyse src/ --generate-baseline --fail-on none
+uv run gruff-py analyse src/ --generate-baseline
 uv run gruff-py analyse src/ --baseline gruff-baseline.json --fail-on warning
 uv run gruff-py analyse src/ --no-baseline --fail-on none
 ```
+
+Run `analyse . --generate-baseline` to save `gruff-baseline.json` at the project root. The next scan loads it automatically. In a folder shared with another Gruff tool, use a separate filename for each tool. For example, save with `--generate-baseline gruff-py-baseline.json` and load with `--baseline gruff-py-baseline.json`. Both paths start in the directory where you run the command.
+
+The receipt counts accepted occurrences. Sensitive findings and findings whose symbol contains `#` stay visible and count towards the exit status. Only these unsaved findings can trip `--fail-on` during a successful save.
+
+A narrower scan that would drop unchecked reviews exits `2` and leaves the file unchanged. Rerun the original scan or use `--force` if you intend to discard those reviews. Changed-line scans cannot save a baseline, even with `--force`.
 
 Changed-code scans are changed-region aware: a finding is kept when its location
 or enclosing function/class overlaps the changed hunk. JSON output reports the

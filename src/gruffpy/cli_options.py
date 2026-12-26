@@ -634,9 +634,13 @@ _ANALYSIS_COMPAT_DECORATORS: tuple[ClickDecorator, ...] = (
     _option(
         "--generate-baseline",
         "generate_baseline",
+        metavar="[PATH]",
         default=None,
         type=click.Path(path_type=Path),
-        help=f'Write current findings to "{DEFAULT_BASELINE_FILENAME}" or to the .json file named next; --generate-baseline=PATH takes any name.',
+        help=(
+            f'Save eligible findings to "{DEFAULT_BASELINE_FILENAME}" at the project root. '
+            "A typed .json path starts in the current directory. Use --generate-baseline=PATH for any name."
+        ),
     ),
     _path_option(
         "--generate-baseline-path",
@@ -653,7 +657,7 @@ _ANALYSIS_COMPAT_DECORATORS: tuple[ClickDecorator, ...] = (
         "force_baseline_overwrite",
         is_flag=True,
         default=False,
-        help="Overwrite a 0.5 baseline at the default path; without it a generate that would destroy the retreat path is refused.",
+        help="Allow replacing a protected baseline or discarding unchecked reviews.",
     ),
     _option(
         "--no-baseline",
