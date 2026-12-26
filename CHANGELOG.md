@@ -16,6 +16,8 @@ All notable changes to `gruff-py`, in [Keep a Changelog](https://keepachangelog.
 - `dead-code.unused-private-attribute` counts reads in every scanned file, names written as strings, and names that an f-string builds for `getattr`.
   It also accepts assignments to a property, or to a class attribute built by a call, because these run code.
   Hooks and other scans of selected files now check only `__name` attributes, because they cannot see every read.
+  Its message now says that no scanned Python file reads the attribute, and its advice is to check compiled or other unscanned code before you remove it.
+- The text report suggests `gruff-py summary`. It used to suggest `uv run gruff-py summary`, which needs `uv`.
 - Documentation, naming and empty-function findings no longer appear in a file whose header says that a tool generated it.
   Every other rule still checks that file. A header does not count if it credits an AI assistant or says that somebody edited the file by hand.
 - `waste.empty-function` accepts a method that a scanned subclass implements, and a body with a comment that says why it is empty.

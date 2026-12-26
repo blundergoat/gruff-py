@@ -129,7 +129,7 @@ def _append_output_volume_hint(lines: list[str], report: AnalysisReport) -> None
     paths_display = " ".join(shlex.quote(path) for path in report.requested_paths)
     lines.append("")
     lines.append(f"Hint: {finding_count} findings is a lot to read flat. Try:")
-    lines.append(f"  uv run gruff-py summary --group-by=rule {paths_display}".rstrip())
+    lines.append(f"  gruff-py summary --group-by=rule {paths_display}".rstrip())
 
 
 def _append_path_section(lines: list[str], title: str, paths: tuple[str, ...]) -> None:

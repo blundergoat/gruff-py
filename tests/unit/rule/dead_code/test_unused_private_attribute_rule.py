@@ -54,7 +54,9 @@ def _ctx(scan_scope: str = "full-project") -> RuleContext:
 
 
 def test_assigned_never_read_fires():
-    """Report one finding naming _x for a private attribute that is assigned but never read.
+    """Report one finding naming _x for a private attribute that is assigned but never read, and say what was checked.
+
+    Compiled code can read an attribute the rule cannot see, so the advice must send the reader there before they delete it.
 
     Returns:
         None after all assertions pass.
@@ -63,6 +65,8 @@ def test_assigned_never_read_fires():
     findings = UnusedPrivateAttributeRule().analyse_project([_unit(src)], _ctx())
     assert len(findings) == 1
     assert findings[0].metadata["attribute"] == "_x"
+    assert findings[0].message == "Class 'C' assigns '_x', but no scanned Python file reads it."
+    assert findings[0].remediation == "Check whether compiled or other unscanned code reads it. If nothing does, remove the assignment."
 
 
 def test_assigned_and_read_does_not_fire():

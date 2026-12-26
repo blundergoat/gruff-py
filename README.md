@@ -71,6 +71,12 @@ uv run gruff-py analyse src/ --fail-on none
 # Gate on warning and error findings.
 uv run gruff-py analyse src/ --fail-on warning
 
+# Check your unstaged edits. If git fails, the command fails too, instead of passing on an empty patch.
+(set -o pipefail; git diff | uv run gruff-py analyse --diff - --fail-on warning)
+
+# Check a coding agent's edits. Low-confidence findings are reported but do not fail the check.
+uv run gruff-py hook --diff working-tree --fail-on warning --min-confidence medium .
+
 # Emit SARIF for code scanning.
 uv run gruff-py analyse src/ --format sarif --fail-on none > gruff.sarif
 

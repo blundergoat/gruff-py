@@ -192,7 +192,7 @@ def _unused_attribute_finding(
     name: str,
     attribute: ast.Attribute,
 ) -> Finding:
-    """Build the finding for one underscore-prefixed self attribute that the class assigns but never reads.
+    """Build the finding for one underscore-prefixed self attribute that the class assigns and no scanned Python file reads.
 
     The finding symbol is the class symbol and the attribute name joined by a dot, and its metadata records the attribute name under the attribute
     key.
@@ -205,12 +205,12 @@ def _unused_attribute_finding(
         attribute: Attribute node of the assignment, whose start and end lines locate the finding.
 
     Returns:
-        Finding at the rule's default severity whose message names the class and attribute and whose remediation asks to remove the assignment or read
-        the attribute in the class body.
+        Finding at the rule's default severity whose message names the class and attribute and says which files were checked. Its remediation asks
+        the reader to look for reads in compiled or other unscanned code before removing the assignment.
     """
     return Finding(
         rule_id=definition.id,
-        message=(f"Class {class_symbol!r} assigns {name!r} but never reads it."),
+        message=(f"Class {class_symbol!r} assigns {name!r}, but no scanned Python file reads it."),
         file_path=unit.file.display_path,
         line=attribute.lineno,
         severity=definition.default_severity,
@@ -219,7 +219,7 @@ def _unused_attribute_finding(
         confidence=definition.confidence,
         end_line=attribute.end_lineno,
         symbol=f"{class_symbol}.{name}",
-        remediation="Remove the assignment or verify where the attribute is read.",
+        remediation="Check whether compiled or other unscanned code reads it. If nothing does, remove the assignment.",
         secondary_pillars=definition.secondary_pillars,
         metadata={"attribute": name},
     )

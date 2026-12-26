@@ -2656,7 +2656,7 @@ def test_cli_analyse_text_emits_volume_hint_when_findings_reach_threshold(tmp_pa
 
     assert result.exit_code == 0, result.output
     assert "Hint:" in result.output
-    assert "summary --group-by=rule" in result.output
+    assert "\n  gruff-py summary --group-by=rule" in result.output
 
 
 def test_cli_analyse_text_suppresses_volume_hint_when_below_threshold(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
