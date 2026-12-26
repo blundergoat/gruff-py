@@ -732,11 +732,11 @@ def test_staged_directory_replacing_a_file_is_not_an_unstaged_edit(tmp_path: Pat
 
 
 @pytest.mark.parametrize("mode", ["working-tree", "staged", "unstaged", "HEAD"])
-def test_git_diff_modes_ignore_the_users_prefix_setting(tmp_path: Path, mode: str) -> None:
-    """Read the same changed file when the user's Git configuration replaces the a/ and b/ path prefixes.
+def test_git_diff_modes_ignore_mnemonic_prefixes_and_text_converters(tmp_path: Path, mode: str) -> None:
+    """Locate the edited line even when Git displays only the unchanged part of the file.
 
     Args:
-        tmp_path: Temporary repository configured with diff.mnemonicPrefix.
+        tmp_path: Temporary repository with mnemonic prefixes and a text converter.
         mode: Git comparison whose patch is parsed.
 
     Returns:
@@ -744,11 +744,15 @@ def test_git_diff_modes_ignore_the_users_prefix_setting(tmp_path: Path, mode: st
     """
     _repository_with_staged_sample(tmp_path)
     subprocess.run(["git", "config", "diff.mnemonicPrefix", "true"], cwd=tmp_path, check=True)
-    # The helper leaves the edit staged; the unstaged comparison needs one that is not.
+    (tmp_path / ".git/info").mkdir(exist_ok=True)
+    (tmp_path / ".git/info/attributes").write_text("sample.py diff=short\n")
+    subprocess.run(["git", "config", "diff.short.textconv", "head -c 5"], cwd=tmp_path, check=True)
+    # The helper leaves the edit staged. Only the unstaged comparison needs a second edit.
     if mode == "unstaged":
         (tmp_path / "sample.py").write_text("VALUE = 3\n")
     changed = changed_regions_from_git(tmp_path, mode, ("sample.py",))
     assert changed.changed_files == ("sample.py",)
+    assert changed.ranges_by_file == {"sample.py": (LineRange(1, 1),)}
 
 
 def test_nested_stdin_patches_resolve_relative_no_relative_blobs_and_ties(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

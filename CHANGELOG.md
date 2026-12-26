@@ -33,6 +33,7 @@ All notable changes to `gruff-py`, in [Keep a Changelog](https://keepachangelog.
 
 ### Fixed
 
+- `analyse --diff` and `hook` now check edited lines even when a Git text converter hides them from the displayed patch.
 - `docs.missing-return-doc` no longer checks constructors and destructors, and accepts more ways to describe a result, such as `Return: text`.
   It gives its own advice for functions that never return and for methods left to subclasses.
 - `docs.missing-function-docstring` also asks for the result, so writing the docstring no longer leads to a second finding. It skips stubs under `TYPE_CHECKING`.

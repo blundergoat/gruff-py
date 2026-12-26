@@ -1358,10 +1358,9 @@ def _close_hunk(state: _PatchState, ranges_by_file: dict[str, list[LineRange]]) 
     state.new_remaining = 0
 
 
-# Options for every Git diff this module parses. The explicit prefixes keep the a/ and b/ path form the parser strips,
-# whatever diff.mnemonicPrefix or diff.noprefix says in the user's Git configuration.
-# The parser needs plain hunk headers even when Git is configured to colour redirected output.
-GIT_PATCH_OPTIONS = ("--no-color", "--relative", "--unified=0", "--no-ext-diff", "--find-renames", "--src-prefix=a/", "--dst-prefix=b/")
+# Line numbers must refer to the source even when Git uses a text converter.
+# Keep hunk headers plain and the a/ and b/ prefixes stable across user configurations.
+GIT_PATCH_OPTIONS = ("--no-color", "--relative", "-U0", "--no-ext-diff", "--no-textconv", "--find-renames", "--src-prefix=a/", "--dst-prefix=b/")
 
 
 def changed_regions_from_git(
