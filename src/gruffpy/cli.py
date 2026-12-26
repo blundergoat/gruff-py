@@ -420,12 +420,15 @@ def init(force: bool) -> None:
     Returns:
         None.
     """
+    removed: list[str] = []
     try:
-        target = initialise_project_config(Path.cwd(), force=force)
+        target = initialise_project_config(Path.cwd(), force=force, removed=removed)
     except ConfigError as exc:
         # A user may have malformed YAML or an authoritative TOML config.
         raise click.ClickException(str(exc)) from exc
     _write_stdout(_init_success_message(target))
+    if removed:
+        _write_stdout("Removed settings matching current defaults: " + ", ".join(removed) + "\n")
 
 
 @_list_rules_command

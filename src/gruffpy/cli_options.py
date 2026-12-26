@@ -1222,7 +1222,7 @@ _INIT_COMMAND_DECORATORS: tuple[ClickDecorator, ...] = (
         "--force",
         is_flag=True,
         default=False,
-        help=("Regenerate a valid .gruff-py.yaml while preserving all supported settings; comments and formatting may change."),
+        help=("Keep local overrides and list removed defaults. Comments and formatting may change."),
     ),
     _command(),
 )

@@ -1207,7 +1207,7 @@ def test_cli_init_writes_default_config(tmp_path: Path, monkeypatch: pytest.Monk
 
 
 def test_cli_init_help_describes_canonical_regeneration_boundary() -> None:
-    """Check that init help includes the phrases 'all supported settings' and 'comments and formatting may change'.
+    """Check the regeneration notice covers omitted defaults and formatting changes.
 
     Returns:
         None. Checks the help command's exit status and wording.
@@ -1216,8 +1216,8 @@ def test_cli_init_help_describes_canonical_regeneration_boundary() -> None:
     user_visible_help = " ".join(result.output.split())
 
     assert result.exit_code == 0, result.output
-    assert "all supported settings" in user_visible_help
-    assert "comments and formatting may change" in user_visible_help
+    assert "list removed defaults" in user_visible_help
+    assert "Comments and formatting may change" in user_visible_help
 
 
 def test_cli_init_default_config_content(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

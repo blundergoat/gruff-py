@@ -6,25 +6,13 @@ gruff-py works without a config file. Configuration is only needed when you
 want to ignore paths, select rules, adjust thresholds, or allow known safe
 terms.
 
-## Generating a default `.gruff-py.yaml`
+## Starting a project
 
-Run `gruff-py init` to write a default `.gruff-py.yaml` in the current
-directory. The generated file mirrors `RuleRegistry.defaults()`: every
-built-in rule with its default `enabled`, `thresholds`, and `options`,
-plus starter `paths.ignore` entries for local agent/tooling directories and
-test fixtures. It also includes the family abbreviation seed; other allowlists
-and selection lists are empty.
+Run `gruff-py init` to create `.gruff-py.yaml`. The starter lists ignored paths and the 16 accepted abbreviations. Rules inherit the installed defaults. Uncomment the `size.file-length` example to set a limit and severity together.
 
-Re-run with `--force` only to canonically regenerate a valid existing
-`.gruff-py.yaml`. Every supported loaded setting is preserved, but comments,
-key order, and formatting may change. The command fails closed and leaves files
-unchanged when the target is malformed or when discovery finds `.gruff.yaml`
-or a `pyproject.toml` table instead. Convert legacy YAML with `gruff-py migrate-config --output gruff-py.migrated.yaml` (or `--dry-run` to preview); edit `[tool.gruff-py]` TOML by hand.
+For an existing project, [review the upgrade instructions](../UPGRADING.md#refresh-your-config-after-upgrading) before running `init --force`. It keeps local ignores and settings that differ from current defaults, then lists each redundant setting it removed.
 
-The generated file also notes that built-in ignored paths and `.gitignore`
-already apply before `paths.ignore`. After reviewing a first scan, run
-`gruff-py analyse . --generate-baseline` if you want future
-runs to treat current findings as known debt.
+The command refreshes only a valid `.gruff-py.yaml`. It leaves malformed files and other config sources untouched. Migrate legacy YAML with `gruff-py migrate-config --output gruff-py.migrated.yaml`. Edit `[tool.gruff-py]` in `pyproject.toml` by hand.
 
 ## Precedence
 

@@ -87,23 +87,13 @@ freezes gruff-go's divergence rather than resolving it). Capture the
 coordination posture in the ISSUE.md for the workstream so reviewers can
 see who owns alignment.
 
-## Pattern: Split scaffold-via-`yaml.safe_dump` and rules-via-manual-string when init output needs per-rule comments
+## Pattern: Render only local rule overrides and check the example with the loader
 
 **Created:** 2026-05-25
 
-**Context:** `render_default_config_yaml` originally built one Python dict (paths + allowlists + selection + rules) and round-tripped it through `yaml.safe_dump(document, sort_keys=False, default_flow_style=False)`. That works until you want a `# {description}` line above every rule entry — PyYAML's `safe_dump` has no API for emitting comments mid-document. Workarounds (post-process the dumped string with regex; swap to `ruamel.yaml`'s round-trip dumper) trade one bag of edge cases for another and pull in dependencies the project does not otherwise need.
+**Approach:** In `src/gruffpy/command/init_config.py` (search: `def render_resolved_config_yaml`), compare the loaded settings with `AnalysisConfig.from_registry`. Keep the starter ignores and accepted abbreviations visible. In the same file (search: `def _render_rules_section`), dump only the differences collected by `_rule_entry`. When there are none, show the commented file length example. Printing every registry value would pin those defaults on upgrade.
 
-**Approach:** Render the file in two pieces and concatenate, mirroring the `gruff-php` `InitCommand` split.
-
-1. **Scaffold via `yaml.safe_dump`** — `src/gruffpy/command/init_config.py` (search: `_scaffold_document`) keeps the dict-based path for `minimumPythonVersion`, `paths`, `allowlists`, `selection`. These have static shapes and benefit from PyYAML's quoting / list formatting logic.
-2. **Rules section by hand** — `src/gruffpy/command/init_config.py` (search: `_render_rules_section`) iterates `config.rules` in sorted id order, emits `  # {description-or-rule-id}` (descriptions resolved once up-front via `{rule.definition().id: rule.definition().get_description() for rule in registry.all()}`), then calls `yaml.safe_dump({rule_id: entry}, indent=2, …)` per rule and prefixes every output line with two spaces to nest under `rules:`.
-3. **Concatenate** — `_HEADER + scaffold_yaml + rules_yaml` in `render_default_config_yaml`.
-
-**Why per-rule dump rather than one large manual builder:** `yaml.safe_dump` of a single rule entry stays in lockstep with whatever option/threshold shapes the registry adds later (ints, floats, nested dicts, string lists). A hand-written formatter would have to re-implement that switch and drift as new option shapes appear. The wrapper only owns the comment line and the two-space indent.
-
-**Round-trip contract:** `tests/unit/command/test_init_config.py` (search: `test_render_default_config_yaml_round_trips_through_loader`) asserts `loaded == defaults` after writing the rendered YAML to disk and loading it back. Any value that init seeds (e.g. `accepted_abbreviations`) must also be the default in `AnalysisConfig` itself, otherwise `loaded.accepted_abbreviations = seed` but `defaults.accepted_abbreviations = ()` and the equality fails. When extending the init seed for a non-path field, change `src/gruffpy/config/analysis_config.py` (search: `accepted_abbreviations: tuple[str, ...]`) at the same time — keep `from_registry()` defaults and init output in lockstep.
-
-**Verification:** `uv run pytest tests/unit/command/test_init_config.py` covers the round-trip, registry parity, ignore preservation, and `from_registry` defaults end-to-end. Comments are invisible to `yaml.safe_load`, so the parse-based assertions naturally tolerate the comment lines `_render_rules_section` injects.
+**Verification:** In `tests/unit/command/test_init_config.py`, check the fresh settings with `test_render_default_config_yaml_round_trips_through_loader`, then activate the example in `test_uncommented_starter_loads_only_the_example`. A normal YAML read skips comments. Exercise regeneration separately with `test_force_reports_removed_fields_and_keeps_the_override` and `test_init_force_preserves_all_supported_semantics`.
 
 ## Pattern: Keep generated config defaults synchronized across renderer, tests, and docs
 

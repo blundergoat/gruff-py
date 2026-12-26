@@ -4,7 +4,11 @@ How to move a project between `gruff-py` release lines, what each minor bump bre
 
 ## Refresh your config after upgrading
 
-After upgrading `gruff-py`, save a copy of `.gruff-py.yaml` and run `gruff-py init --force` from the project root. This refreshes the generated rule list and keeps supported rule overrides and ignored paths. Review the config diff before committing it.
+Save a copy of `.gruff-py.yaml` before running `gruff-py init --force`. Review the diff and the list of removed settings. The command keeps your ignored paths and settings that differ from the installed defaults. It removes matching values, including any you pinned deliberately. Add those pins back if you want to keep them across future upgrades.
+
+Older starters can still pin a previous default. To adopt a changed default, delete the old override and run `gruff-py analyse .` to review the effect. If the rule has no other settings, delete its whole entry.
+
+For legacy YAML, run `gruff-py migrate-config --config .gruff-py.yaml --output gruff-py.migrated.yaml` first. Review the new file before replacing the original. To roll back, restore the original file and the version of Gruff that read it.
 
 `init --force` refuses a config that still names a rule the new version no longer ships, and leaves the file unchanged. Delete those IDs first; each release's section below lists them, and `migrate-config` does not remove them. If you configure Gruff in `pyproject.toml`, edit your Gruff table there by hand. For legacy YAML or a config the new version rejects, follow the migration steps below first.
 

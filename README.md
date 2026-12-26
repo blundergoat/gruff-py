@@ -87,7 +87,7 @@ Open `http://127.0.0.1:8765/` for the dashboard.
 
 | Command | Purpose |
 | --- | --- |
-| `init` | Write a default `.gruff-py.yaml` to the current directory. |
+| `init` | Write a compact [`.gruff-py.yaml`](docs/configuration.md) that inherits rule defaults. |
 | `analyse [paths...]` | Run the analyser and print findings. |
 | `summary [paths...]` | Print compact score, pillar, rule, and file summaries. |
 | `report [paths...]` | Render an HTML or JSON report to stdout or `--output`. |

@@ -13,7 +13,7 @@ last_reviewed: 2026-10-03
 Evidence anchors: `src/gruffpy/analysis/analysis_run_request.py`
 (search: `baseline: BaselineOptions | None = None`),
 `src/gruffpy/analysis/runner.py`
-(search: `options=request.baseline if request.baseline is not None else BaselineOptions()`),
+(search: `options=request.baseline or BaselineOptions()`),
 `src/gruffpy/analysis/runner.py` (search: `def _apply_baseline_if_present`), and
 `src/gruffpy/analysis/runner.py` (search: `def _resolve_baseline_selection`).
 

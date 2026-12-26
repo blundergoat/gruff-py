@@ -25,9 +25,8 @@ MINIMUM_SEVERITY_BINARY_DEFAULTS: dict[str, FailThreshold] = {
 }
 """Binary defaults for the per-command ``--fail-on`` threshold (ADR-019).
 
-These are the values ``gruff-py init`` writes into the ``minimumSeverity:`` block
-and the values the CLI consumers fall back to when neither a ``--fail-on`` flag
-nor a configured override is set."""
+The CLI falls back to these values without an explicit flag or a configured
+override. The starter inherits them, and regeneration removes matching gates."""
 
 DEEP_SCAN_DEFAULT_MAX_LINES = 20_000
 DEEP_SCAN_DEFAULT_MAX_BYTES = 2_000_000
