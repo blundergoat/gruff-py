@@ -7,6 +7,7 @@ The finite sources cover request attributes, including cookies, uploaded files a
 standard base64 decoders and ``os.path.join``, under any name a same-file import gives them, preserve
 a tainted argument. Consumer sanitisers win, reassignment can clear taint, and branches join safely.
 A name counts as harmless where a check proved it, as after ``if not name.isalnum(): return``, until it gets a new value.
+The sets of tainted names also hold ``upload.name`` when that attribute of ``upload`` can carry request text, so branches join both alike.
 Every other call remains untainted under ADR-017's conservative posture.
 """
 
@@ -33,8 +34,18 @@ _CHARACTER_CHECKS: frozenset[str] = frozenset({"isalnum", "isalpha", "isdecimal"
 # A pattern limits a value to one folder or address part when nothing in it can match a slash or a colon. So it has no bare dot, no negated
 # class and no range between punctuation marks.
 _PLAIN_PATTERN = re.compile(r"\^?(?:\\[AZbdws.\-]|\(\?:|[\w (){}|,+*?$\-]|\[-?(?:\w(?:-\w)?|\\[wds.\-]|[. ])*+-?\])*+")
-# A condition that compares the full path is the containment check the path rule asks for.
+# A condition that compares the folder of the full path is the containment check the path rule asks for. These parts of a path, and these calls
+# with it, still show the folder. A file name, an ending or a size does not.
 _PATH_RESOLVERS: frozenset[str] = frozenset({"abspath", "normpath", "realpath", "resolve"})
+_FOLDER_PARTS: frozenset[str] = frozenset({"parent", "parents", "parts"})
+_FOLDER_METHODS: frozenset[str] = frozenset({"absolute", "as_posix", "casefold", "encode", "lower", "lstrip", "replace", "rstrip", "strip", "upper"})
+_COLLECTIONS: frozenset[str] = frozenset({"frozenset", "list", "set", "tuple"})
+_PATH_CLASSES: frozenset[str] = frozenset({"Path", "PosixPath", "PurePath", "PurePosixPath", "PureWindowsPath", "WindowsPath"})
+_FOLDER_CALLS: frozenset[str] = (
+    _COLLECTIONS | _PATH_CLASSES | {"commonpath", "commonprefix", "dirname", "fsdecode", "fsencode", "fspath", "join", "normcase", "str"}
+)
+# Element 0 of what these return is the start of the path, folder included.
+_SPLITTERS: frozenset[str] = frozenset({"partition", "rpartition", "rsplit", "split", "splitext"})
 # The places where ``%`` and ``.format()`` insert a value. The group holds the name or number between the brackets.
 _PERCENT_PLACEHOLDER = re.compile(r"(?<!%)%(?:\((\w+)\))?[^%a-zA-Z(]*[a-zA-Z]")
 _BRACE_PLACEHOLDER = re.compile(r"\{(\w*)[^{}]*\}")
@@ -42,6 +53,8 @@ _LEAVING_CALLS: frozenset[str] = frozenset({"abort", "exit", "flask.abort", "sys
 _DIRECT_REQUEST_SOURCE_METHODS: frozenset[str] = frozenset({"get_json", "get_data", "body"})
 # read() is here for uploads: request.files["model"].read() returns the bytes the user sent.
 _REQUEST_ACCESSOR_METHODS: frozenset[str] = frozenset({"get", "getlist", "read"})
+# A tainted name taints itself and its ``.name``. An uploaded file taints only itself.
+_EVERY_PART: tuple[str, ...] = ("", ".name")
 _FASTAPI_PARAM_SOURCES: frozenset[str] = frozenset({"Query", "Body", "Path", "Form", "Header", "Cookie", "File"})
 
 
@@ -90,16 +103,18 @@ class TaintAnalyser:
     the returned :class:`TaintMap` at every sink they walk.
     """
 
-    def __init__(self, sanitisers: frozenset[str]) -> None:
+    def __init__(self, sanitisers: frozenset[str], has_clean_upload_names: bool = False) -> None:
         """Configure the analyser with a consumer-rule sanitiser allowlist.
 
         Args:
             sanitisers: Names of the calls and attributes whose result is harmless to this rule, such as secure_filename.
+            has_clean_upload_names: Whether the framework has already reduced the ``.name`` of an uploaded file to its last part, as Django does.
 
         Returns:
-            None; stores the allowlist on this analyser.
+            None; stores the settings on this analyser.
         """
         self._sanitisers = sanitisers
+        self._has_clean_upload_names = has_clean_upload_names
 
     def analyse_tree(self, tree: ast.AST) -> TaintMap:
         """Analyse a module and build a map for querying the taint of its expression nodes.
@@ -113,7 +128,7 @@ class TaintAnalyser:
         taint_map = TaintMap()
         if not isinstance(tree, ast.Module):
             return taint_map
-        walker = _ScopeWalker(taint_map, self._sanitisers, imported_module_names(tree), tree)
+        walker = _ScopeWalker(taint_map, self._sanitisers, imported_module_names(tree), tree, self._has_clean_upload_names)
         walker.walk_body(tree.body, tainted=set())
         return taint_map
 
@@ -129,6 +144,7 @@ class _ScopeWalker:
         sanitisers: Recognized call and attribute names that clear taint from their result.
         imported_modules: Imported names used to recognize request accessors in the scanned module.
         module: The parsed file, whose imports and compiled patterns are read.
+        has_clean_upload_names: Whether the ``.name`` of an uploaded file is harmless.
     """
 
     def __init__(
@@ -137,10 +153,12 @@ class _ScopeWalker:
         sanitisers: frozenset[str],
         imported_modules: frozenset[str],
         module: ast.Module,
+        has_clean_upload_names: bool,
     ) -> None:
         self._map = taint_map
         self._sanitisers = sanitisers
         self._imported_modules = imported_modules
+        self._has_clean_upload_names = has_clean_upload_names
         self._aliases = import_aliases(scope_nodes(module))
         self._patterns = _compiled_patterns(module)
         self._checked: frozenset[str] = frozenset()
@@ -238,7 +256,7 @@ class _ScopeWalker:
             for item in stmt.items:
                 self._visit_expr(item.context_expr, tainted)
                 if item.optional_vars is not None:
-                    self._apply_assignment(item.optional_vars, self._is_tainted(item.context_expr, tainted), tainted)
+                    self._apply_assignment(item.optional_vars, self._taint_left_by(item.context_expr, tainted), tainted)
             self.walk_body(stmt.body, tainted)
             return True
         if isinstance(stmt, ast.Match):
@@ -258,8 +276,7 @@ class _ScopeWalker:
         Returns:
             None; adds marked expression identities to the shared taint map.
         """
-        scope: set[str] = set()
-        scope.update(_fastapi_param_sources(function))
+        scope = {f"{name}{part}" for name in _fastapi_param_sources(function) for part in _EVERY_PART}
         checked, words = self._checked, self._words
         self._checked = self._words = frozenset()
         outer, self._aliases = self._aliases, import_aliases(scope_nodes(function), self._aliases)
@@ -277,9 +294,9 @@ class _ScopeWalker:
             None; records tainted value expressions in the shared map and updates the supplied name set.
         """
         self._visit_expr(stmt.value, tainted)
-        value_tainted = self._is_tainted(stmt.value, tainted)
+        parts = self._taint_left_by(stmt.value, tainted)
         for target in stmt.targets:
-            self._apply_assignment(target, value_tainted, tainted)
+            self._apply_assignment(target, parts, tainted)
 
     def _walk_ann_assign(self, stmt: ast.AnnAssign, tainted: set[str]) -> None:
         """Propagate an annotated assignment's value taint to supported target names.
@@ -293,12 +310,11 @@ class _ScopeWalker:
         Returns:
             None; records tainted value expressions in the shared map and updates the supplied name set.
         """
+        parts: tuple[str, ...] = ()
         if stmt.value is not None:
             self._visit_expr(stmt.value, tainted)
-            value_tainted = self._is_tainted(stmt.value, tainted)
-        else:
-            value_tainted = False
-        self._apply_assignment(stmt.target, value_tainted, tainted)
+            parts = self._taint_left_by(stmt.value, tainted)
+        self._apply_assignment(stmt.target, parts, tainted)
 
     def _walk_aug_assign(self, stmt: ast.AugAssign, tainted: set[str]) -> None:
         """Mark a directly named augmented-assignment target when its right side is tainted.
@@ -313,9 +329,9 @@ class _ScopeWalker:
             None; records tainted right-side expressions in the shared map and may extend the supplied name set.
         """
         self._visit_expr(stmt.value, tainted)
-        rhs_tainted = self._is_tainted(stmt.value, tainted)
-        if rhs_tainted and isinstance(stmt.target, ast.Name):
-            tainted.add(stmt.target.id)
+        parts = self._taint_left_by(stmt.value, tainted)
+        if parts and isinstance(stmt.target, ast.Name):
+            tainted.update(f"{stmt.target.id}{part}" for part in parts)
             # The added part was not in the text that an earlier condition checked.
             self._checked -= {stmt.target.id}
 
@@ -352,7 +368,7 @@ class _ScopeWalker:
         """List the names a condition proves harmless.
 
         A name is harmless when only letters, digits or spaces can be in it, when a whole pattern without room for a slash matches it, when it
-        equals a value the request did not supply, or when the condition compares its full path.
+        equals a value the request did not supply, or when the condition compares the folder of its full path.
 
         Args:
             test: The condition to read.
@@ -385,16 +401,30 @@ class _ScopeWalker:
             case ast.Compare(left=left, comparators=[right]) if self._mentions_request(left, tainted) == self._mentions_request(right, tainted):
                 return set(), set()
             case ast.Compare(left=ast.Name(id=name), ops=[comparison], comparators=[allowed]) if not self._is_tainted(allowed, tainted):
+                names = {name}
+                # ``BASE in Path(name).resolve().parents`` checks the path on the right. In a path's text or parts, BASE can stand anywhere.
+                is_listed = _lists_parents(allowed) or isinstance(allowed, ast.List | ast.Tuple | ast.Set)
+                if isinstance(comparison, ast.Eq | ast.NotEq) or is_listed:
+                    names |= _names_in_full_path(allowed)
                 if isinstance(comparison, ast.In | ast.Eq):
-                    return {name}, set()
+                    return names, set()
                 if isinstance(comparison, ast.NotIn | ast.NotEq):
-                    return set(), {name}
+                    return set(), names
             case ast.Call(func=ast.Attribute(value=path, attr="startswith" | "is_relative_to")):
                 return _names_in_full_path(path), set()
-            case ast.Compare(ops=[ast.Eq() | ast.In()]):
-                return _names_in_full_path(test), set()
-            case ast.Compare(ops=[ast.NotEq() | ast.NotIn()]):
-                return set(), _names_in_full_path(test)
+            # A word somewhere in the path, such as ``".pdf"``, does not say which folder it is in.
+            case ast.Compare(left=ast.Constant(value=str(word)), ops=[ast.In() | ast.NotIn()]) if "/" not in word and "\\" not in word:
+                return set(), set()
+            case ast.Compare(left=left, ops=[comparison], comparators=[right]):
+                match left, right:
+                    # A folder found at position 0 is where the path starts.
+                    case ast.Call(func=ast.Attribute(value=path, attr="find" | "index")), ast.Constant(value=0):
+                        left = path
+                names = _names_in_full_path(left) | _names_in_full_path(right)
+                if isinstance(comparison, ast.Eq | ast.In):
+                    return names, set()
+                if isinstance(comparison, ast.NotEq | ast.NotIn):
+                    return set(), names
         return set(), set()
 
     def _mentions_request(self, node: ast.AST, tainted: set[str]) -> bool:
@@ -445,7 +475,7 @@ class _ScopeWalker:
         """
         self._visit_expr(stmt.iter, tainted)
         in_loop = set(tainted)
-        self._apply_assignment(stmt.target, self._is_tainted(stmt.iter, tainted), in_loop)
+        self._apply_assignment(stmt.target, self._taint_left_by(stmt.iter, tainted), in_loop)
         self._forget_checks_on_names_set_in(stmt)
         body_tainted = self.walk_body(stmt.body, in_loop)
         orelse_tainted = self.walk_body(stmt.orelse, set(tainted))
@@ -513,14 +543,14 @@ class _ScopeWalker:
     def _apply_assignment(
         self,
         target: ast.expr,
-        value_tainted: bool,
+        parts: tuple[str, ...],
         tainted: set[str],
     ) -> None:
         """Add or clear the supported names in an assignment target.
 
         Args:
             target: Assignment target. Direct names count, including through nested tuples and lists. Starred and other targets contribute no names.
-            value_tainted: Whether collected target names should be added rather than removed.
+            parts: What the value brings into the collected names, as _taint_left_by lists it. Empty for a harmless value.
             tainted: Current tainted names, updated in place for the collected targets.
 
         Returns:
@@ -528,10 +558,53 @@ class _ScopeWalker:
         """
         names = _names_from_target(target)
         self._checked -= names
-        if value_tainted:
-            tainted.update(names)
-            return
-        tainted.difference_update(names)
+        tainted.difference_update(f"{name}{part}" for name in names for part in _EVERY_PART)
+        tainted.update(f"{name}{part}" for name in names for part in parts)
+
+    def _taint_left_by(self, value: ast.expr, tainted: set[str]) -> tuple[str, ...]:
+        """List what a name holds as request data after it is assigned a value.
+
+        Args:
+            value: Assigned expression, or the iterable whose elements a loop assigns.
+            tainted: Current tainted names, read without mutation.
+
+        Returns:
+            Suffixes for the name: empty text for the name itself and ``.name`` for that attribute. No suffix at all for a harmless value.
+        """
+        if not self._is_tainted(value, tainted):
+            return ()
+        return ("",) if self._has_clean_name(value, tainted) else _EVERY_PART
+
+    def _has_clean_name(self, value: ast.expr, tainted: set[str]) -> bool:
+        """Tell an uploaded file from other request data by where it comes from.
+
+        ``request.FILES`` holds only uploaded files. Django REST framework puts them into ``request.data`` too, whose other values have no ``.name``.
+
+        Args:
+            value: Expression whose ``.name`` is read.
+            tainted: Current tainted names, with ``upload.name`` for each name that can hold something else.
+
+        Returns:
+            True when every value the expression can have, or can list, is an uploaded file, a constant or a name without request text.
+        """
+        match value:
+            case ast.Constant():
+                return True
+            case ast.Name(id=name):
+                return f"{name}.name" not in tainted
+            case ast.Attribute(value=receiver, attr="FILES" | "data") if _is_request_object(receiver, self._imported_modules):
+                return True
+            case (
+                ast.Subscript(value=holder)
+                | ast.Attribute(value=holder, attr="file")
+                | ast.Call(func=ast.Attribute(value=holder, attr="get" | "getlist"))
+            ):
+                return self._has_clean_name(holder, tainted)
+            case ast.IfExp(body=first, orelse=second) | ast.BinOp(left=first, op=ast.Add(), right=second):
+                return self._has_clean_name(first, tainted) and self._has_clean_name(second, tainted)
+            case ast.BoolOp(values=choices):
+                return all(self._has_clean_name(choice, tainted) for choice in choices)
+        return False
 
     def _visit_expressions_in(self, stmt: ast.stmt, tainted: set[str]) -> None:
         """Visit a statement's child subtrees to record tainted expressions.
@@ -606,6 +679,8 @@ class _ScopeWalker:
             return expr.id in tainted and expr.id not in self._checked
         if isinstance(expr, ast.Attribute):
             if expr.attr in self._sanitisers:
+                return False
+            if expr.attr == "name" and self._has_clean_upload_names and self._has_clean_name(expr.value, tainted):
                 return False
             if _is_request_source(expr, self._imported_modules):
                 return True
@@ -746,19 +821,62 @@ class _ScopeWalker:
         return self._is_tainted(accessor_receiver, tainted_names)
 
 
-def _names_in_full_path(condition: ast.expr) -> set[str]:
-    """List the names in an expression that works out a full path.
+def _lists_parents(allowed: ast.expr) -> bool:
+    """Tell whether a value holds the folders above a path, as ``path.parents`` does.
 
     Args:
-        condition: Comparison, or the text whose start is compared.
+        allowed: Right side of an ``in`` condition.
 
     Returns:
-        Every name in it; empty when nothing resolves a path.
+        True for that attribute, also when it is copied into a list, a set or a tuple.
     """
-    parts = list(ast.walk(condition))
-    if not any(isinstance(part, ast.Attribute) and part.attr in _PATH_RESOLVERS for part in parts):
-        return set()
-    return {part.id for part in parts if isinstance(part, ast.Name)}
+    match allowed:
+        case ast.Call(func=ast.Name(id=collection), args=[copied]) if collection in _COLLECTIONS:
+            allowed = copied
+    return isinstance(allowed, ast.Attribute) and allowed.attr == "parents"
+
+
+def _names_in_full_path(compared: ast.expr) -> set[str]:
+    """List the names whose full path an expression works out and still shows with its folder.
+
+    Args:
+        compared: One side of a comparison, or the text whose start is compared.
+
+    Returns:
+        Names that the path is made of, as in ``Path(name).resolve().parents``. Empty for a part that a file in any folder can have, as in
+        ``Path(name).resolve().suffix``, and when nothing resolves a path.
+    """
+    parts: list[ast.expr]
+    match compared:
+        case ast.Call(func=ast.Attribute(attr=resolver)) if resolver in _PATH_RESOLVERS:
+            return {part.id for part in ast.walk(compared) if isinstance(part, ast.Name)}
+        case ast.Call(func=ast.Attribute(value=path, attr=method)) if method in _FOLDER_METHODS:
+            parts = [path]
+        case ast.Call(func=ast.Name(id=called) | ast.Attribute(attr=called), args=parts) if called in _FOLDER_CALLS:
+            pass
+        case ast.Attribute(value=path, attr=part) if part in _FOLDER_PARTS:
+            parts = [path]
+        case ast.Subscript(value=ast.Attribute(attr="parents") as path):
+            parts = [path]
+        case ast.Subscript(value=path, slice=ast.Slice(lower=None | ast.Constant(value=0))):
+            parts = [path]
+        # ``parts[0]`` is only the ``/`` that every full path starts with. The folder behind it is ``parts[1]``.
+        case ast.Subscript(value=ast.Attribute(attr="parts") as path, slice=ast.Constant(value=1)):
+            parts = [path]
+        case ast.Subscript(value=ast.Call(func=ast.Attribute(value=path, attr=splitter), args=args), slice=ast.Constant(value=0)) if (
+            splitter in _SPLITTERS
+        ):
+            # ``os.path.split(path)`` gets the path as its argument, ``path.rsplit("/", 1)`` in front of the dot.
+            parts = [path, *args]
+        case ast.NamedExpr(value=path) | ast.Starred(value=path) | ast.FormattedValue(value=path):
+            parts = [path]
+        case ast.BinOp(left=first, right=second):
+            parts = [first, second]
+        case ast.List(elts=parts) | ast.Tuple(elts=parts) | ast.Set(elts=parts) | ast.JoinedStr(values=parts):
+            pass
+        case _:
+            return set()
+    return {name for part in parts for name in _names_in_full_path(part)}
 
 
 def _text_parts(text: ast.expr) -> list[str | ast.expr]:

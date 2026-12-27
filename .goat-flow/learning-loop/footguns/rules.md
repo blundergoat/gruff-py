@@ -167,7 +167,7 @@ kept request data through `base64.b64decode` but not through
 `pickle.loads(b64decode(request.form[...]))` stopped reporting. This time the
 miss was a false negative on an unsafe load.
 `src/gruffpy/rule/security/_security_taint_helper.py` (search:
-`_TAINT_PRESERVING_CALLS`) now resolves those bindings once per file.
+`_BASE64_DECODERS`) now resolves those bindings once per file.
 
 The eighth incident was the other way round, found by the integration tests on
 2026-12-25 before the change was applied. Three security rules had learned to
@@ -310,7 +310,7 @@ Copies drift. Commit `e18f596` widened `is_test_file` on 2026-11-26, but three r
 ## Footgun: A Visitor That Spends More Frames Per Tree Level Lowers The Safe Parse Depth
 
 **Status:** active | **Created:** 2026-12-03 | **Evidence:** ACTUAL_MEASURED
-**Decision changed:** After adding or changing a recursive rule visitor or walker, run `uv run gruff-py analyse` on `x = a` followed by 316 `.b` attributes (tree depth 320) and confirm it reports without a traceback.
+**Decision changed:** After adding or changing a recursive rule visitor or walker, run `uv run gruff-py analyse` on `x = a` followed by 316 `.b` attributes (tree depth 320) and confirm it reports without a traceback. If it follows names, also run it on two linked names that each hold a sum of 300 texts.
 **Trigger phase:** ACT
 **Caught at:** VERIFY
 
@@ -319,6 +319,8 @@ Copies drift. Commit `e18f596` widened `is_test_file` on 2026-11-26, but three r
 On 2026-12-03, attribute chains overflowed at depth 329 on Python 3.11 and 330 on 3.12, through both `analyse` and `hook`; method chains overflowed at 394, and every other shape tried at 491 or deeper. A visitor that spends four frames per level would overflow near depth 245, below the limit, and an uncaught `RecursionError` would end the whole scan again.
 
 `ast.parse` itself raises `RecursionError` or `MemoryError`, not `SyntaxError`, on very deep input (from a 3,000-term `+` chain on 3.11), so the parser catches both. A rule that calls `ast.parse` on text it extracts, such as a comment or a quoted annotation, must catch them too, as `_has_explanatory_comment` in `src/gruffpy/rule/security/silent_except_rule.py` (search: `except (SyntaxError, RecursionError, MemoryError)`) does.
+
+The depth limit does not protect a walker that follows a name to the value it holds either, because the depths of all those values add up. On 2026-12-27, a name holding a sum of 250 texts, built into a second sum of 250, overflowed `_QuoteReader` in `src/gruffpy/rule/security/shell_injection_rule.py` and ended the whole scan, while the single-expression check above passed. So also test two linked names of 300 parts each. Read long sums in a loop, as `_added_values` in that file does, and catch `RecursionError` around the walk with the answer that keeps the finding (search: `Quotes nested too deeply to follow`).
 
 The depth limit does not protect `ast.unparse`, which spends 5-7 frames per bracket level. The tokenizer allows 200 nested brackets, so a 190-deep dict, only about 195 tree levels, overflowed `ast.unparse` in three rules on 2026-12-03. Wrap every new `ast.unparse` of user code in `except RecursionError`, as `_finding` in `src/gruffpy/rule/test_quality/static_analysis_redundant_test_rule.py` (search: `assertion = ast.get_source_segment`) does.
 

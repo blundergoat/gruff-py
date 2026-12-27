@@ -72,6 +72,8 @@ _STANDARD_REMEDIATION = (
 _LXML_REMEDIATION = (
     "Pass `parser=etree.XMLParser(resolve_entities=False)` to the call. By default, lxml 6.1.2 and older read external DTDs, and 4.9 reads files too."
 )
+# The fields a class itself holds, then the fields each of its instances holds.
+_ClassFields = tuple[dict[str, ast.expr], dict[str, ast.expr]]
 # Any of these makes lxml read another file. ``None`` is the key of a ``**options`` argument, whose content is unknown.
 _LXML_READING_OPTIONS: frozenset[str | None] = frozenset({"resolve_entities", "load_dtd", "dtd_validation", "attribute_defaults", None})
 
@@ -115,7 +117,7 @@ class XxeRule(Rule):
         definition = self.definition()
         reads_other_files = _turns_external_entities_on(unit.tree)
         bindings: dict[ast.AST, dict[str, ast.expr]] = {}
-        fields: dict[ast.AST, dict[str, ast.expr]] = {}
+        fields: dict[ast.AST, _ClassFields] = {}
         findings: list[Finding] = []
         scopes = scopes_with_imports(unit.tree)
         external_writes = _external_parser_writes(unit.tree, {scope: nodes for scope, nodes, _ in scopes})
@@ -153,15 +155,13 @@ def _turns_external_entities_on(tree: ast.AST) -> bool:
     """
     names = {_EXTERNAL_ENTITY_FEATURE, _EXTERNAL_ENTITY_FEATURE_URL}
     names.update(node.asname for node in walk_nodes(tree) if isinstance(node, ast.alias) and node.name == _EXTERNAL_ENTITY_FEATURE and node.asname)
-    return any(
-        isinstance(node, ast.Call)
-        and isinstance(node.func, ast.Attribute)
-        and node.func.attr == "setFeature"
-        and len(setting := [*node.args, *(keyword.value for keyword in node.keywords)]) == 2
-        and _name_or_text(setting[0]) in names
-        and not _is_literal_false(setting[1])
-        for node in walk_nodes(tree)
-    )
+    for node in walk_nodes(tree):
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "setFeature":
+            name = node.args[0] if node.args else call_keyword(node, "name")
+            state = node.args[1] if len(node.args) > 1 else call_keyword(node, "state")
+            if name is not None and _name_or_text(name) in names and (state is None or not _is_literal_false(state)):
+                return True
+    return False
 
 
 def _external_parser_writes(module: ast.AST, scopes: dict[ast.AST, list[ast.AST]]) -> dict[ast.AST, set[str]]:
@@ -203,23 +203,28 @@ def _nonlocal_owner(scope: ast.AST, name: str, scopes: dict[ast.AST, list[ast.AS
     return None
 
 
-def _constructor_parsers(method: ast.FunctionDef, nodes: list[ast.AST], aliases: Mapping[str, str]) -> dict[ast.Attribute, ast.expr]:
-    """Return hardened parsers assigned directly to the receiver in a constructor.
+def _constructor_parsers(method: ast.FunctionDef, nodes: list[ast.AST], aliases: Mapping[str, str]) -> dict[ast.Attribute, ast.expr | None]:
+    """Find the hardened parsers a constructor assigns directly to its receiver.
 
     Args:
         method: Undecorated __init__ method.
-        nodes: Its local nodes, used to reject a rebound receiver.
+        nodes: Its local nodes, used to reject a rebound receiver and to find an earlier return.
         aliases: Imports visible where the parser is created.
+
+    Returns:
+        Each assigned field with its parser. None stands in for the parser when a return before the assignment can leave the field unset.
     """
     receiver = _method_receiver(method, nodes)
-    stores: dict[ast.Attribute, ast.expr] = {}
+    first_return = min(((node.lineno, node.col_offset) for node in nodes if isinstance(node, ast.Return)), default=None)
+    stores: dict[ast.Attribute, ast.expr | None] = {}
     for statement in method.body:
         if not isinstance(statement, ast.Assign | ast.AnnAssign) or statement.value is None or not _is_hardened_parser(statement.value, aliases):
             continue
         targets = statement.targets if isinstance(statement, ast.Assign) else [statement.target]
         for target in targets:
             if isinstance(target, ast.Attribute) and isinstance(target.value, ast.Name) and target.value.id == receiver:
-                stores[target] = statement.value
+                is_always_set = first_return is None or (statement.lineno, statement.col_offset) < first_return
+                stores[target] = statement.value if is_always_set else None
     return stores
 
 
@@ -227,8 +232,8 @@ def _parser_fields(
     scope: ast.AST,
     nodes: list[ast.AST],
     visible: dict[str, ast.expr],
-    fields: dict[ast.AST, dict[str, ast.expr]],
-    constructor_stores: dict[ast.FunctionDef, dict[ast.Attribute, ast.expr]],
+    fields: dict[ast.AST, _ClassFields],
+    constructor_stores: dict[ast.FunctionDef, dict[ast.Attribute, ast.expr | None]],
 ) -> dict[str, ast.expr]:
     """Resolve a class parser through the receiver of a method declared on that class.
 
@@ -240,21 +245,26 @@ def _parser_fields(
         constructor_stores: Direct receiver assignments verified in their constructor's import scope.
 
     Returns:
-        Receiver-qualified field names for methods. A class records its own unmodified fields.
+        Receiver-qualified field names for methods. A class records its own unmodified fields and those of its instances.
+        A method that receives the class sees only the first, because assigning ``self.parser`` leaves ``cls.parser`` as it was.
     """
     if isinstance(scope, ast.ClassDef):
         declared = scope_bound_names(nodes)
         known = {name: value for name, value in visible.items() if name in declared}
         constructors = [method for method in scope.body if isinstance(method, ast.FunctionDef) and method.name == "__init__"]
         stores = constructor_stores.get(constructors[0], {}) if len(constructors) == 1 else {}
+        of_instances = dict(known)
         invalidated: set[str] = set()
         for node in walk_nodes(scope):
             if isinstance(node, ast.Attribute) and isinstance(node.ctx, ast.Store | ast.Del):
-                if node in stores:
-                    known[node.attr] = stores[node]
-                else:
+                if node not in stores:
                     invalidated.add(node.attr)
-        fields[scope] = {name: value for name, value in known.items() if name not in invalidated}
+                elif (parser := stores[node]) is not None:
+                    of_instances[node.attr] = parser
+        for name in invalidated:
+            known.pop(name, None)
+            of_instances.pop(name, None)
+        fields[scope] = (known, of_instances)
         return {}
     if not isinstance(scope, ast.FunctionDef | ast.AsyncFunctionDef):
         return {}
@@ -262,7 +272,9 @@ def _parser_fields(
     owner = getattr(scope, "parent", None)
     if receiver is None or not isinstance(owner, ast.ClassDef):
         return {}
-    return {f"{receiver}.{name}": value for name, value in fields.get(owner, {}).items()}
+    of_class, of_instances = fields.get(owner, ({}, {}))
+    receives_class = receiver == "cls" or any(dotted_name(decorator) == "classmethod" for decorator in scope.decorator_list)
+    return {f"{receiver}.{name}": value for name, value in (of_class if receives_class else of_instances).items()}
 
 
 def _method_receiver(method: ast.FunctionDef | ast.AsyncFunctionDef, nodes: list[ast.AST]) -> str | None:

@@ -95,6 +95,37 @@ def test_os_system_static_skipped():
         pytest.param("import os, shlex\nos.system(f'echo \"{shlex.quote(name)}\"')\n", 1, id="quoted-inside-quotes"),
         pytest.param("import os, shlex\nos.system('echo \"' + shlex.quote(name) + '\"')\n", 1, id="quoted-inside-joined-quotes"),
         pytest.param("import os, shlex\nos.system(f'echo \"$HOME\" {shlex.quote(name)}')\n", 0, id="quoted-after-closed-quotes"),
+        pytest.param("import os, shlex\nos.system('echo \"' + 'to ' + shlex.quote(name) + '\"')\n", 1, id="quote-opened-two-parts-earlier"),
+        pytest.param("import os, shlex\nos.system('echo \"' + 'to\" ' + shlex.quote(name))\n", 0, id="quote-closed-one-part-earlier"),
+        pytest.param("import os, shlex\nos.system('echo \"' + f'{shlex.quote(name)}' + '\"')\n", 1, id="quote-around-an-f-string"),
+        pytest.param("import os, shlex\nos.system(f'echo \"{1}' + shlex.quote(name) + '\"')\n", 1, id="quote-opened-in-an-f-string"),
+        pytest.param("import os, shlex\nos.system('echo \"' + '%s' % shlex.quote(name) + '\"')\n", 1, id="quote-around-a-percent-template"),
+        pytest.param("import os, shlex\nos.system('echo \"%s\" %s' % ('a', shlex.quote(name)))\n", 0, id="percent-value-after-closed-quotes"),
+        pytest.param("import os, shlex\nos.system('echo %s \"%s\"' % ('a', shlex.quote(name)))\n", 1, id="percent-value-inside-quotes"),
+        pytest.param("import os, shlex\nos.system('echo \"{}\"'.format(shlex.quote(name)))\n", 1, id="format-value-inside-quotes"),
+        pytest.param("import os, shlex\nos.system('echo \"{who}\"'.format(who=shlex.quote(name)))\n", 1, id="format-keyword-inside-quotes"),
+        pytest.param(
+            "import os, shlex\nos.system('echo \"{0}\" {who}'.format('a', who=shlex.quote(name)))\n", 0, id="format-keyword-after-closed-quotes"
+        ),
+        pytest.param(
+            "import os, shlex\ndef greet(name):\n    who = shlex.quote(name)\n    os.system('echo \"{who}\"'.format(who=who))\n",
+            1,
+            id="format-keyword-through-a-name",
+        ),
+        pytest.param(
+            "import os, shlex\nos.system('awk \"{{print}}\" {}'.format(shlex.quote(name)))\n",
+            0,
+            id="format-value-after-escaped-braces",
+        ),
+        pytest.param(
+            "import os, shlex\nos.system('echo \"{}\"'.format(*[shlex.quote(part) for part in parts]))\n",
+            1,
+            id="format-unpacked-values-inside-quotes",
+        ),
+        pytest.param(
+            "import os, shlex\nos.system('echo \"' + ' '.join(shlex.quote(part) for part in parts) + '\"')\n", 1, id="quoted-join-inside-quotes"
+        ),
+        pytest.param("import os, shlex\nos.system(f'echo \"{shlex.quote(name) if name else 1}\"')\n", 1, id="quoted-choice-written-inside-quotes"),
         pytest.param("import os\nos.system(f'echo {1:{width}}')\n", 1, id="width-from-a-variable"),
         pytest.param(
             "import shlex, subprocess\ndef run(name):\n    part = shlex.quote(name)\n    subprocess.run(f\"sh -c 'echo {part}'\", shell=True)\n",
@@ -149,6 +180,152 @@ def test_command_parts_decide_whether_a_shell_call_reports(source, reported):
         None; assertion failures report mismatches to the test runner.
     """
     assert len(ShellInjectionRule().analyse(make_unit(source), default_ctx())) == reported
+
+
+@pytest.mark.parametrize(
+    ("setup", "command", "reported"),
+    [
+        ("TEXT = \"echo '{}'\"", "TEXT.format(shlex.quote(name))", 1),
+        ("TEXT = \"echo '{who}'\"", "TEXT.format(who=shlex.quote(name))", 1),
+        ("TEXT = \"echo '$HOME' {}\"", "TEXT.format(shlex.quote(name))", 0),
+        ("TEXT = 'echo {}'", "TEXT.format(shlex.quote(name))", 0),
+        ("TEXT = \"echo '%s'\"", "TEXT % shlex.quote(name)", 1),
+        ("TEXT = 'echo %s'", "TEXT % shlex.quote(name)", 0),
+        ('TEXT = "echo \'"', 'TEXT + shlex.quote(name) + "\'"', 1),
+        ('TEXT = "echo \'"', 'f"{TEXT}{shlex.quote(name)}\'"', 1),
+        ("TEXT = 'echo '", "TEXT + shlex.quote(name)", 0),
+        ("TEXT = \"echo '$HOME' \"", "TEXT + shlex.quote(name)", 0),
+        ('TEXT = "to\' "', '"echo \'" + TEXT + shlex.quote(name)', 0),
+        ("MARK = \"'\"\nTEXT = 'echo ' + MARK", "TEXT + shlex.quote(name) + MARK", 1),
+        ("MARK = \"'\"\nTEXT = 'echo ' + MARK + '{}' + MARK", "TEXT.format(shlex.quote(name))", 1),
+        ("TEXT = 'echo {}' if QUIET else \"echo '{}'\"", "TEXT.format(shlex.quote(name))", 1),
+        ("TEXT = 'echo ' if QUIET else \"echo '\"", "TEXT + shlex.quote(name)", 1),
+        ("TEXT = 'echo {}' if QUIET else 'say {}'", "TEXT.format(shlex.quote(name))", 0),
+        ("", "('echo {}' if QUIET else \"echo '{}'\").format(shlex.quote(name))", 1),
+    ],
+)
+@pytest.mark.parametrize("is_local", [False, True])
+def test_quotes_are_followed_through_named_text(setup, command, reported, is_local):
+    """Report a quoted value whose surrounding quotes come from text that has a name.
+
+    Args:
+        setup: Assignments of the named text.
+        command: Command built from that text and a quoted value.
+        reported: Number of findings expected.
+        is_local: Whether the assignments are inside the function instead of at the top of the file.
+
+    Returns:
+        None; assertion failures report mismatches to the test runner.
+    """
+    indented = "".join(f"    {line}\n" for line in setup.splitlines())
+    head = "import os, shlex\n" + ("" if is_local else setup + "\n")
+    source = f"{head}def run(name):\n{indented if is_local else ''}    os.system({command})\n"
+    assert len(ShellInjectionRule().analyse(make_unit(source), default_ctx())) == reported
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "    text = 'echo '\n    if name:\n        text = \"echo '\"\n    os.system(text + shlex.quote(name))\n",
+        "    for text in ('echo {}', \"echo '{}'\"):\n        os.system(text.format(shlex.quote(name)))\n",
+        "    for part in (shlex.quote(name), 'none'):\n        os.system(f\"sh -c 'echo {part}'\")\n",
+    ],
+)
+def test_one_of_several_named_texts_can_open_a_quote(body):
+    """Report a command when any text that the name can hold puts the value inside quotes.
+
+    Args:
+        body: Function body that builds and runs the command.
+
+    Returns:
+        None; assertion failures report mismatches to the test runner.
+    """
+    assert len(ShellInjectionRule().analyse(make_unit("import os, shlex\ndef run(name):\n" + body), default_ctx())) == 1
+
+
+@pytest.mark.parametrize(
+    ("message", "command", "reported"),
+    [
+        ('print(f"Can\'t open {part}")', "'ls ' + part", 0),
+        ('print("Can\'t open " + part)', "'ls ' + part", 0),
+        ('print("Can\'t open %s" % part)', "'ls ' + part", 0),
+        ('print("Can\'t open {file}".format(file=part))', "'ls ' + part", 0),
+        ('text = "Can\'t open {}"; print(text.format(part))', "'ls ' + part", 0),
+        ("command = 'ls ' + part; print(\"Can't run \" + command)", "command", 0),
+        ('print(f"Can\'t open {part}")', "f\"sh -c 'ls {part}'\"", 1),
+        ('command = f"sh -c \'ls {part}\'"; print("Can\'t run " + command)', "command", 1),
+        ("command = ' '.join(['sh', '-c', f\"'ls {part}'\"])", "command", 1),
+        ("pass", "' '.join([\"echo '\", part, \"'\"])", 1),
+        ("pass", '"\' \'".join(("echo \'a", part, "b\'"))', 1),
+        ("pass", "\"' '\".join(('echo', part, 'b'))", 0),
+        ("pass", "' '.join(['ls', part, \"| grep 'a b'\"])", 0),
+    ],
+)
+def test_only_quotes_in_the_command_count(message, command, reported):
+    """Ignore an apostrophe in a message, and still report a quoted value that the command itself puts inside quotes.
+
+    Args:
+        message: Statement beside the shell call that uses the quoted value.
+        command: Command that runs.
+        reported: Number of findings expected.
+
+    Returns:
+        None; assertion failures report mismatches to the test runner.
+    """
+    source = f"import os, shlex\ndef run(name):\n    part = shlex.quote(name)\n    {message}\n    os.system({command})\n"
+    assert len(ShellInjectionRule().analyse(make_unit(source), default_ctx())) == reported
+
+
+@pytest.mark.parametrize(
+    ("start", "command", "reported"),
+    [
+        ("'echo '", "TAIL + shlex.quote(name)", 0),
+        ('"echo \'"', "TAIL + shlex.quote(name)", 1),
+        ("'echo {}'", "TAIL.format(shlex.quote(name))", 0),
+        ("\"echo '{}'\"", "TAIL.format(shlex.quote(name))", 1),
+    ],
+)
+def test_long_sums_behind_names_do_not_end_the_scan(start, command, reported):
+    """Read two named sums of 300 texts, whose levels together are more than Python's call limit allows.
+
+    Args:
+        start: First text of the first sum.
+        command: Command built from the second sum and a quoted value.
+        reported: Number of findings expected.
+
+    Returns:
+        None; assertion failures report mismatches to the test runner.
+    """
+    more = " + 'x'" * 300
+    source = f"import os, shlex\nHEAD = {start}{more}\nTAIL = HEAD{more}\ndef run(name):\n    os.system({command})\n"
+    assert len(ShellInjectionRule().analyse(make_unit(source), default_ctx())) == reported
+
+
+def test_quoting_does_not_count_in_text_nested_too_deeply_to_follow():
+    """Returns no value. Verify that choices which go on for hundreds of levels behind several names give a finding instead of an error."""
+    levels = "".join(f"    x{number} = " + "'x' if name else " * 300 + f"x{number - 1}\n" for number in range(1, 5))
+    source = f"import os, shlex\ndef run(name):\n    x0 = 'echo '\n{levels}    os.system(x4 + shlex.quote(name))\n    os.system('ls')\n"
+    findings = ShellInjectionRule().analyse(make_unit(source), default_ctx())
+    assert [finding.line for finding in findings] == [8]
+
+
+@pytest.mark.parametrize("is_reversed", [False, True])
+def test_named_texts_that_double_are_read_quickly(is_reversed):
+    """Verify that text which doubles with every name does not stall the rule, in either order of the assignments.
+
+    Args:
+        is_reversed: Whether each name is assigned before the names it is built from.
+
+    Returns:
+        None; assertion failures report mismatches to the test runner.
+    """
+    lines = ["    x0 = \"echo '{}' \"\n", *(f"    x{number} = x{number - 1} + x{number - 1}\n" for number in range(1, 400))]
+    source = "import os, shlex\ndef run(name):\n" + "".join(reversed(lines) if is_reversed else lines)
+    source += "    os.system(x399.format(shlex.quote(name)))\n    os.system(x399 + shlex.quote(name))\n    os.system(x0.format(shlex.quote(name)))\n"
+    started = time.monotonic()
+    findings = ShellInjectionRule().analyse(make_unit(source), default_ctx())
+    assert time.monotonic() - started < 5
+    assert findings[-1].line == source.count("\n")
 
 
 def test_many_commands_built_from_each_other_are_read_quickly():

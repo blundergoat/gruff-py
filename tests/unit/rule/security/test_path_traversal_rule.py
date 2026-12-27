@@ -448,6 +448,99 @@ def test_carries_security_metadata():
             id="django-upload-name",
         ),
         pytest.param(
+            "import os\n"
+            "from django.http import HttpResponse\n"
+            "def save(request, reuse=False):\n"
+            "    upload = request.FILES['file'] if 'file' in request.FILES else None\n"
+            "    return open(os.path.join('/srv', upload.name), 'wb')\n",
+            0,
+            id="django-upload-chosen-by-a-condition",
+        ),
+        pytest.param(
+            "import os\n"
+            "from django.http import HttpResponse\n"
+            "def save(request, reuse=False):\n"
+            "    if reuse:\n"
+            "        upload = request.FILES['old']\n"
+            "    else:\n"
+            "        upload = request.FILES.get('new')\n"
+            "    return open(os.path.join('/srv', upload.name), 'wb')\n",
+            0,
+            id="django-upload-from-either-branch",
+        ),
+        pytest.param(
+            "import os\n"
+            "from django.http import HttpResponse\n"
+            "def save(request, reuse=False):\n"
+            "    uploads = request.FILES.getlist('files')\n"
+            "    uploads += request.FILES.getlist('more')\n"
+            "    for upload in uploads:\n"
+            "        open(os.path.join('/srv', upload.name), 'wb')\n",
+            0,
+            id="django-uploads-in-a-loop",
+        ),
+        pytest.param(
+            "import os\n"
+            "from django.http import HttpResponse\n"
+            "def save(request, reuse=False):\n"
+            "    for upload in request.FILES.getlist('files') + request.FILES.getlist('more'):\n"
+            "        open(os.path.join('/srv', upload.name), 'wb')\n",
+            0,
+            id="django-uploads-from-two-fields",
+        ),
+        pytest.param(
+            "import os\n"
+            "from django.http import HttpResponse\n"
+            "def save(request, reuse=False):\n"
+            "    for upload in request.FILES.getlist('files') + request.POST.getlist('more'):\n"
+            "        open(os.path.join('/srv', upload.name), 'wb')\n",
+            1,
+            id="django-uploads-together-with-form-data",
+        ),
+        pytest.param(
+            "import os\n"
+            "from django.http import HttpResponse\n"
+            "from rest_framework.views import APIView\n"
+            "def save(request, reuse=False):\n"
+            "    upload = request.data['file']\n"
+            "    return open(os.path.join('/srv', upload.name), 'wb')\n",
+            0,
+            id="rest-framework-upload-name",
+        ),
+        pytest.param(
+            "import os\n"
+            "from django.http import HttpResponse\n"
+            "def save(request, reuse=False):\n"
+            "    upload = request.FILES['file']\n"
+            "    upload = request.POST['file']\n"
+            "    return open(os.path.join('/srv', upload.name), 'wb')\n",
+            1,
+            id="django-upload-replaced-by-form-data",
+        ),
+        pytest.param(
+            "import os\n"
+            "from django.http import HttpResponse\n"
+            "def save(request, reuse=False):\n"
+            "    upload = request.files['file']\n"
+            "    return open(os.path.join('/srv', upload.name), 'wb')\n",
+            1,
+            id="another-upload-class-beside-django",
+        ),
+        pytest.param(
+            "import django\nfrom fastapi import Body\ndef show(payload: Payload = Body(...)):\n    return open(payload.name).read()\n",
+            1,
+            id="body-model-field-called-name",
+        ),
+        pytest.param(
+            "import django\n"
+            "from fastapi import Body\n"
+            "def show(payload: Payload = Body(...)):\n"
+            "    chosen = payload or None\n"
+            "    return open(chosen.name).read()\n",
+            1,
+            id="body-model-field-through-another-name",
+        ),
+        pytest.param(
             "import os, re\n"
             "from flask import abort, request\n"
             "def show(tx):\n"
@@ -633,4 +726,85 @@ def test_request_data_followed_through_joins_and_checks(source, reported):
     Returns:
         None; assertion failures report mismatches to the test runner.
     """
+    assert len(PathTraversalRule().analyse(make_unit(source), default_ctx())) == reported
+
+
+@pytest.mark.parametrize(
+    ("condition", "reported"),
+    [
+        ("Path(name).resolve().suffix == '.pdf'", 1),
+        ("Path(name).resolve().suffix.lower() in ('.pdf', '.txt')", 1),
+        ("not Path(name).resolve().suffix != '.pdf'", 1),
+        ("Path(name).resolve().suffix.startswith('.pd')", 1),
+        ("Path(name).resolve().name == 'report.pdf'", 1),
+        ("Path(name).resolve().parent.name == 'reports'", 1),
+        ("Path(name).resolve().stat().st_size == 10", 1),
+        ("Path(name).resolve().parts[-1] == 'report.pdf'", 1),
+        ("os.path.splitext(os.path.realpath(name))[1] == '.pdf'", 1),
+        ("os.path.basename(os.path.realpath(name)).startswith('report')", 1),
+        ("os.path.realpath(name)[-4:] == '.pdf'", 1),
+        ("os.path.realpath(name).split('.')[-1] == 'pdf'", 1),
+        ("len(os.path.abspath(name)) == 10", 1),
+        ("'.pdf' in os.path.realpath(name)", 1),
+        ("os.path.commonpath([name, os.path.realpath(BASE)]) == BASE", 1),
+        ("BASE in os.path.realpath(name)", 1),
+        ("BASE in Path(name).resolve().parts", 1),
+        ("BASE == Path(name).resolve().suffix", 1),
+        ("BASE not in Path(name).resolve().parents", 1),
+        ("BASE in list(Path(name).resolve().parts)", 1),
+        ("os.path.realpath(name).find(BASE) != -1", 1),
+        ("os.path.realpath(name).find('.pdf') == 10", 1),
+        ("os.path.realpath(name)[1:4] == 'srv'", 1),
+        ("os.path.split(os.path.realpath(name))[1] == 'report.pdf'", 1),
+        ("Path(name).resolve().parts[0] == '/'", 1),
+        ("Path(name).resolve().parts[2] == 'reports'", 1),
+        ("BASE in Path(name).resolve().parents", 0),
+        ("not BASE not in Path(name).resolve().parents", 0),
+        ("BASE in (Path(name).resolve(), *Path(name).resolve().parents)", 0),
+        ("BASE == Path(name).resolve().parent", 0),
+        ("not BASE != os.path.dirname(os.path.realpath(name))", 0),
+        ("Path(name).resolve().is_relative_to(BASE)", 0),
+        ("Path(name).resolve().parent == Path(BASE)", 0),
+        ("Path(name).resolve().parents[0] == Path(BASE)", 0),
+        ("Path(BASE) in Path(name).resolve().parents", 0),
+        ("Path(name).resolve().parts[:2] == ('/', 'srv')", 0),
+        ("str(Path(name).resolve()).startswith(BASE)", 0),
+        ("(Path(BASE) / name).resolve().as_posix().startswith(BASE)", 0),
+        ("(full := Path(name).resolve()).is_relative_to(BASE)", 0),
+        ("(os.path.realpath(name) + os.sep).startswith(BASE)", 0),
+        ("f'{os.path.realpath(name)}/'.startswith(BASE)", 0),
+        ("os.path.join(os.path.realpath(name), '').startswith(BASE)", 0),
+        ("os.path.normcase(os.path.abspath(name)).startswith(BASE)", 0),
+        ("os.path.dirname(os.path.abspath(name)) == BASE", 0),
+        ("os.path.commonpath((os.path.realpath(name), BASE)) == BASE", 0),
+        ("os.path.realpath(name)[: len(BASE)] == BASE", 0),
+        ("os.path.realpath(name)[0 : len(BASE)] == BASE", 0),
+        ("os.path.realpath(name).find(BASE) == 0", 0),
+        ("not os.path.realpath(name).index(BASE) != 0", 0),
+        ("os.path.split(os.path.realpath(name))[0] == BASE", 0),
+        ("os.path.realpath(name).rsplit('/', 1)[0] == BASE", 0),
+        ("Path(name).resolve().parts[1] == 'srv'", 0),
+        ("BASE in list(Path(name).resolve().parents)", 0),
+        ("Path(BASE) in set(Path(name).resolve().parents)", 0),
+        ("PurePosixPath(os.path.normpath(name)).parent == BASE", 0),
+        ("os.path.realpath(name).strip().startswith(BASE)", 0),
+        ("os.path.realpath(name).encode().startswith(b'/srv/')", 0),
+        ("os.fsencode(os.path.realpath(name)).startswith(b'/srv/')", 0),
+        ("os.path.realpath(name) in ('/srv/a.txt', '/srv/b.txt')", 0),
+    ],
+)
+def test_a_full_path_counts_as_checked_only_when_its_folder_is_compared(condition, reported):
+    """Report a path whose check looks at its name, ending or size, because such a file can be in any folder.
+
+    Args:
+        condition: Condition under which the function opens the path.
+        reported: Number of findings expected.
+
+    Returns:
+        None; assertion failures report mismatches to the test runner.
+    """
+    source = (
+        "import os\nfrom pathlib import Path\nfrom flask import request\nBASE = '/srv/'\ndef show():\n"
+        f"    name = request.args['name']\n    if {condition}:\n        return open(name).read()\n"
+    )
     assert len(PathTraversalRule().analyse(make_unit(source), default_ctx())) == reported

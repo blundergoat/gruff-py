@@ -166,8 +166,23 @@ def test_carries_security_metadata():
         ("from xml.sax.handler import feature_external_ges as files\nparser.setFeature(files, True)", True),
         ("parser.setFeature(handler.feature_namespaces, True)", False),
         ("parser.setFeature(handler.feature_external_ges, state=True)", True),
+        ("parser.setFeature(state=True, name=handler.feature_external_ges)", True),
+        ("parser.setFeature(state=False, name=handler.feature_external_ges)", False),
+        ("parser.setFeature(handler.feature_external_ges, **options)", True),
     ],
-    ids=["default", "off", "on", "unknown-value", "on-by-address", "on-by-alias", "another-feature", "on-by-keyword"],
+    ids=[
+        "default",
+        "off",
+        "on",
+        "unknown-value",
+        "on-by-address",
+        "on-by-alias",
+        "another-feature",
+        "on-by-keyword",
+        "on-by-keywords-in-another-order",
+        "off-by-keywords-in-another-order",
+        "unknown-options",
+    ],
 )
 def test_standard_parser_reports_only_when_external_entities_are_on(setting: str, reported: bool) -> None:
     """Report Python's own parsers only in a file that lets them read other files.
@@ -265,6 +280,66 @@ def read_shared(data):
     etree.fromstring(data, shared)
 """
     assert sorted(finding.line for finding in XxeRule().analyse(make_unit(src), default_ctx()) if finding.line is not None) == [6, 11, 14, 17, 23]
+
+
+def test_a_constructor_vouches_for_a_parser_only_when_every_call_sets_it() -> None:
+    """Keep reporting a parser that a returning constructor can leave unset, and one that belongs to the class rather than its instances.
+
+    Returns:
+        None. The assertions compare finding locations with the marked parse calls.
+    """
+    src = """from lxml import etree
+class ReturnsEarly:
+    parser = etree.XMLParser(resolve_entities=True)
+    def __init__(self, reuse):
+        if reuse:
+            return
+        self.parser = etree.XMLParser(resolve_entities=False)
+    def read(self, data):
+        return etree.fromstring(data, self.parser)  # report
+class SafeEitherWay:
+    parser = etree.XMLParser(resolve_entities=False)
+    def __init__(self, reuse):
+        if reuse:
+            return
+        self.parser = etree.XMLParser(resolve_entities=False, huge_tree=True)
+    def read(self, data):
+        return etree.fromstring(data, self.parser)
+class SetsAndReturnsOnOneLine:
+    def __init__(self):
+        self.parser = etree.XMLParser(resolve_entities=False); return
+    def read(self, data):
+        return etree.fromstring(data, self.parser)
+class RefusesOrSets:
+    def __init__(self, data):
+        def ready():
+            return True
+        if data is None:
+            raise ValueError(ready())
+        self.parser = etree.XMLParser(resolve_entities=False)
+        return
+    def read(self, data):
+        return etree.fromstring(data, self.parser)
+class Shared:
+    parser = etree.XMLParser(resolve_entities=True)
+    def __init__(self):
+        self.parser = etree.XMLParser(resolve_entities=False)
+    def read(self, data):
+        return etree.fromstring(data, self.parser)
+    @classmethod
+    def load(cls, data):
+        return etree.fromstring(data, cls.parser)  # report
+    def __new__(cls, data):
+        etree.fromstring(data, cls.parser)  # report
+        return super().__new__(cls)
+class SharedSafely:
+    parser = etree.XMLParser(resolve_entities=False)
+    @classmethod
+    def load(cls, data):
+        return etree.fromstring(data, cls.parser)
+"""
+    expected = [line for line, code in enumerate(src.splitlines(), 1) if "# report" in code]
+    assert sorted(f.line for f in XxeRule().analyse(make_unit(src), default_ctx()) if f.line is not None) == expected
 
 
 def test_hardened_parsers_follow_initialization_and_lexical_ownership() -> None:

@@ -23,7 +23,7 @@ Recognised sanitisers (their return values are treated as untainted):
 - ``secure_filename`` (Werkzeug) - strips ``..``, absolute prefixes, and
   separators.
 - ``os.path.basename`` - strips any directory component.
-- ``.name`` of a Django upload - Django keeps only its last component.
+- ``.name`` of a file from Django's ``request.FILES`` - Django keeps only its last component.
 
 The assigned-then-called form (``p = Path(tainted); p.read_text()``)
 requires Path-aware identifier propagation and is out of scope for v1.
@@ -111,7 +111,7 @@ class PathTraversalRule(Rule):
         frameworks = frameworks_in_use(unit.tree) & _FRAMEWORK_GATE
         if not frameworks:
             return []
-        taint_map = TaintAnalyser(_PATH_TRAVERSAL_SANITISERS | ({"name"} if "django" in frameworks else set())).analyse_tree(unit.tree)
+        taint_map = TaintAnalyser(_PATH_TRAVERSAL_SANITISERS, has_clean_upload_names="django" in frameworks).analyse_tree(unit.tree)
         definition = self.definition()
         findings: list[Finding] = []
         for node in walk_nodes(unit.tree):
