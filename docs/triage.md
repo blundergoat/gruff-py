@@ -11,7 +11,7 @@ gruff-py summary --group-by=rule --top 5 tests/
 This excerpt from the Requests test suite shows three pillars and the five most common rules.
 
 ```
-gruff-py 0.8.0 summary
+gruff-py 0.9.0 summary
 Composite: B (81.48 / 100)
 Findings: 732 total · 2 error · 66 warning · 664 advisory
 Path: tests/

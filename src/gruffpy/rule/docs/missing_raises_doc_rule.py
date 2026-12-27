@@ -47,7 +47,8 @@ class MissingRaisesDocRule(Rule):
             id=self.ID,
             name="Missing raises documentation",
             description=(
-                "Flags a public function whose body raises an exception and whose docstring has no Raises section; "
+                "Flags a public function whose body raises an exception that its docstring does not describe, either in a Raises section "
+                "or in a sentence that names it; "
                 "with `everyCallable`, also underscore-private functions and methods."
             ),
             pillar=Pillar.DOCUMENTATION,

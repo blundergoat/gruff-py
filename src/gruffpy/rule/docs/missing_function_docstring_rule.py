@@ -71,7 +71,8 @@ class MissingFunctionDocstringRule(Rule):
             description=(
                 "Flags a public function or method with no docstring; with `everyCallable`, also underscore-private "
                 "functions and methods (warning) and `test_*` functions in test files (advisory)."
-                " Constructor parameters need descriptions in the method or class docstring."
+                " Constructor parameters need descriptions in the method docstring, the class docstring or the signature, "
+                'as in `Annotated[..., Doc("...")]`.'
             ),
             pillar=Pillar.DOCUMENTATION,
             tier=RuleTier.V01,

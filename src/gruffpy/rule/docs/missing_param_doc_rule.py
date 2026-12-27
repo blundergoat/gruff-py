@@ -76,7 +76,8 @@ class MissingParamDocRule(Rule):
             description=(
                 "Flags a public function whose docstring has no entry for one or more parameters, naming each one; "
                 "with `everyCallable`, also underscore-private functions and methods, and an entry with no "
-                "description does not count."
+                "description does not count. "
+                'A parameter described in the signature, as in `Annotated[..., Doc("...")]`, needs no entry.'
             ),
             pillar=Pillar.DOCUMENTATION,
             tier=RuleTier.V01,

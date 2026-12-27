@@ -2,7 +2,7 @@
 
 All notable changes to `gruff-py`, in [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) format. Versions follow [SemVer](https://semver.org), except that a `0.x` minor release may break things. Every break is marked `BREAKING:` with a migration path.
 
-## [Unreleased]
+## v0.9.0 - 2026-12-27
 
 ### Changed
 
@@ -26,6 +26,9 @@ All notable changes to `gruff-py`, in [Keep a Changelog](https://keepachangelog.
   In test files it reports only empty tests. Hooks and other scans of selected files now skip other empty methods, because they cannot see every subclass.
 - `security.silent-except` also reports a broad handler that only continues the loop. A comment inside the handler or on its `except` line can explain it.
 - `waste.unreachable-code` also finds code after an `if`, `try`, `match` or endless loop that never lets the code below it run.
+- `test-quality.trivial-assertion` now runs by default. It reports an assertion that always passes or always fails, such as `assert True`.
+  This can add findings, so update your baseline if you use one. To turn the rule off, set `enabled: false` for it in `.gruff-py.yaml`.
+  A config that `init` wrote in `0.8.0` already does that. To run the rule there, delete its entry.
 - `test-quality.trivial-assertion` also reads unittest calls such as `self.assertTrue(True)`, and `assert (value, "message")`.
   It accepts an `assert False` that a test uses only to raise an exception for its handler.
   It accepts `assert False` where the test must not get to, unless a broad handler hides the failure.

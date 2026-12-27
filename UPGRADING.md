@@ -18,6 +18,17 @@ For legacy YAML, run `gruff-py migrate-config --config .gruff-py.yaml --output g
 - Configuration filenames, documented keys, and severity-gate exit codes stay stable across patch releases.
 - Machine-output schema versions change only on a minor release (`0.5.x` → `0.6.0`).
 
+## What changes in `0.9.0`
+
+Your config and `gruff.baseline.v3` baseline from `0.8.0` still load.
+
+- `summary` now uses your project baseline, so its totals and grade can change. It exits with code `2` if the baseline has an old format or comes from another tool. Pass `--no-baseline` for the previous view.
+- `analyse --generate-baseline` exits with code `2` if a narrower scan would drop reviews that it did not check. Repeat the original scan, or pass `--force` to drop them.
+- `test-quality.trivial-assertion` now runs by default. A config that `init` wrote in `0.8.0` still turns it off. To run it, delete that entry from `.gruff-py.yaml`.
+- Some findings in your baseline can come back as new. The [changelog](CHANGELOG.md) says which. Review them, then save the baseline again.
+
+Upgrade with `uv add --dev 'gruff-py>=0.9,<0.10'`.
+
 ## What changes in `0.8.0`
 
 **BREAKING:** Python renames `security.error-suppression` to `security.wide-exception-suppression`.

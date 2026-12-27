@@ -18,7 +18,7 @@ gruff-py is heuristic static analysis. It complements `ruff`, `mypy`, `pytest`, 
 
 | Field | Value |
 | --- | --- |
-| Release line | `0.8.0` |
+| Release line | `0.9.0` |
 | Runtime | Python `3.11+` |
 | Package | `gruff-py` |
 | Import package | `gruffpy` with `py.typed` |
@@ -206,7 +206,7 @@ See [Configuration](https://github.com/blundergoat/gruff-py/blob/main/docs/confi
 uv run python -m gruffpy.command.rule_docs --check docs/rules.md
 ```
 
-The schema reserves `coupling`, `architecture` and `mutation`. None has built-in rules in `0.8.0`.
+The schema reserves `coupling`, `architecture` and `mutation`. None has built-in rules in `0.9.0`.
 
 `modernisation` and `maintainability` also have no built-in rules.
 Under the default profile, both score 100 and count toward the composite whenever the scan evaluates at least one file.

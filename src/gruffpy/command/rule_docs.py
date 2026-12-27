@@ -62,7 +62,8 @@ _GROUP_ORDER = (
 
 _SECURITY_BEHAVIOR_NOTES = {
     "security.shell-injection": "Dynamic shell commands report in production. Prefer passing the executable and its arguments as a list.",
-    "security.silent-except": "A pass-only broad exception handler produces an advisory unless a comment explains why it swallows the exception.",
+    "security.silent-except": "A broad exception handler that only passes or continues a loop produces an advisory unless a comment explains why "
+    "it swallows the exception.",
     "security.timing-safe-comparison": (
         "A session value read under the literal key `text_hash` can be a plain text fingerprint. "
         "Other credential names in the comparison keep the warning visible."

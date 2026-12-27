@@ -531,7 +531,7 @@ rules:
       ratio: 2.0
   # Trivial assertion
   test-quality.trivial-assertion:
-    enabled: false
+    enabled: true
   # Unused mock
   test-quality.unused-mock:
     enabled: true

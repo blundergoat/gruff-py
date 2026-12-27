@@ -59,7 +59,7 @@ class UnusedPrivateAttributeRule:
             tier=RuleTier.V01,
             default_severity=Severity.WARNING,
             confidence=Confidence.MEDIUM,
-            description="Flags private self attributes assigned without a matching attribute read in the same file.",
+            description="Flags private self attributes assigned without a matching attribute read in the scanned files.",
         )
 
     def analyse_project(self, units: list[AnalysisUnit], context: RuleContext) -> list[Finding]:

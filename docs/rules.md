@@ -1,6 +1,6 @@
 # Rules
 
-gruff-py `0.8.0` registers 92 rules across 10 pillars in `RuleRegistry.defaults()`.
+gruff-py `0.9.0` registers 92 rules across 10 pillars in `RuleRegistry.defaults()`.
 
 This file is generated from the first-party built-in rule catalog.
 Run `uv run python -m gruffpy.command.rule_docs --check docs/rules.md` to verify it.
@@ -136,7 +136,7 @@ Run `uv run python -m gruffpy.command.rule_docs --check docs/rules.md` to verify
 - `test-quality.sut-not-called` (default off)
 - `test-quality.test-function-too-long` (default off)
 - `test-quality.test-longer-than-sut`
-- `test-quality.trivial-assertion` (default off)
+- `test-quality.trivial-assertion`
 - `test-quality.unused-mock`
 
 ### Design
@@ -274,7 +274,7 @@ except ValueError:
 - Fix guidance: Address the reported unused private attribute directly.
 - Confidence rationale: Medium confidence: the rule uses bounded heuristics with known safe escapes.
 - Common false-positive shapes:
-  - Reads in another file and accesses through `getattr`, serialization, or reflection may be invisible to the same-file scan.
+  - Reads in compiled code, or through a name built at run time, are invisible to the scan.
     Mitigation: Keep an explicit read when practical, or suppress `dead-code.unused-private-attribute` with a reason at the reviewed declaration.
 - Bad example: Code that triggers `dead-code.unused-private-attribute` leaves unused private attribute unaddressed.
 - Good example: Code that satisfies `dead-code.unused-private-attribute` makes unused private attribute explicit or simpler.
@@ -289,9 +289,9 @@ except ValueError:
 - Default enabled: yes
 - Rationale: sys.path mutation at import time or inside library functions makes imports depend on execution order; insert(0, ...) shadows every later top-level import for the whole process, so one colliding filename in that directory breaks the host application. A standalone script is its own host process, so a mutation at its top level is not reported; one inside a function still is.
 - Fix guidance: Package the code (editable install, src layout) or set PYTHONPATH in the runner. A file that is really a standalone script may change sys.path at its top level once it has an `if __name__ == "__main__":` guard or a shebang, or lives under scripts/, bin/ or tools/.
-- Confidence rationale: High confidence: the receiver must be the literal sys.path attribute chain, and the top level of a standalone script (a __main__ guard, a shebang, or a scripts/, bin/ or tools/ directory), tests/ paths, and conftest.py are structurally exempt; a mutation inside a function or in a guard's else branch can run on import and still reports.
+- Confidence rationale: High confidence: the receiver must be the literal sys.path attribute chain, and the top level of a standalone script (a __main__ guard, a shebang, a Sphinx conf.py, a noxfile.py, or a scripts/, bin/ or tools/ directory), test files, and conftest.py are structurally exempt; a mutation inside a function or in a guard's else branch can run on import and still reports.
 - Common false-positive shapes:
-  - Configuration files that a documentation or build tool executes, such as a Sphinx docs/conf.py, bootstrapping their import path at top level without a __main__ guard or shebang.
+  - Configuration files that a platform or build tool executes, such as App Engine's appengine_config.py, bootstrapping their import path at top level without a __main__ guard or shebang.
     Mitigation: Suppress with `# gruff: disable=design.runtime-sys-path-mutation` plus the reason.
 - Bad example: `sys.path.insert(0, str(Path(__file__).parent))` at the top of an importable library module.
 - Good example: `pip install -e .`, so `from app import heuristics` resolves without touching sys.path.
@@ -323,8 +323,8 @@ except ValueError:
 - Confidence: `high`
 - Default enabled: yes
 - Rationale: Public dataclasses often become reporter, config, or API payload contracts; field names alone rarely explain units, nullability, or stability guarantees.
-- Fix guidance: Add an `Attributes:` section, Sphinx `:ivar:` entries, or a field bullet list that explains the payload fields.
-- Confidence rationale: High confidence: the rule matches public dataclasses at or above the configured field-count threshold and inspects their local docstrings directly.
+- Fix guidance: Add an `Attributes:` section, Sphinx `:ivar:` entries, a field bullet list, or a comment beside each field to explain the payload.
+- Confidence rationale: High confidence: the rule matches public dataclasses at or above the configured field-count threshold and inspects their local docstrings and field comments directly.
 - Options: `allow_bullets` = `True`, `min_fields` = `3`, `require_all_fields` = `False`
 - Common false-positive shapes:
   - Dataclass fields documented by an inherited schema or external generator are not visible in the class's local docstring.
@@ -341,11 +341,11 @@ except ValueError:
 - Confidence: `high`
 - Default enabled: yes
 - Rationale: Suppression comments age badly unless they explain the local compatibility, framework, or test boundary that made the suppression acceptable.
-- Fix guidance: Keep the suppression precise and add a short reason after `-`, `--`, or a second `#` comment marker; an issue reference such as `mypy#4125` counts as a reason.
+- Fix guidance: Keep the suppression precise and add a short reason after `-`, `--`, or a second `#` comment marker; an issue reference such as `mypy#4125` counts as a reason. A comment directly above the line also counts when it names the checker or what is ignored. `noqa: E501` needs no reason.
 - Confidence rationale: High confidence: the rule only matches explicit suppression comment directives parsed from Python comment tokens, and skips a file whose header says it is generated.
 - Common false-positive shapes:
-  - The reason can sit in a full-line comment directly above the suppressed line, as Django's `from django.conf import SettingsReference  # NOQA` under its backwards-compatibility note, while the rule reads only the directive's own comment.
-    Mitigation: Move or copy the reason onto the directive's line after `-`, `--`, or a second `#`.
+  - The comment directly above the suppressed line can give the reason without naming the checker, the ignore or backwards compatibility, and the rule then takes it for a comment about the code.
+    Mitigation: Say in that comment what is ignored, or move the reason onto the directive's line after `-`, `--`, or a second `#`.
 - Bad example: `import plugin  # noqa`
 - Good example: `import plugin  # noqa: F401 - re-exported public API`
 
@@ -554,10 +554,10 @@ except ValueError:
 - Fix guidance: Rename first-token or numbered placeholders for their concrete role; keep legitimate queue/domain names when they already describe the value.
 - Confidence rationale: Low confidence: measured precision fell below 0.70 even on the narrow first-token placeholder families and numbered base-plus-digit shapes, so review findings in context.
 - Common false-positive shapes:
-  - The rule flags first tokens such as `temp`, `thing`, `foo`, and `bar` even when the full name describes a temporary resource, a test model, or a name used by the test.
-    Mitigation: Rename the identifier to lead with its role, as in `temporary_dir`, `IterableChoiceTestModel`, `command_options_for_bar`, or `expected_error_for_short_foo`.
-  - The numbered-name check flags an initial `x` token followed by a digits-only token even when the name denotes a byte, algorithm, or protocol, and it also flags names such as `item1` and `value1` for interchangeable test inputs.
-    Mitigation: Put the role before the byte, algorithm, or protocol mnemonic, as in `BYTE_0X2A`, `KEY_AGREEMENT_OID_X448`, or `display_endpoint_x11`, and name interchangeable test inputs `first_item` and `second_item`.
+  - The rule flags first tokens such as `thing` and `foo` even when the rest of the name describes the value, as in `thing_being_parsed`.
+    Mitigation: Rename the identifier to lead with its role, as in `parsed_item_name`.
+  - The numbered-name check flags `value1` and `value2` even when the two values are interchangeable.
+    Mitigation: Name the role, as in `first_value` and `second_value`.
 - Bad example: `temp = load_tasks()` or `result1 = publish()` hides the value's role.
 - Good example: `pending_tasks = load_tasks()` is descriptive; `todo = [...]` may be legitimate work-queue vocabulary.
 
@@ -951,7 +951,7 @@ except ValueError:
 - Rationale: `security.silent-except` protects the security pillar by flagging silent except before it becomes costly to review, maintain, or trust.
 - Fix guidance: Address the reported silent except directly.
 - Confidence rationale: High confidence: the rule matches precise AST or source patterns.
-- Behavior: A pass-only broad exception handler produces an advisory unless a comment explains why it swallows the exception.
+- Behavior: A broad exception handler that only passes or continues a loop produces an advisory unless a comment explains why it swallows the exception.
 - Bad example: Code that triggers `security.silent-except` leaves silent except unaddressed.
 - Good example: Code that satisfies `security.silent-except` makes silent except explicit or simpler.
 
@@ -1634,7 +1634,7 @@ except ValueError:
 - Tier: `v0.1`
 - Default severity: `warning`
 - Confidence: `high`
-- Default enabled: no
+- Default enabled: yes
 - Rationale: `test-quality.trivial-assertion` protects the test-quality pillar by flagging trivial assertion before it becomes costly to review, maintain, or trust.
 - Fix guidance: Address the reported trivial assertion directly.
 - Confidence rationale: High confidence: the rule matches precise AST or source patterns.
@@ -1667,8 +1667,8 @@ except ValueError:
 - Fix guidance: Address the reported empty function directly.
 - Confidence rationale: Medium confidence: the rule uses bounded heuristics with known safe escapes.
 - Common false-positive shapes:
-  - The rule counts a lone docstring or a docstring followed by `pass` or `...` as empty, even when the docstring gives the empty body a purpose.
-    Mitigation: Keep the docstring explicit about the lifecycle event, the stub's role, or what an empty return means to the caller.
+  - A docstring counts as a reason only when it opens by saying that the function does nothing, or when it offers the method to subclasses. Other docstrings do not explain the empty body to the rule.
+    Mitigation: Say in a comment inside the body why it is empty. The rule accepts that as the reason.
   - A typed signature stub with an `...` body reports as empty when its declaration falls outside the rule's stub exemptions.
     Mitigation: Keep the typed signature and `...` together so the declaration reads as a signature stub.
 - Bad example: Code that triggers `waste.empty-function` leaves empty function unaddressed.

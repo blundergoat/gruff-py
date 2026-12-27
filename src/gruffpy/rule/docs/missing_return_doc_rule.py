@@ -75,7 +75,7 @@ class MissingReturnDocRule(Rule):
             name="Missing return documentation",
             description=(
                 "Flags a documented function or method with no return description, including a callable that returns None. "
-                "With `everyCallable`, the return check also applies to tests without a docstring. "
+                "With `everyCallable`, a test without a docstring is checked too when it has parameters or raises an exception. "
                 "A property or functools.cached_property can describe its value in its summary. "
                 "Turn off `everyCallable` to check only public callables annotated to return a value."
             ),

@@ -216,7 +216,7 @@ def _runtime_sys_path_mutation_docs(config_keys: tuple[str, ...]) -> RuleDocs:
         config_keys: Public config keys the catalog computed for the rule, stored unchanged as the returned docs' config_keys.
 
     Returns:
-        Curated RuleDocs with one false-positive shape for configuration files a documentation or build tool executes, such as a Sphinx docs/conf.py.
+        Curated RuleDocs with one false-positive shape for configuration files that a platform executes, such as App Engine's appengine_config.py.
     """
     return RuleDocs(
         rationale=(
@@ -238,8 +238,8 @@ def _runtime_sys_path_mutation_docs(config_keys: tuple[str, ...]) -> RuleDocs:
         confidence_rationale=(
             "High confidence: the receiver must be the literal sys.path "
             "attribute chain, and the top level of a standalone script (a "
-            "__main__ guard, a shebang, or a scripts/, bin/ or tools/ "
-            "directory), tests/ paths, and conftest.py are structurally exempt; "
+            "__main__ guard, a shebang, a Sphinx conf.py, a noxfile.py, or a scripts/, "
+            "bin/ or tools/ directory), test files, and conftest.py are structurally exempt; "
             "a mutation inside a function or in a guard's else branch can run "
             "on import and still reports."
         ),
@@ -247,7 +247,7 @@ def _runtime_sys_path_mutation_docs(config_keys: tuple[str, ...]) -> RuleDocs:
         false_positive_shapes=(
             FalsePositiveShape(
                 shape=(
-                    "Configuration files that a documentation or build tool executes, such as a Sphinx docs/conf.py, "
+                    "Configuration files that a platform or build tool executes, such as App Engine's appengine_config.py, "
                     "bootstrapping their import path at top level without a __main__ guard or shebang."
                 ),
                 mitigation=("Suppress with `# gruff: disable=design.runtime-sys-path-mutation` plus the reason."),
@@ -624,8 +624,7 @@ def _ignore_directive_reason_docs(config_keys: tuple[str, ...]) -> RuleDocs:
         config_keys: Public config keys the catalog computed for the rule, stored unchanged as the returned docs' config_keys.
 
     Returns:
-        Curated RuleDocs with one false-positive shape for a reason written in the full-line comment above the directive rather than on the
-        directive's own line.
+        Curated RuleDocs with one false-positive shape for a reason in the comment above the directive that never mentions the check.
     """
     return RuleDocs(
         rationale=(
@@ -634,7 +633,8 @@ def _ignore_directive_reason_docs(config_keys: tuple[str, ...]) -> RuleDocs:
         ),
         fix_guidance=(
             "Keep the suppression precise and add a short reason after `-`, `--`, or a second `#` comment marker; "
-            "an issue reference such as `mypy#4125` counts as a reason."
+            "an issue reference such as `mypy#4125` counts as a reason. A comment directly above the line also counts when it "
+            "names the checker or what is ignored. `noqa: E501` needs no reason."
         ),
         bad_example="`import plugin  # noqa`",
         good_example="`import plugin  # noqa: F401 - re-exported public API`",
@@ -646,11 +646,10 @@ def _ignore_directive_reason_docs(config_keys: tuple[str, ...]) -> RuleDocs:
         false_positive_shapes=(
             FalsePositiveShape(
                 shape=(
-                    "The reason can sit in a full-line comment directly above the suppressed line, as Django's "
-                    "`from django.conf import SettingsReference  # NOQA` under its backwards-compatibility note, "
-                    "while the rule reads only the directive's own comment."
+                    "The comment directly above the suppressed line can give the reason without naming the checker, the ignore or "
+                    "backwards compatibility, and the rule then takes it for a comment about the code."
                 ),
-                mitigation="Move or copy the reason onto the directive's line after `-`, `--`, or a second `#`.",
+                mitigation="Say in that comment what is ignored, or move the reason onto the directive's line after `-`, `--`, or a second `#`.",
             ),
         ),
     )
@@ -670,12 +669,14 @@ def _dataclass_attributes_docs(config_keys: tuple[str, ...]) -> RuleDocs:
             "Public dataclasses often become reporter, config, or API payload contracts; "
             "field names alone rarely explain units, nullability, or stability guarantees."
         ),
-        fix_guidance=("Add an `Attributes:` section, Sphinx `:ivar:` entries, or a field bullet list that explains the payload fields."),
+        fix_guidance=(
+            "Add an `Attributes:` section, Sphinx `:ivar:` entries, a field bullet list, or a comment beside each field to explain the payload."
+        ),
         bad_example="`@dataclass class Report: findings: tuple[str, ...]; exit_code: int`",
         good_example="`Attributes:` section documenting `findings` and `exit_code`.",
         confidence_rationale=(
             "High confidence: the rule matches public dataclasses at or above the configured "
-            "field-count threshold and inspects their local docstrings directly."
+            "field-count threshold and inspects their local docstrings and field comments directly."
         ),
         config_keys=config_keys,
     )
