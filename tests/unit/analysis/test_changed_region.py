@@ -882,7 +882,7 @@ def test_stdin_relative_patch_from_parent_of_selected_package(tmp_path: Path, mo
         assert changed.whole_files == {"added.py"}
 
 
-@pytest.mark.parametrize("evidence", ["crlf", "sha256-index", "missing", "unset", "unspecified"])
+@pytest.mark.parametrize("evidence", ["crlf", "stored-crlf", "sha256-index", "missing", "unset", "unspecified"])
 def test_stdin_blob_evidence_breaks_filename_tie(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, evidence: str) -> None:
     """Identify the changed file by content when both candidate directories contain app.py.
 
@@ -901,13 +901,18 @@ def test_stdin_blob_evidence_breaks_filename_tie(tmp_path: Path, monkeypatch: py
     if options and init.returncode:
         pytest.skip("This Git does not support SHA-256 repositories")
     assert init.returncode == 0, init.stderr
-    (tmp_path / ".gitattributes").write_text("*.py text eol=lf\n")
+    if evidence == "stored-crlf":
+        subprocess.run(["git", "config", "core.autocrlf", "false"], cwd=tmp_path, check=True)
+    else:
+        (tmp_path / ".gitattributes").write_text("*.py text eol=lf\n")
     (tmp_path / "app.py").write_bytes(b"root = 1\n")
     target = pkg / "app.py"
-    target.write_bytes(b"value = 1\n")
+    target.write_bytes(b"value = 1\r\n" if evidence == "stored-crlf" else b"value = 1\n")
     subprocess.run(["git", "add", "."], cwd=tmp_path, check=True)
     monkeypatch.chdir(pkg)
-    target.write_bytes(b"value = 2\r\n" if evidence == "crlf" else b"value = 2\n")
+    if evidence == "stored-crlf":
+        subprocess.run(["git", "config", "core.autocrlf", "true"], check=True)
+    target.write_bytes(b"value = 2\r\n" if evidence in {"crlf", "stored-crlf"} else b"value = 2\n")
     patch = subprocess.run(["git", "diff", "--relative"], check=True, capture_output=True).stdout
     if evidence == "sha256-index":
         subprocess.run(["git", "add", "app.py"], check=True)

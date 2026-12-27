@@ -26,10 +26,8 @@ from gruffpy.rule.security._security_node_helper import (
 _REQUEST_ATTRS: frozenset[str] = frozenset(
     {"json", "form", "args", "GET", "POST", "COOKIES", "cookies", "FILES", "files", "body", "data", "query_params", "values"}
 )
-# Decoding changes the encoding, not who chose the bytes, and a joined path still holds the chosen part.
-_TAINT_PRESERVING_CALLS: frozenset[str] = frozenset(
-    {"base64.b64decode", "base64.standard_b64decode", "base64.urlsafe_b64decode", "os.path.join", "posixpath.join"}
-)
+_BASE64_DECODERS = frozenset({"base64.b64decode", "base64.standard_b64decode", "base64.urlsafe_b64decode"})
+_PATH_JOINS = frozenset({"os.path.join", "posixpath.join"})
 # These checks leave no room for a slash, a dot or a colon, so the text cannot name another folder. As a whole host it can still be ``localhost``.
 _CHARACTER_CHECKS: frozenset[str] = frozenset({"isalnum", "isalpha", "isdecimal", "isdigit", "isidentifier", "isnumeric", "isspace"})
 # A pattern limits a value to one folder or address part when nothing in it can match a slash or a colon. So it has no bare dot, no negated
@@ -687,8 +685,10 @@ class _ScopeWalker:
         # Supported request accessors reflect user input without opening all unknown calls.
         if self._is_user_request_accessor_tainted(call, tainted_names):
             return True
-        # A base64 decode of request text returns bytes the same user chose, and a joined path keeps every part.
-        if (qualified_call_name(call, self._aliases) or call_target) in _TAINT_PRESERVING_CALLS:
+        qualified = qualified_call_name(call, self._aliases) or call_target
+        if qualified in _BASE64_DECODERS:
+            return self._decoded_input_tainted(call, tainted_names)
+        if qualified in _PATH_JOINS:
             return any(self._is_tainted(arg, tainted_names) for arg in call.args)
         # Users can interpolate request values through the documented string format call.
         if isinstance(call.func, ast.Attribute) and call.func.attr == "format":
@@ -698,6 +698,24 @@ class _ScopeWalker:
             # Any tainted format argument makes the text shown to the sink user-controlled.
             return any(self._is_tainted(arg, tainted_names) for arg in call.args) or self._chooses_host(call, tainted_names)
         return False
+
+    def _decoded_input_tainted(self, call: ast.Call, tainted_names: set[str]) -> bool:
+        """A character check on encoded text cannot establish the characters in its decoded bytes.
+
+        Args:
+            call: A standard base64 decoder. Its input may be passed as the keyword s.
+            tainted_names: User-controlled bindings at the call site.
+
+        Returns:
+            Whether a value determining the decoded bytes still comes from the request.
+        """
+        checked = self._checked
+        self._checked = checked - self._words
+        try:
+            inputs = [*call.args, *(kw.value for kw in call.keywords if kw.arg in {"s", "altchars", None})]
+            return any(self._is_tainted(value, tainted_names) for value in inputs)
+        finally:
+            self._checked = checked
 
     def _is_user_request_accessor_tainted(
         self,

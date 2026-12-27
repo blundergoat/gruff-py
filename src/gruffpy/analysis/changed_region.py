@@ -616,34 +616,35 @@ def _count_stdin_blob_matches(
         return 0, 0
     abs_launch = Path(os.path.abspath(launch_dir))
     abs_repo = Path(os.path.abspath(repo_root))
-    launch_paths = [abs_launch / rel for rel, _ in entries]
-    root_paths = [abs_repo / rel for rel, _ in entries]
-    disk_blobs = _git_hash_existing_files(abs_repo, [*launch_paths, *root_paths])
-    launch_specs = [f":{prefix}{rel}" for rel, _ in entries]
-    root_specs = [f":{rel}" for rel, _ in entries]
-    index_blobs = _git_lookup_index_blobs(abs_repo, [*launch_specs, *root_specs])
+    expected_by_path: dict[Path, set[str]] = {}
+    for directory in (abs_launch, abs_repo):
+        for rel, expected in entries:
+            expected_by_path.setdefault(directory / rel, set()).add(expected)
+    disk_blobs = _git_hash_existing_files(abs_repo, expected_by_path)
+    index_blobs = _git_lookup_index_blobs(abs_repo, [f":{base}{rel}" for base in (prefix, "") for rel, _ in entries])
 
-    launch_matches = 0
-    repo_matches = 0
-    for idx, (_, expected) in enumerate(entries):
-        if disk_blobs.get(launch_paths[idx], "").startswith(expected) or index_blobs.get(launch_specs[idx], "").startswith(expected):
-            launch_matches += 1
-        if disk_blobs.get(root_paths[idx], "").startswith(expected) or index_blobs.get(root_specs[idx], "").startswith(expected):
-            repo_matches += 1
-    return launch_matches, repo_matches
+    counts = []
+    for directory, index_prefix in ((abs_launch, prefix), (abs_repo, "")):
+        counts.append(
+            sum(
+                expected in disk_blobs.get(directory / rel, ()) or index_blobs.get(f":{index_prefix}{rel}", "").startswith(expected)
+                for rel, expected in entries
+            )
+        )
+    return counts[0], counts[1]
 
 
-def _git_hash_existing_files(repo_root: Path, paths: list[Path]) -> dict[Path, str]:
-    """Compute blob IDs using Git's line-ending rules where possible, without invoking project-specific clean filters.
+def _git_hash_existing_files(repo_root: Path, paths: dict[Path, set[str]]) -> dict[Path, set[str]]:
+    """Match patch hashes against Git's normalized bytes and the bytes on disk.
 
     Args:
         repo_root: Repository directory passed to ``git -C``.
-        paths: Absolute candidate paths. Missing files, links and directories are skipped.
+        paths: Expected lowercase blob prefixes by absolute candidate path. Missing files, links and directories are skipped.
 
     Returns:
-        Lowercase blob IDs by path for files Git could hash. An empty result leaves the index and file names as evidence.
+        Matching prefixes by path for files Git could hash without invoking external clean filters.
     """
-    existing = list(dict.fromkeys(path for path in paths if _is_regular_file(path)))
+    existing = [path for path in paths if _is_regular_file(path)]
     if not existing:
         return {}
     git = ["git", "-C", str(repo_root)]
@@ -661,10 +662,11 @@ def _git_hash_existing_files(repo_root: Path, paths: list[Path]) -> dict[Path, s
     # Each check-attr record contains the path, attribute and value. A driver can share the name of an attribute state.
     safe_filter_states = _unambiguous_filter_states(git) if attributes else set()
     convertible = {Path(path) for path, value in zip(attributes[::3], attributes[2::3], strict=False) if value in safe_filter_states}
-    blobs: dict[Path, str] = {}
-    paths_for_conversion = [path for path in existing if path in convertible]
-    raw_paths = [path for path in existing if path not in convertible]
-    for batch, options in ((paths_for_conversion, []), (raw_paths, ["--no-filters"])):
+    matches: dict[Path, set[str]] = {}
+    for options in ([], ["--no-filters"]):
+        # Git may retain committed CRLF even when hash-object applies the current line-ending conversion.
+        # Try original bytes only for unresolved prefixes, always with external clean filters disabled.
+        batch = [path for path in existing if paths[path] != matches.get(path)] if options else [path for path in existing if path in convertible]
         if not batch:
             continue
         try:
@@ -680,8 +682,9 @@ def _git_hash_existing_files(repo_root: Path, paths: list[Path]) -> dict[Path, s
             continue
         lines = result.stdout.splitlines()
         if len(lines) == len(batch):
-            blobs.update(zip(batch, lines, strict=True))
-    return blobs
+            for path, blob in zip(batch, lines, strict=True):
+                matches.setdefault(path, set()).update(prefix for prefix in paths[path] if blob.startswith(prefix))
+    return matches
 
 
 def _unambiguous_filter_states(git: list[str]) -> set[str]:

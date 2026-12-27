@@ -6,6 +6,7 @@ from pathlib import Path
 
 from gruffpy.analysis.baseline import BaselineData, BaselineEntry, BaselineError, BaselineStore
 from gruffpy.finding.baseline_identity import TOOL_LANGUAGE
+from gruffpy.rule.docs._helpers import is_test_file
 
 
 @dataclass(frozen=True, slots=True)
@@ -20,6 +21,7 @@ class BaselineCoverage:
         ignored: Paths retired by project ignore settings.
         active: Rules selected for this run.
         configured: Rules enabled before invocation filters.
+        full_project: Whether rules received whole-project context.
         normal_counts: Lazy project comparison, only needed for configuration overrides.
     """
 
@@ -30,7 +32,8 @@ class BaselineCoverage:
     ignored: tuple[str, ...]
     active: frozenset[str]
     configured: frozenset[str]
-    normal_counts: Callable[[], dict[str, int]] | None
+    full_project: bool
+    normal_counts: Callable[[], tuple[dict[str, int], frozenset[str]]] | None
 
     def check(self, replacement: BaselineData) -> None:
         """Refuse to remove reviews a new scan could not check.
@@ -53,10 +56,10 @@ class BaselineCoverage:
         lost = [(row, row.count - counts.get(row.identity, 0)) for row in previous.entries if row.count > counts.get(row.identity, 0)]
         if not lost:
             return
-        usual = self.normal_counts() if self.normal_counts else {}
+        usual, limited = self.normal_counts() if self.normal_counts else ({}, frozenset())
         unchecked = 0
         for row, decrease in lost:
-            if self._unchecked(row):
+            if self._unchecked(row) or row.path in limited:
                 unchecked += decrease
             else:
                 # Protect only the part of this decrease still reported under project settings and omitted from the replacement.
@@ -85,6 +88,8 @@ class BaselineCoverage:
                 return False
             if any(row.path == ignored or row.path.startswith(ignored.rstrip("/") + "/") for ignored in self.ignored):
                 return False
+        if not self.full_project and _needs_project_context(row):
+            return True
         return row.rule_id not in self.active or (not project_rule and (row.path not in self.scanned or row.path in self.limited))
 
     def _ancestor_copy(self, path: str) -> bool:
@@ -106,3 +111,20 @@ class BaselineCoverage:
             if candidate.exists() and (not current.exists() or not candidate.samefile(current)):
                 return True
         return False
+
+
+def _needs_project_context(row: BaselineEntry) -> bool:
+    """Check the three rules that deliberately withhold findings on a partial scan.
+
+    Args:
+        row: Stored rule and symbol subject whose reviewed count decreased.
+
+    Returns:
+        True when that kind of finding needs whole-project context.
+    """
+    symbol, _, _ordinal = row.subject.rpartition("#")
+    if row.rule_id == "waste.empty-function":
+        return not is_test_file(row.path) and (not symbol or "." in symbol)
+    if row.rule_id == "dead-code.unused-private-attribute":
+        return not symbol.rsplit(".", 1)[-1].startswith("__")
+    return row.rule_id == "dead-code.exported-but-unreferenced"

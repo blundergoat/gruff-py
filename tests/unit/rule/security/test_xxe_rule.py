@@ -232,3 +232,76 @@ def test_a_safe_lxml_parser_excuses_only_the_calls_that_get_it() -> None:
         "etree.fromstring(data, changed)\n"
     )
     assert sorted(finding.line or 0 for finding in XxeRule().analyse(make_unit(src), default_ctx())) == [7, 8, 11]
+
+
+def test_lxml_parser_hardening_belongs_to_its_binding() -> None:
+    """A parse call gets credit for the hardened parser it receives.
+
+    Returns:
+        None. The finding locations distinguish verified and unverified bindings.
+    """
+    src = """from lxml import etree
+def first(data):
+    parser = etree.XMLParser(resolve_entities=False)
+    etree.fromstring(data, parser)
+def second(data, parser):
+    etree.fromstring(data, parser)
+class Reader:
+    parser = etree.XMLParser(resolve_entities=False)
+    def read(self, data, other):
+        etree.fromstring(data, self.parser)
+        etree.fromstring(data, other.parser)
+class OtherReader:
+    def read(self, data):
+        etree.fromstring(data, self.parser)
+def make(data, factory):
+    parser = factory.XMLParser(resolve_entities=False)
+    etree.fromstring(data, parser)
+shared = etree.XMLParser(resolve_entities=False)
+def replace(parser):
+    global shared
+    shared = parser
+def read_shared(data):
+    etree.fromstring(data, shared)
+"""
+    assert sorted(finding.line for finding in XxeRule().analyse(make_unit(src), default_ctx()) if finding.line is not None) == [6, 11, 14, 17, 23]
+
+
+def test_hardened_parsers_follow_initialization_and_lexical_ownership() -> None:
+    """Verify the three reported false alarms and keep the warnings for an actual rebind and a premature read.
+
+    Returns:
+        None. The assertions compare finding locations with the marked parse calls.
+    """
+    src = """from lxml import etree
+class Reader:
+    def __init__(self):
+        self.parser = etree.XMLParser(resolve_entities=False)
+    def read(self, data):
+        return etree.fromstring(data, self.parser)
+class Mutable:
+    def __init__(self):
+        self.parser = etree.XMLParser(resolve_entities=False)
+    def replace(self, other):
+        self.parser = other
+    def read(self, data):
+        return etree.fromstring(data, self.parser)  # report
+def use_outer(data):
+    return etree.fromstring(data, shared)
+shared = etree.XMLParser(resolve_entities=False)
+use_outer(b"<root/>")
+def changeable(data):
+    parser = etree.XMLParser(resolve_entities=False)
+    def replace(other):
+        nonlocal parser
+        parser = other
+    return etree.fromstring(data, parser)  # report
+def independent(data):
+    parser = etree.XMLParser(resolve_entities=False)
+    return etree.fromstring(data, parser)
+def too_early(data):
+    etree.fromstring(data, parser)  # report
+    parser = etree.XMLParser(resolve_entities=False)
+"""
+    expected = [line for line, code in enumerate(src.splitlines(), 1) if "# report" in code]
+    assert sorted(f.line for f in XxeRule().analyse(make_unit(src), default_ctx()) if f.line is not None) == expected

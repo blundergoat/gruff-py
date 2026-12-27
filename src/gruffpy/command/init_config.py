@@ -183,7 +183,7 @@ def initialise_project_config(project_root: Path, *, force: bool, removed: list[
     rendered_yaml = render_resolved_config_yaml(resolved_config)
     dropped: set[str] = set()
     if removed is not None and discovered_source is not None:
-        original = yaml.safe_load(target.read_text(encoding="utf-8"))
+        original = yaml.safe_load(target.read_text(encoding="utf-8")) or {}
         dropped = _setting_paths(original) - _setting_paths(yaml.safe_load(rendered_yaml))
     _validate_and_atomically_replace(
         target,

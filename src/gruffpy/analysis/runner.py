@@ -174,7 +174,7 @@ def run_analysis(request: AnalysisRunRequest) -> AnalysisReport:
         findings=findings,
         diagnostics=diagnostics,
         options=request.baseline or BaselineOptions(),
-        coverage=_write_coverage(request, config, project_config, registry, discovery_result, diagnostics),
+        coverage=_write_coverage(request, config, project_config, registry, discovery_result, diagnostics, scan_scope),
         scan_scope=baseline_scope,
         declaration_position=declaration_position,
         changed=changed,
@@ -745,6 +745,7 @@ def _write_coverage(
     registry: RuleRegistry,
     discovery: SourceDiscoveryResult,
     diagnostics: list[RunDiagnostic],
+    scan_scope: str,
 ) -> BaselineCoverage | None:
     """Keep coverage information only for writes that can replace previous reviews.
 
@@ -755,6 +756,7 @@ def _write_coverage(
         registry: Rules available to this tool.
         discovery: Scanned and ignored inputs.
         diagnostics: Includes per-file deep scan limits.
+        scan_scope: Whether project-wide rules received complete source context.
 
     Returns:
         A replacement check or None if this command does not need one.
@@ -769,19 +771,20 @@ def _write_coverage(
             ignored=discovery.ignored_paths,
             active=frozenset(rule.definition().id for rule in registry.enabled_rules(config)),
             configured=frozenset(rule.definition().id for rule in registry.enabled_rules(project_config)),
+            full_project=scan_scope == "full-project",
             normal_counts=(lambda: _normal_review_counts(request)) if request.no_config or request.config_path else None,
         )
     return None
 
 
-def _normal_review_counts(request: AnalysisRunRequest) -> dict[str, int]:
+def _normal_review_counts(request: AnalysisRunRequest) -> tuple[dict[str, int], frozenset[str]]:
     """Check whether the usual project thresholds still report a disappearing review.
 
     Args:
         request: Original scan targets. Disable baseline operations and remove invocation filters.
 
     Returns:
-        Counts per ordinary identity, before presentation filters.
+        Counts per ordinary identity and paths the ordinary run could not check deeply.
 
     Raises:
         BaselineError: If project settings could not be checked.
@@ -802,7 +805,9 @@ def _normal_review_counts(request: AnalysisRunRequest) -> dict[str, int]:
     )
     if ordinary.exit_code == 2:
         raise BaselineError("Cannot verify reviews with the project configuration.")
-    return Counter(item.baseline_identity for item in ordinary.machine_context.summary_findings or () if item.baseline_identity)
+    counts = Counter(item.baseline_identity for item in ordinary.machine_context.summary_findings or () if item.baseline_identity)
+    limited = frozenset(d.file_path or d.path or "" for d in ordinary.diagnostics if d.type == "bounded-deep-scan")
+    return counts, limited
 
 
 def _handle_baseline(

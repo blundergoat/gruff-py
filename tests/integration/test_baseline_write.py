@@ -48,6 +48,17 @@ def test_coverage_loss_requires_force_but_a_repeat_and_deletion_do_not(tmp_path:
         assert "--force" in refused.output
         assert path.read_bytes() == before
 
+    budget_path = tmp_path / "budget.json"
+    budget_save = ["analyse", "--include-rule", "size.function-length", "--generate-baseline", budget_path.name]
+    assert runner.invoke(main, budget_save).exit_code == 0
+    reviewed = budget_path.read_bytes()
+    assert len(json.loads(reviewed)["occurrences"]) == 2
+    (tmp_path / ".gruff-py.yaml").write_text(config + "deepScanBudget:\n  enabled: true\n  maxLines: 1\n  maxBytes: 99\n")
+    bounded = runner.invoke(main, [*budget_save, "--config", "loose.yaml"])
+    assert bounded.exit_code == 2 and "--force" in bounded.output, bounded.output
+    assert budget_path.read_bytes() == reviewed
+    (tmp_path / ".gruff-py.yaml").write_text(config)
+
     for extra in (["first", "--force"], ["first"]):
         result = runner.invoke(main, [*save, *extra])
         assert result.exit_code == 0, result.output
@@ -56,6 +67,32 @@ def test_coverage_loss_requires_force_but_a_repeat_and_deletion_do_not(tmp_path:
     (tmp_path / "second/orders.py").unlink()
     refreshed = runner.invoke(main, save)
     assert refreshed.exit_code == 0, refreshed.output
+
+
+def test_partial_method_scan_keeps_a_project_context_review(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A file-only scan skips empty production methods whose subclasses it cannot inspect.
+
+    Args:
+        tmp_path: Project with an empty method and a second module.
+        monkeypatch: Restore the launch directory after the command.
+
+    Returns:
+        None.
+    """
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "mail.py").write_text(
+        '"""Mail backend."""\nclass Backend:\n    """Mail interface."""\n    def close(self):\n        """Close the backend."""\n        pass\n'
+    )
+    (tmp_path / "another.py").write_text('"""Another module."""\n')
+    path = tmp_path / "reviews.json"
+    runner = CliRunner()
+    flags = ["--include-rule", "waste.empty-function", "--generate-baseline", path.name]
+    assert runner.invoke(main, ["analyse", ".", *flags]).exit_code == 0
+    reviewed = path.read_bytes()
+    assert len(json.loads(reviewed)["occurrences"]) == 1
+    refused = runner.invoke(main, ["analyse", "mail.py", *flags])
+    assert refused.exit_code == 2 and "--force" in refused.output, refused.output
+    assert path.read_bytes() == reviewed
 
 
 @pytest.mark.skipif(os.name != "posix", reason="POSIX permission bits and symlink support")
