@@ -111,20 +111,13 @@ class NoAssertionsRule(Rule):
         # Without an AST, an empty result means the file was never checked for assertions.
         if unit.tree is None:
             return []
-        collection = _collection_for_unit(unit, context)
-        # Keep test-like helpers out of the report when neither runner's discovery convention admits their file.
-        if not (collection.by_pytest or collection.by_unittest):
+        collected = list(collected_test_functions(unit, context))
+        if not collected:
             return []
         definition = self.definition()
         imported_pytest_assertions = _imported_pytest_assertion_callees(unit.tree)
-        task_runner_decorators = _imported_task_runner_decorators(unit.tree)
         findings: list[Finding] = []
-        for fn, scope in test_functions(unit):
-            if not collection.is_collected(scope.kind):
-                continue
-            # Fixtures and task-runner sessions support tests but are not test cases.
-            if _is_no_assertions_support_function(fn, task_runner_decorators):
-                continue
+        for fn in collected:
             # Recognized assertion syntax satisfies this rule even when its execution cannot be established.
             if _has_any_assertion(fn, imported_pytest_assertions):
                 continue
@@ -378,6 +371,27 @@ def _walk_test_body_deeply(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> Iterat
     # The outer function's decorators and defaults execute at definition time, so assertion detection starts at its body.
     for statement in fn.body:
         yield from ast.walk(statement)
+
+
+def collected_test_functions(unit: AnalysisUnit, context: RuleContext) -> Iterator[ast.FunctionDef | ast.AsyncFunctionDef]:
+    """Yield runner-collected tests, excluding fixtures and task-runner sessions.
+
+    Args:
+        unit: Parsed file whose name and test scopes determine discovery.
+        context: Project root and runner configuration.
+
+    Yields:
+        Eligible pytest functions and unittest methods.
+    """
+    if unit.tree is None:
+        return
+    collection = _collection_for_unit(unit, context)
+    if not (collection.by_pytest or collection.by_unittest):
+        return
+    decorators = _imported_task_runner_decorators(unit.tree)
+    for fn, scope in test_functions(unit):
+        if collection.is_collected(scope.kind) and not _is_no_assertions_support_function(fn, decorators):
+            yield fn
 
 
 def _collection_for_unit(unit: AnalysisUnit, context: RuleContext) -> _Collection:

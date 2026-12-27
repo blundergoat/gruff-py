@@ -165,6 +165,18 @@ def custom_docs_for(
             return _ignore_directive_reason_docs(config_keys)
         case DataclassAttributesRule.ID:
             return _dataclass_attributes_docs(config_keys)
+        case "test-quality.discarded-check":
+            return RuleDocs(
+                rationale="A bare comparison can evaluate to False while the test still passes.",
+                fix_guidance="Assert the comparison or use its result in a branch that fails the test.",
+                bad_example='await response.read() == b""',
+                good_example='assert await response.read() == b""',
+                confidence_rationale=(
+                    "High confidence: the comparison stands alone. The rule skips try blocks and context managers except "
+                    "recognized unittest.mock.patch and patch.object calls."
+                ),
+                config_keys=config_keys,
+            )
         case StaticAnalysisRedundantTestRule.ID:
             return _static_analysis_redundant_docs(config_keys)
     return None

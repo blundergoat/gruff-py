@@ -147,6 +147,7 @@ _INHERITED_CONFIDENCE: dict[str, str] = {
     "sensitive-data.jwt-token": "unmeasured",
     "sensitive-data.phi-pattern": "unmeasured",
     "size.average-function-length": "unmeasured",
+    "test-quality.discarded-check": "unmeasured",
     "test-quality.empty-parametrize": "unmeasured",
     "test-quality.excessive-mocking": "unmeasured",
     "test-quality.global-state-mutation": "unmeasured",

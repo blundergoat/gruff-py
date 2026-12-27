@@ -106,6 +106,7 @@ from gruffpy.rule.size.file_length_rule import FileLengthRule
 from gruffpy.rule.size.function_length_rule import FunctionLengthRule
 from gruffpy.rule.size.parameter_count_rule import ParameterCountRule
 from gruffpy.rule.size.public_method_count_rule import PublicMethodCountRule
+from gruffpy.rule.test_quality.discarded_check_rule import DiscardedCheckRule
 from gruffpy.rule.test_quality.empty_parametrize_rule import EmptyParametrizeRule
 from gruffpy.rule.test_quality.excessive_mocking_rule import ExcessiveMockingRule
 from gruffpy.rule.test_quality.global_state_mutation_rule import GlobalStateMutationRule
@@ -705,6 +706,7 @@ BUILTIN_RULES: tuple[BuiltInRule, ...] = (
     _entry(PhiPatternRule),
     _entry(PrivateKeyRule),
     _entry(UrlCredentialsRule),
+    _entry(DiscardedCheckRule),
     _entry(EmptyParametrizeRule),
     _entry(ExcessiveMockingRule),
     _entry(GlobalStateMutationRule),

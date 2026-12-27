@@ -1,6 +1,6 @@
 # Rules
 
-gruff-py `0.9.0` registers 92 rules across 10 pillars in `RuleRegistry.defaults()`.
+gruff-py `0.9.0` registers 93 rules across 10 pillars in `RuleRegistry.defaults()`.
 
 This file is generated from the first-party built-in rule catalog.
 Run `uv run python -m gruffpy.command.rule_docs --check docs/rules.md` to verify it.
@@ -17,7 +17,7 @@ Run `uv run python -m gruffpy.command.rule_docs --check docs/rules.md` to verify
 | `documentation` | 11 | Docstring presence and quality, stale docs, TODO density, README presence |
 | `security` | 30 | Heuristic AST-level dangerous patterns |
 | `sensitive-data` | 9 | Secret, key, PII, and PHI patterns |
-| `test-quality` | 19 | Pytest-aware test smells and project config checks |
+| `test-quality` | 20 | Pytest-aware test smells and project config checks |
 | `design` | 2 | Project-level abstraction and runtime import-path checks |
 
 ## Rule IDs
@@ -119,6 +119,7 @@ Run `uv run python -m gruffpy.command.rule_docs --check docs/rules.md` to verify
 
 ### Test Quality
 
+- `test-quality.discarded-check` (default off)
 - `test-quality.empty-parametrize`
 - `test-quality.excessive-mocking`
 - `test-quality.global-state-mutation`
@@ -1329,6 +1330,20 @@ except ValueError:
 - Bad example: Code that triggers `size.public-method-count` leaves public method count unaddressed.
 - Good example: Code that satisfies `size.public-method-count` makes public method count explicit or simpler.
 
+### `test-quality.discarded-check`
+
+- Name: Discarded test comparison
+- Pillar: `test-quality`
+- Tier: `v0.1`
+- Default severity: `warning`
+- Confidence: `high`
+- Default enabled: no
+- Rationale: A bare comparison can evaluate to False while the test still passes.
+- Fix guidance: Assert the comparison or use its result in a branch that fails the test.
+- Confidence rationale: High confidence: the comparison stands alone. The rule skips try blocks and context managers except recognized unittest.mock.patch and patch.object calls.
+- Bad example: await response.read() == b""
+- Good example: assert await response.read() == b""
+
 ### `test-quality.empty-parametrize`
 
 - Name: Empty parametrize
@@ -1728,6 +1743,7 @@ A rule's confidence follows its measured precision: high at an error-adjusted sc
 | `sensitive-data.jwt-token` | high | unmeasured |
 | `sensitive-data.phi-pattern` | medium | unmeasured |
 | `size.average-function-length` | high | unmeasured |
+| `test-quality.discarded-check` | high | unmeasured |
 | `test-quality.empty-parametrize` | high | unmeasured |
 | `test-quality.excessive-mocking` | medium | unmeasured |
 | `test-quality.global-state-mutation` | medium | unmeasured |

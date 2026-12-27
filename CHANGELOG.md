@@ -4,6 +4,10 @@ All notable changes to `gruff-py`, in [Keep a Changelog](https://keepachangelog.
 
 ## v0.9.0 - 2026-12-27
 
+### Added
+
+- Enable `test-quality.discarded-check` to find equality and identity comparisons whose results the test ignores, including comparisons inside `unittest.mock.patch`.
+
 ### Changed
 
 - `init` now writes a smaller config that inherits rule defaults on upgrade. `init --force` keeps local ignores and overrides that differ from current defaults, and lists each setting it removes.

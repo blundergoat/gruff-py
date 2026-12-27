@@ -11,6 +11,7 @@ from gruffpy.rule.test_quality._pytest_config import reset_cache
 from tests.unit.rule.test_quality._helpers import make_unit
 
 _EXPECTED_COUNTS = {
+    "test-quality.discarded-check": 1,
     "test-quality.empty-parametrize": 1,
     "test-quality.excessive-mocking": 1,
     "test-quality.global-state-mutation": 1,
@@ -75,6 +76,7 @@ def _ctx_with_opt_in_rules(tmp_path: Path, registry: RuleRegistry) -> RuleContex
     reset_cache()
     config = AnalysisConfig.from_registry(registry)
     for rule_id, options in {
+        "test-quality.discarded-check": {},
         "test-quality.mocking-domain-object": {"domain_namespaces": ["billing"]},
         "test-quality.repeated-structure-missing-parametrize": {"groupFindings": False},
         "test-quality.loop-assertion-without-message": {},
@@ -140,6 +142,7 @@ def tiny_sut():
 
 def test_conditional_logic_branch_case():
     result = exercise()
+    result is not None
     if result:
         assert result == 1
 
