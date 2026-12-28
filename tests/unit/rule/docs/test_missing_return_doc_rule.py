@@ -109,6 +109,28 @@ def test_non_none_return_without_section_emits():
     assert "Returns section" not in findings[0].message
 
 
+def test_import_lookup_advice_covers_the_empty_string_fallback() -> None:
+    """A result type alone cannot tell callers how to recognize an unresolved import.
+
+    Returns:
+        None. Checks the advice on the omitted result and accepts the original fallback description.
+    """
+    source = '''def _imported_call(node, imports) -> str:
+    """Identify a call through an unambiguous module import.
+
+    Args:
+        node: Context manager or decorator expression.
+        imports: Local names mapped to imported paths.
+{}    """
+    ...
+'''
+    rule = MissingReturnDocRule()
+    [finding] = rule.analyse(make_unit(source.format("")), default_ctx())
+    assert "empty" in finding.remediation and "when" in finding.remediation
+    entry = "\n    Returns:\n        The qualified call target, or an empty string for an unknown binding.\n"
+    assert rule.analyse(make_unit(source.format(entry)), default_ctx()) == []
+
+
 def test_private_none_return_requires_documentation_by_default():
     """Require a return description for a private None-returning callable by default.
 
@@ -117,8 +139,26 @@ def test_private_none_return_requires_documentation_by_default():
     """
     src = 'def _record() -> None:\n    """Record the event."""\n    print(1)\n'
     rule = MissingReturnDocRule()
-    assert [finding.symbol for finding in rule.analyse(make_unit(src), default_ctx())] == ["_record"]
+    [finding] = rule.analyse(make_unit(src), default_ctx())
+    assert finding.symbol == "_record"
+    assert "returns None" in finding.remediation
+    assert "what it does" in finding.remediation
     assert rule.analyse(make_unit(src), every_callable_ctx(rule.ID, enabled=False)) == []
+
+
+def test_none_annotation_does_not_promise_that_an_exit_returns() -> None:
+    """An unconditional sys.exit can be annotated None without ever completing normally.
+
+    Returns:
+        None. Checks that the repair allows the actual exit and accepts an explanation of it.
+    """
+    source = 'import sys\n\ndef abort() -> None:\n    """Abort the operation.{}"""\n    sys.exit(1)\n'
+    rule = MissingReturnDocRule()
+    [finding] = rule.analyse(make_unit(source.format("")), default_ctx())
+    assert "completes normally" in finding.remediation
+    assert "never returns" in finding.remediation
+    explanation = "\n\n    Returns:\n        Never returns normally. Exits with status 1.\n    "
+    assert rule.analyse(make_unit(source.format(explanation)), default_ctx()) == []
 
 
 def test_no_annotation_skipped_in_public_only_mode():
@@ -442,7 +482,10 @@ def test_function_that_never_returns_is_asked_to_say_so():
     [always] = MissingReturnDocRule().analyse(make_unit(refuse.format("")), default_ctx())
     [sometimes] = MissingReturnDocRule().analyse(make_unit(refuse.format("    if not name:\n        return\n")), default_ctx())
     assert "never returns" in always.message
+    assert "exception" in always.remediation and "never returns" in always.remediation
     assert "returns None" in sometimes.message
     storage = 'class Storage:\n    """Store files."""\n\n    def delete(self):\n        """Delete a file."""\n        raise NotImplementedError\n'
     [replaced] = MissingReturnDocRule().analyse(make_unit(storage), default_ctx())
     assert "leaves its result to subclasses" in replaced.message
+    assert "subclass" in replaced.remediation
+    assert "never returns" not in replaced.remediation

@@ -373,12 +373,47 @@ except ValueError:
 - Default severity: `warning`
 - Confidence: `high`
 - Default enabled: yes
-- Rationale: `docs.missing-function-docstring` protects the documentation pillar by flagging missing function docstring before it becomes costly to review, maintain, or trust.
-- Fix guidance: Address the reported missing function docstring directly.
-- Confidence rationale: High confidence: the rule matches precise AST or source patterns.
+- Rationale: A signature alone can hide what inputs mean and how callers can recognize failure.
+- Fix guidance: State the purpose, what each input controls, the result or effect and any exceptions that escape. For tests, explain which regression would cause the test to fail.
+- Confidence rationale: High confidence because the declaration has no docstring or the constructor has undocumented inputs. Gruff also reads constructor inputs documented on the class.
 - Options: `everyCallable` = `True`
-- Bad example: Code that triggers `docs.missing-function-docstring` leaves missing function docstring unaddressed.
-- Good example: Code that satisfies `docs.missing-function-docstring` makes missing function docstring explicit or simpler.
+- Bad example: Import lookup in the discarded-check rule
+
+```python
+"""Resolve imported calls in test context managers and decorators."""
+
+import ast
+from gruffpy.rule.test_quality.no_assertions_rule import _callee_name
+
+def _imported_call(node: ast.expr, imports: dict[str, str]) -> str:
+    if not isinstance(node, ast.Call):
+        return ""
+    root, dot, member = (_callee_name(node) or "").partition(".")
+    return imports[root] + dot + member if root in imports else ""
+```
+- Good example: Import lookup in the discarded-check rule
+
+```python
+"""Resolve imported calls in test context managers and decorators."""
+
+import ast
+from gruffpy.rule.test_quality.no_assertions_rule import _callee_name
+
+def _imported_call(node: ast.expr, imports: dict[str, str]) -> str:
+    """Identify a call through an unambiguous module import.
+
+    Args:
+        node: Context manager or decorator expression.
+        imports: Local names mapped to imported paths.
+
+    Returns:
+        The qualified call target, or an empty string for an unknown binding.
+    """
+    if not isinstance(node, ast.Call):
+        return ""
+    root, dot, member = (_callee_name(node) or "").partition(".")
+    return imports[root] + dot + member if root in imports else ""
+```
 
 ### `docs.missing-module-docstring`
 
@@ -405,15 +440,58 @@ except ValueError:
 - Default severity: `advisory`
 - Confidence: `medium`
 - Default enabled: yes
-- Rationale: `docs.missing-param-doc` protects the documentation pillar by flagging missing parameter documentation before it becomes costly to review, maintain, or trust.
-- Fix guidance: Address the reported missing parameter documentation directly.
-- Confidence rationale: Medium confidence: the rule uses bounded heuristics with known safe escapes.
+- Rationale: Both sides of a mapping can have the same type. Reversing the local name and import path breaks the lookup.
+- Fix guidance: Name each input and say what it controls. Include limits or empty inputs when they change the outcome. Use Google `Args:`, NumPy `Parameters`, Sphinx `:param name:` or a list of named inputs.
+- Confidence rationale: Medium confidence because Gruff matches parameter names to entries. It cannot verify which way a mapping runs.
 - Options: `everyCallable` = `True`
 - Common false-positive shapes:
   - An override can inherit its parameter contract from a documented interface even though its local docstring has no Args or Parameters section.
     Mitigation: Repeat the parameter contract locally, or suppress the rule on the reviewed override when inherited documentation is the project convention.
-- Bad example: Code that triggers `docs.missing-param-doc` leaves missing parameter documentation unaddressed.
-- Good example: Code that satisfies `docs.missing-param-doc` makes missing parameter documentation explicit or simpler.
+- Bad example: Import lookup in the discarded-check rule
+
+```python
+"""Resolve imported calls in test context managers and decorators."""
+
+import ast
+from gruffpy.rule.test_quality.no_assertions_rule import _callee_name
+
+def _imported_call(node: ast.expr, imports: dict[str, str]) -> str:
+    """Identify a call through an unambiguous module import.
+
+    Args:
+        node: Context manager or decorator expression.
+
+    Returns:
+        The qualified call target, or an empty string for an unknown binding.
+    """
+    if not isinstance(node, ast.Call):
+        return ""
+    root, dot, member = (_callee_name(node) or "").partition(".")
+    return imports[root] + dot + member if root in imports else ""
+```
+- Good example: Import lookup in the discarded-check rule
+
+```python
+"""Resolve imported calls in test context managers and decorators."""
+
+import ast
+from gruffpy.rule.test_quality.no_assertions_rule import _callee_name
+
+def _imported_call(node: ast.expr, imports: dict[str, str]) -> str:
+    """Identify a call through an unambiguous module import.
+
+    Args:
+        node: Context manager or decorator expression.
+        imports: Local names mapped to imported paths.
+
+    Returns:
+        The qualified call target, or an empty string for an unknown binding.
+    """
+    if not isinstance(node, ast.Call):
+        return ""
+    root, dot, member = (_callee_name(node) or "").partition(".")
+    return imports[root] + dot + member if root in imports else ""
+```
 
 ### `docs.missing-raises-doc`
 
@@ -458,15 +536,56 @@ except ValueError:
 - Default severity: `advisory`
 - Confidence: `medium`
 - Default enabled: yes
-- Rationale: `docs.missing-return-doc` protects the documentation pillar by flagging missing return documentation before it becomes costly to review, maintain, or trust.
-- Fix guidance: Address the reported missing return documentation directly.
-- Confidence rationale: Medium confidence: the rule uses bounded heuristics with known safe escapes.
+- Rationale: Callers need to recognize a missing result. In this lookup, checking for None would miss the empty string.
+- Fix guidance: Explain what callers receive and when, in prose, a `Returns` section or `:returns:`. If normal completion returns None, describe the effect. If the call never returns, explain why. For a method left to subclasses, describe what each implementation must provide.
+- Confidence rationale: Medium confidence because Gruff can recognize a result description even when it names the wrong fallback. Check the claim against the code.
 - Options: `everyCallable` = `True`
 - Common false-positive shapes:
   - An override can inherit its return contract from a documented Protocol or base class while omitting a local result description.
     Mitigation: Repeat the return contract locally, or suppress the rule on the reviewed override when inherited documentation is authoritative.
-- Bad example: Code that triggers `docs.missing-return-doc` leaves missing return documentation unaddressed.
-- Good example: Code that satisfies `docs.missing-return-doc` makes missing return documentation explicit or simpler.
+- Bad example: Import lookup in the discarded-check rule
+
+```python
+"""Resolve imported calls in test context managers and decorators."""
+
+import ast
+from gruffpy.rule.test_quality.no_assertions_rule import _callee_name
+
+def _imported_call(node: ast.expr, imports: dict[str, str]) -> str:
+    """Identify a call through an unambiguous module import.
+
+    Args:
+        node: Context manager or decorator expression.
+        imports: Local names mapped to imported paths.
+    """
+    if not isinstance(node, ast.Call):
+        return ""
+    root, dot, member = (_callee_name(node) or "").partition(".")
+    return imports[root] + dot + member if root in imports else ""
+```
+- Good example: Import lookup in the discarded-check rule
+
+```python
+"""Resolve imported calls in test context managers and decorators."""
+
+import ast
+from gruffpy.rule.test_quality.no_assertions_rule import _callee_name
+
+def _imported_call(node: ast.expr, imports: dict[str, str]) -> str:
+    """Identify a call through an unambiguous module import.
+
+    Args:
+        node: Context manager or decorator expression.
+        imports: Local names mapped to imported paths.
+
+    Returns:
+        The qualified call target, or an empty string for an unknown binding.
+    """
+    if not isinstance(node, ast.Call):
+        return ""
+    root, dot, member = (_callee_name(node) or "").partition(".")
+    return imports[root] + dot + member if root in imports else ""
+```
 
 ### `docs.stale-param-doc`
 

@@ -1,6 +1,6 @@
 ---
 category: workflow
-last_reviewed: 2026-12-13
+last_reviewed: 2026-12-28
 ---
 
 ## Lesson: name test files for the contract they exercise
@@ -99,7 +99,13 @@ Keep global escape hatches in curated prose unless a separately designed docs
 field and renderer path is approved, and always run the final explain command
 when changing `config_keys`.
 
-
+On 28 December 2026 the agent checked the three callable examples and
+regenerated the guide but missed the catalogue test. All 275 documentation
+tests passed, yet the three entries failed `test_builtin_rule_has_required_docs_metadata` in
+`tests/unit/rule/test_catalog.py`. Each `confidence_rationale` must start
+with the rule’s confidence level followed by “confidence”. Run that test
+with the focused rule tests when changing `custom_docs_for`. The confidence
+level comes from the existing rule definition.
 
 ## Lesson: Never offer to commit - "offering" still violates the Never tier
 

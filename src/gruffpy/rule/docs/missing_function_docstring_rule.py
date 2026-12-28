@@ -249,7 +249,16 @@ def _missing_function_docstring_finding(unit: AnalysisUnit, definition: RuleDefi
         A finding with advisory severity for pytest tests and the rule severity otherwise.
     """
     # Report missing docstrings on pytest `test_*` functions at advisory severity so default warning gates focus on production and helper code.
-    severity = Severity.ADVISORY if node.name.startswith("test_") and is_test_file(unit.file.display_path) else definition.default_severity
+    is_test = node.name.startswith("test_") and is_test_file(unit.file.display_path)
+    severity = Severity.ADVISORY if is_test else definition.default_severity
+    if node.name == "__init__":
+        advice = "Explain what each listed input controls in the class or constructor docstring."
+    else:
+        purpose = "Name the regression this test would catch and what would fail." if is_test else "State what callers can rely on."
+        advice = (
+            f"{purpose} Describe what each input controls, the result or yielded values, and any exceptions that escape. "
+            "For a normal None return, say what the call does. If it never returns, explain why."
+        )
     return Finding(
         rule_id=definition.id,
         message=message,
@@ -261,10 +270,7 @@ def _missing_function_docstring_finding(unit: AnalysisUnit, definition: RuleDefi
         confidence=definition.confidence,
         end_line=node.end_lineno,
         symbol=symbol,
-        remediation=(
-            "Summarise the function's contract: what it does, what it returns at the edge, "
-            "and what the caller must satisfy. Describe behaviour, not the signature."
-        ),
+        remediation=advice,
         secondary_pillars=definition.secondary_pillars,
         metadata={},
     )

@@ -29,6 +29,31 @@ def test_missing_params_reported_once_naming_each():
     assert findings[0].message == "Function 'add' needs docstring entries describing parameters 'y' and 'z'."
 
 
+def test_missing_import_map_needs_the_key_and_value_roles() -> None:
+    """Preserve the local-name to import-path direction when repairing a missing mapping entry.
+
+    Returns:
+        None. Checks that only imports is missing and that the completed entry clears the finding.
+    """
+    source = '''def _imported_call(node, imports):
+    """Identify a call through an unambiguous module import.
+
+    Args:
+        node: Context manager or decorator expression.
+{}
+    Returns:
+        The qualified call target, or an empty string for an unknown binding.
+    """
+    ...
+'''
+    rule = MissingParamDocRule()
+    [finding] = rule.analyse(make_unit(source.format("")), default_ctx())
+    assert finding.metadata["parameters"] == ["imports"]
+    assert "keys" in finding.remediation and "values" in finding.remediation
+    entry = "        imports: Local names mapped to imported paths.\n"
+    assert rule.analyse(make_unit(source.format(entry)), default_ctx()) == []
+
+
 def test_no_param_section_emits_single_consolidated_finding():
     """Report one finding naming all three parameters when the docstring has no parameter section.
 

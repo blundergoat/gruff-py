@@ -15,6 +15,9 @@ from gruffpy.rule.design.runtime_sys_path_mutation_rule import RuntimeSysPathMut
 from gruffpy.rule.design.single_implementor_protocol_rule import SingleImplementorProtocolRule
 from gruffpy.rule.docs.dataclass_attributes_rule import DataclassAttributesRule
 from gruffpy.rule.docs.ignore_directive_reason_rule import IgnoreDirectiveReasonRule
+from gruffpy.rule.docs.missing_function_docstring_rule import MissingFunctionDocstringRule
+from gruffpy.rule.docs.missing_param_doc_rule import MissingParamDocRule
+from gruffpy.rule.docs.missing_return_doc_rule import MissingReturnDocRule
 from gruffpy.rule.naming.abbreviation_rule import AbbreviationRule
 from gruffpy.rule.naming.identifier_quality_rule import IdentifierQualityRule
 from gruffpy.rule.security._security_metadata import rule_security_metadata
@@ -163,6 +166,51 @@ def custom_docs_for(
             return _no_assertions_docs(config_keys)
         case IgnoreDirectiveReasonRule.ID:
             return _ignore_directive_reason_docs(config_keys)
+        case MissingFunctionDocstringRule.ID:
+            return RuleDocs(
+                rationale="A signature alone can hide what inputs mean and how callers can recognize failure.",
+                fix_guidance=(
+                    "State the purpose, what each input controls, the result or effect and any exceptions that escape. "
+                    "For tests, explain which regression would cause the test to fail."
+                ),
+                bad_example=_imported_call_example(definition.id),
+                good_example=_imported_call_example(),
+                confidence_rationale=(
+                    "High confidence because the declaration has no docstring or the constructor has undocumented inputs. "
+                    "Gruff also reads constructor inputs documented on the class."
+                ),
+                config_keys=config_keys,
+            )
+        case MissingParamDocRule.ID:
+            return RuleDocs(
+                rationale="Both sides of a mapping can have the same type. Reversing the local name and import path breaks the lookup.",
+                fix_guidance=(
+                    "Name each input and say what it controls. Include limits or empty inputs when they change the outcome. "
+                    "Use Google `Args:`, NumPy `Parameters`, Sphinx `:param name:` or a list of named inputs."
+                ),
+                bad_example=_imported_call_example(definition.id),
+                good_example=_imported_call_example(),
+                confidence_rationale=(
+                    "Medium confidence because Gruff matches parameter names to entries. It cannot verify which way a mapping runs."
+                ),
+                config_keys=config_keys,
+            )
+        case MissingReturnDocRule.ID:
+            return RuleDocs(
+                rationale="Callers need to recognize a missing result. In this lookup, checking for None would miss the empty string.",
+                fix_guidance=(
+                    "Explain what callers receive and when, in prose, a `Returns` section or `:returns:`. "
+                    "If normal completion returns None, describe the effect. If the call never returns, explain why. "
+                    "For a method left to subclasses, describe what each implementation must provide."
+                ),
+                bad_example=_imported_call_example(definition.id),
+                good_example=_imported_call_example(),
+                confidence_rationale=(
+                    "Medium confidence because Gruff can recognize a result description even when it names the wrong fallback. "
+                    "Check the claim against the code."
+                ),
+                config_keys=config_keys,
+            )
         case DataclassAttributesRule.ID:
             return _dataclass_attributes_docs(config_keys)
         case "test-quality.discarded-check":
@@ -180,6 +228,39 @@ def custom_docs_for(
         case StaticAnalysisRedundantTestRule.ID:
             return _static_analysis_redundant_docs(config_keys)
     return None
+
+
+def _imported_call_example(missing: str | None = None) -> str:
+    """Show the same import lookup before and after a docstring repair.
+
+    Args:
+        missing: Rule whose documentation to omit, or None for the complete example.
+
+    Returns:
+        A Python example that keeps the lookup and its empty-string fallback unchanged.
+    """
+    summary = '    """Identify a call through an unambiguous module import.\n'
+    inputs = "\n    Args:\n        node: Context manager or decorator expression.\n"
+    mapping = "        imports: Local names mapped to imported paths.\n"
+    result = "\n    Returns:\n        The qualified call target, or an empty string for an unknown binding.\n"
+    if missing == MissingParamDocRule.ID:
+        mapping = ""
+    if missing == MissingReturnDocRule.ID:
+        result = ""
+    doc = "" if missing == MissingFunctionDocstringRule.ID else summary + inputs + mapping + result + '    """\n'
+    return (
+        "Import lookup in the discarded-check rule\n\n```python\n"
+        '"""Resolve imported calls in test context managers and decorators."""\n\n'
+        "import ast\n"
+        "from gruffpy.rule.test_quality.no_assertions_rule import _callee_name\n\n"
+        "def _imported_call(node: ast.expr, imports: dict[str, str]) -> str:\n"
+        f"{doc}"
+        "    if not isinstance(node, ast.Call):\n"
+        '        return ""\n'
+        '    root, dot, member = (_callee_name(node) or "").partition(".")\n'
+        '    return imports[root] + dot + member if root in imports else ""\n'
+        "```"
+    )
 
 
 def _unsafe_numeric_coercion_docs(config_keys: tuple[str, ...]) -> RuleDocs:

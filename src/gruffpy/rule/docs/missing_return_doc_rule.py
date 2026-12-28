@@ -322,18 +322,22 @@ def _missing_return_doc_finding(
     symbol = qualified_symbol(node, parent_chain(node))
     problem = "returns a non-None value but no result description was recognized in its docstring"
     remediation = (
-        "Describe the result's shape and meaning in prose or a Returns / :returns: section, including meaningful None, empty or sentinel outcomes."
+        "Explain what callers receive in prose, a `Returns` section or `:returns:`. "
+        "If the result can be empty, None or a fallback, say when and what that means."
     )
     if node.returns is None and is_left_to_subclasses(node):
         problem = "leaves its result to subclasses but no result description was recognized in its docstring"
-        remediation = "Describe what the methods that replace it return, or state that they return None."
+        remediation = "Describe the result a subclass must provide. If it returns None, say what the implementation must do."
     elif never_returns(node):
         problem = "never returns but its docstring does not say so"
-        remediation = "State that the callable never returns, and name the exception or exit that ends it."
-    # A callable annotated -> None, or unannotated with no value return or yield, is asked to state None instead of describing a result.
+        remediation = "Say why the call never returns. Name the exception or exit and what triggers it."
+    # A None annotation also permits a body that always exits. Keep the repair truthful in either case.
     elif has_none_only_return(node) or (node.returns is None and not returns_value(node)):
         problem = "returns None but no result description was recognized in its docstring"
-        remediation = "State that the callable returns None in prose or a Returns / :returns: section."
+        remediation = (
+            "If the call completes normally, say it returns None and explain what it does. "
+            "If it always exits or raises, use the `Returns` section to explain why it never returns."
+        )
     return Finding(
         rule_id=definition.id,
         message=f"Function {symbol!r} {problem}.",

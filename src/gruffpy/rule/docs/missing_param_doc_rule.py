@@ -258,9 +258,8 @@ def _missing_param_finding(
         end_line=candidate.node.end_lineno,
         symbol=candidate.symbol,
         remediation=(
-            "Document each named parameter's purpose "
-            "(Google ``Args:``, NumPy ``Parameters``, or Sphinx ``:param:``). "
-            "Name what it is for, not just its type."
+            "Explain what each listed input controls. For a mapping, say what the keys and values represent. "
+            "Use Google `Args:`, NumPy `Parameters`, Sphinx `:param name:` or a list of named inputs."
         ),
         secondary_pillars=definition.secondary_pillars,
         metadata={"parameters": candidate.missing, "style": candidate.style.value},
