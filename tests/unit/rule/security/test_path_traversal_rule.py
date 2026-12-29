@@ -413,6 +413,30 @@ def test_carries_security_metadata():
             id="resolved-path-checked",
         ),
         pytest.param(
+            "from flask import request\n"
+            "def show():\n"
+            "    name = request.args['name']\n"
+            "    match request.args.get('kind'):\n"
+            "        case 'default':\n"
+            "            name = 'index'\n"
+            "            return name\n"
+            "        case _:\n"
+            "            pass\n"
+            "    return open(name).read()\n",
+            1,
+            id="match-case-that-returns",
+        ),
+        pytest.param(
+            "from flask import request\n"
+            "def show():\n"
+            "    match request.args.get('kind'):\n"
+            "        case 'file' if open(request.args['name']).read():\n"
+            "            return 'found'\n"
+            "    return ''\n",
+            1,
+            id="opened-in-a-match-condition",
+        ),
+        pytest.param(
             "import os\n"
             "from pathlib import Path\n"
             "from flask import abort, request\n"
@@ -769,6 +793,9 @@ def test_request_data_followed_through_joins_and_checks(source, reported):
         ("Path(name).resolve().suffix.lower() in ('.pdf', '.txt')", 1),
         ("not Path(name).resolve().suffix != '.pdf'", 1),
         ("Path(name).resolve().suffix.startswith('.pd')", 1),
+        ("os.path.realpath(name).startswith('/srv/uploads')", 1),
+        ("os.path.realpath(name).startswith(('/srv/uploads/', '/srv/images'))", 1),
+        ("os.path.realpath(name).encode().startswith(b'/srv/uploads')", 1),
         ("Path(name).resolve().name == 'report.pdf'", 1),
         ("Path(name).resolve().parent.name == 'reports'", 1),
         ("Path(name).resolve().stat().st_size == 10", 1),
@@ -797,6 +824,8 @@ def test_request_data_followed_through_joins_and_checks(source, reported):
         ("BASE == Path(name).resolve().parent", 0),
         ("not BASE != os.path.dirname(os.path.realpath(name))", 0),
         ("Path(name).resolve().is_relative_to(BASE)", 0),
+        ("Path(name).resolve().is_relative_to('/srv/uploads')", 0),
+        ("os.path.realpath(name).startswith(('/srv/uploads/', '/srv/images/'))", 0),
         ("Path(name).resolve().parent == Path(BASE)", 0),
         ("Path(name).resolve().parents[0] == Path(BASE)", 0),
         ("Path(BASE) in Path(name).resolve().parents", 0),

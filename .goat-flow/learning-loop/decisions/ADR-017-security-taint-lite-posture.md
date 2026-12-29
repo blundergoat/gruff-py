@@ -76,7 +76,9 @@ analysis lives in a single module - `src/gruffpy/rule/security/_security_taint_h
    an attack, for as long as it holds: `x.isalnum()`, `re.fullmatch(..., x)`, a
    comparison with a value the request did not supply, or a comparison of the
    resolved path. `re.match` proves nothing, because it accepts any ending, and
-   neither does a pattern with room for a slash, such as `.*`. A new value ends
+   neither does a pattern with room for a slash, such as `.*`, or a written-out
+   folder without its closing slash, because `/srv/uploads` also starts
+   `/srv/uploads-backup`. A new value ends
    the check, also when only one branch or a later round of a loop assigns it.
    A whole host name needs a comparison with known values, because letters alone
    can spell `localhost`.

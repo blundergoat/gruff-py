@@ -267,8 +267,7 @@ class _ScopeWalker:
             self.walk_body(stmt.body, tainted)
             return True
         if isinstance(stmt, ast.Match):
-            self._visit_expr(stmt.subject, tainted)
-            tainted.intersection_update(*[self.walk_body(case.body, set(tainted)) for case in stmt.cases])
+            self._walk_match(stmt, tainted)
             return True
         return False
 
@@ -371,6 +370,26 @@ class _ScopeWalker:
         tainted.clear()
         tainted.update(joined)
 
+    def _walk_match(self, stmt: ast.Match, tainted: set[str]) -> None:
+        """Visit every case with its condition and retain the names that stay tainted in all cases that carry on.
+
+        Args:
+            stmt: Match statement whose subject is visited before its cases.
+            tainted: Incoming names, reduced in place to those that every case reaching the code below keeps.
+
+        Returns:
+            None; records tainted expressions in the shared map and updates the supplied name set.
+        """
+        self._visit_expr(stmt.subject, tainted)
+        exits: list[set[str]] = []
+        for case in stmt.cases:
+            if case.guard is not None:
+                self._visit_expr(case.guard, tainted)
+            case_tainted = self.walk_body(case.body, set(tainted))
+            if not _leaves(case.body):
+                exits.append(case_tainted)
+        tainted.intersection_update(*exits)
+
     def _checked_names(self, test: ast.expr, tainted: set[str]) -> tuple[set[str], set[str]]:
         """List the names a condition proves harmless.
 
@@ -417,6 +436,8 @@ class _ScopeWalker:
                     return names, set()
                 if isinstance(comparison, ast.NotIn | ast.NotEq):
                     return set(), names
+            case ast.Call(func=ast.Attribute(attr="startswith"), args=[folder, *_]) if _also_starts_neighbours(folder):
+                return set(), set()
             case ast.Call(func=ast.Attribute(value=path, attr="startswith" | "is_relative_to")):
                 return _names_in_full_path(path), set()
             # A word somewhere in the path, such as ``".pdf"``, does not say which folder it is in.
@@ -994,6 +1015,20 @@ def _rejects_dots(module: ast.Module, name: str) -> bool:
                 if is_about_name and any(isinstance(part, ast.Constant) and part.value in (".", "..") for part in parts):
                     return True
     return False
+
+
+def _also_starts_neighbours(prefix: ast.expr) -> bool:
+    """Tell whether a written-out folder lacks its closing slash, so ``/srv/uploads`` also starts ``/srv/uploads-backup``.
+
+    Args:
+        prefix: Text, or tuple of texts, that a full path is asked to start with.
+
+    Returns:
+        True when any written-out text ends in anything but a slash. A folder held in a name counts as complete.
+    """
+    prefixes = prefix.elts if isinstance(prefix, ast.Tuple) else [prefix]
+    texts = [part.value for part in prefixes if isinstance(part, ast.Constant) and isinstance(part.value, str | bytes)]
+    return any(text[-1:] not in ("/", "\\", b"/", b"\\") for text in texts)
 
 
 def _leaves(block: list[ast.stmt], within_loop: bool = False) -> bool:
