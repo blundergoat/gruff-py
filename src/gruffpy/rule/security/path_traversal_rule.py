@@ -111,7 +111,8 @@ class PathTraversalRule(Rule):
         frameworks = frameworks_in_use(unit.tree) & _FRAMEWORK_GATE
         if not frameworks:
             return []
-        taint_map = TaintAnalyser(_PATH_TRAVERSAL_SANITISERS, has_clean_upload_names="django" in frameworks).analyse_tree(unit.tree)
+        analyser = TaintAnalyser(_PATH_TRAVERSAL_SANITISERS, has_clean_upload_names="django" in frameworks, dots_leave_folder=True)
+        taint_map = analyser.analyse_tree(unit.tree)
         definition = self.definition()
         findings: list[Finding] = []
         for node in walk_nodes(unit.tree):

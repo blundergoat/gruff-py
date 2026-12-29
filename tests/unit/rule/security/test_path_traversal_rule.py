@@ -587,6 +587,39 @@ def test_carries_security_metadata():
             "from flask import abort, request\n"
             "def show(tx):\n"
             "    name = request.args['name']\n"
+            "    if not re.fullmatch('[a-zA-Z0-9_.-]+', name):\n"
+            "        abort(400)\n"
+            "    return open('/srv/uploads/' + name + '/config.txt').read()\n",
+            1,
+            id="pattern-that-accepts-the-folder-above",
+        ),
+        pytest.param(
+            "import os, re\n"
+            "from flask import abort, request\n"
+            "def show(tx):\n"
+            "    name = request.args['name']\n"
+            "    if '..' in name or not re.fullmatch('[a-zA-Z0-9_.-]+', name):\n"
+            "        abort(400)\n"
+            "    return open('/srv/uploads/' + name + '/config.txt').read()\n",
+            0,
+            id="pattern-with-a-separate-check-for-dots",
+        ),
+        pytest.param(
+            "import os, re\n"
+            "from flask import abort, request\n"
+            "def show(tx):\n"
+            "    name = request.args['name']\n"
+            "    if not re.fullmatch('[a-z][a-z0-9.-]*', name):\n"
+            "        abort(400)\n"
+            "    return open('/srv/uploads/' + name).read()\n",
+            0,
+            id="pattern-that-starts-with-a-letter",
+        ),
+        pytest.param(
+            "import os, re\n"
+            "from flask import abort, request\n"
+            "def show(tx):\n"
+            "    name = request.args['name']\n"
             "    if not name.isalnum():\n"
             "        tx.abort()\n"
             "    return open(name).read()\n",

@@ -125,6 +125,8 @@ def test_failure_sentinels_and_tautology_controls(body: str, expected: int) -> N
         pytest.param("while pending():\n        assert 1 == 1", 1, id="tautology-in-a-loop"),
         pytest.param("assert (count() == 3, 'wrong count')", 1, id="tuple-is-always-true"),
         pytest.param("assert ()", 0, id="empty-tuple"),
+        pytest.param("assert not (*warnings, *errors)", 0, id="tuple-of-lists-that-can-be-empty"),
+        pytest.param("assert (*warnings, 'done')", 1, id="tuple-with-one-fixed-value"),
     ],
 )
 def test_only_an_assertion_that_says_nothing_is_reported(body: str, expected: int) -> None:

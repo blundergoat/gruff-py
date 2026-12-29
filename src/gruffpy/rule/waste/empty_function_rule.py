@@ -188,19 +188,21 @@ def _empty_functions(unit: AnalysisUnit, tree: ast.AST) -> list[tuple[ast.Functi
 
 
 def _body_lines(node: ast.FunctionDef | ast.AsyncFunctionDef, lines: list[str]) -> range:
-    """Span a function from its ``def`` to the last comment indented under it.
+    """Span a function from the end of its parameters to the last comment indented under it.
 
     Args:
         node: Function whose syntax-tree node ends at its last statement, so a comment after that statement lies outside it.
         lines: Source lines of the file.
 
     Returns:
-        One-based line numbers of the function, including trailing comments.
+        One-based line numbers, including trailing comments. The lines of parameters below the ``def`` are left out, because a comment there
+        describes a parameter and not the empty body.
     """
     last = node.end_lineno or node.lineno
     while last < len(lines) and re.match(rf"\s{{{node.col_offset + 1},}}#", lines[last]):
         last += 1
-    return range(node.lineno, last + 1)
+    last_parameter = max((part.end_lineno or 0 for part in ast.walk(node.args) if isinstance(part, ast.arg)), default=0)
+    return range(node.lineno if last_parameter <= node.lineno else last_parameter + 1, last + 1)
 
 
 def _is_collected_test(node: ast.FunctionDef | ast.AsyncFunctionDef, parents: list[ast.AST]) -> bool:
@@ -249,13 +251,11 @@ def _is_deliberate(node: ast.FunctionDef | ast.AsyncFunctionDef, parents: list[a
     Returns:
         False when nothing gives a reason, or when the docstring or a comment says that work remains.
     """
-    if any(_UNFINISHED.search(note) for note in notes):
+    docstring = ast.get_docstring(node) or ""
+    if any(_UNFINISHED.search(text) for text in (docstring, *notes)):
         return False
     if any(_explains(note) for note in notes):
         return True
-    docstring = ast.get_docstring(node) or ""
-    if _UNFINISHED.search(docstring):
-        return False
     if _SAYS_NOTHING.match(docstring) or _NO_OP_NAME.fullmatch(node.name):
         return True
     owner = parents[-1] if parents else None

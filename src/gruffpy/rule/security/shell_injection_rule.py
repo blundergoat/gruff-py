@@ -250,7 +250,8 @@ class _QuoteReader:
                 return self._read_parts(parts, marks)
             case ast.BinOp(op=ast.Add()):
                 return self._read_parts(_added_values(text), marks)
-            case ast.Call(func=ast.Attribute(value=separator, attr="join"), args=[ast.List(elts=parts) | ast.Tuple(elts=parts)]):
+            # `shlex.join([name])` quotes its values itself, so it is read as one inserted value below.
+            case ast.Call(func=ast.Attribute(value=ast.Constant() as separator, attr="join"), args=[ast.List(elts=parts) | ast.Tuple(elts=parts)]):
                 return self._read_parts([text for part in parts for text in (separator, part)][1:], marks)
             case ast.IfExp(body=first, orelse=second):
                 return self.read(first, marks) | self.read(second, marks)

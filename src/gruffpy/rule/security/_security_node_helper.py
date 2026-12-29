@@ -547,6 +547,25 @@ def scope_assignments(nodes: list[ast.AST]) -> dict[str, list[ast.expr]]:
     return assignments
 
 
+def _writes_repr(value: ast.expr) -> bool:
+    """Tell whether formatting puts quotes of Python's own around a value, as ``f"{name!r}"``, ``"{!r}".format(name)`` and ``"%r" % name`` do.
+
+    Args:
+        value: Expression to read.
+
+    Returns:
+        True for the ``r`` and ``a`` conversions in an f-string part or in a template written beside its values.
+    """
+    match value:
+        case ast.FormattedValue(conversion=conversion):
+            return conversion in (ord("r"), ord("a"))
+        case ast.Call(func=ast.Attribute(value=ast.Constant(value=str(template)), attr="format")):
+            return re.search(r"\{[^{}]*![ra]", template) is not None
+        case ast.BinOp(left=ast.Constant(value=str(template)), op=ast.Mod()):
+            return re.search(r"%(?:\(\w+\))?[-+#0-9.]*[ra]", template) is not None
+    return False
+
+
 def is_written_out(value: ast.expr, literal_names: Set[str], safe_calls: Set[ast.Call] = frozenset()) -> bool:
     """Decide whether every part of a value is a literal in the source, so nothing outside the program can change it.
 
@@ -557,8 +576,10 @@ def is_written_out(value: ast.expr, literal_names: Set[str], safe_calls: Set[ast
 
     Returns:
         True for literals, and for conditionals, concatenations, f-strings, lists, tuples and string formatting built only from them.
-        False for anything else.
+        False for anything else, and for a ``!r`` in code with safe calls, because the quotes it adds undo the quoting of ``shlex.quote``.
     """
+    if safe_calls and _writes_repr(value):
+        return False
     match value:
         case ast.Constant():
             return True

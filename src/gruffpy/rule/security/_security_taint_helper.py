@@ -15,6 +15,7 @@ import ast
 import re
 from dataclasses import dataclass, field
 
+from gruffpy.parser.node_index import walk_nodes
 from gruffpy.rule.security._security_node_helper import (
     call_target_name,
     import_aliases,
@@ -103,18 +104,20 @@ class TaintAnalyser:
     the returned :class:`TaintMap` at every sink they walk.
     """
 
-    def __init__(self, sanitisers: frozenset[str], has_clean_upload_names: bool = False) -> None:
+    def __init__(self, sanitisers: frozenset[str], has_clean_upload_names: bool = False, dots_leave_folder: bool = False) -> None:
         """Configure the analyser with a consumer-rule sanitiser allowlist.
 
         Args:
             sanitisers: Names of the calls and attributes whose result is harmless to this rule, such as secure_filename.
             has_clean_upload_names: Whether the framework has already reduced the ``.name`` of an uploaded file to its last part, as Django does.
+            dots_leave_folder: Whether the text ``..`` is harmful to this rule, as it is in a file path.
 
         Returns:
             None; stores the settings on this analyser.
         """
         self._sanitisers = sanitisers
         self._has_clean_upload_names = has_clean_upload_names
+        self._dots_leave_folder = dots_leave_folder
 
     def analyse_tree(self, tree: ast.AST) -> TaintMap:
         """Analyse a module and build a map for querying the taint of its expression nodes.
@@ -128,7 +131,7 @@ class TaintAnalyser:
         taint_map = TaintMap()
         if not isinstance(tree, ast.Module):
             return taint_map
-        walker = _ScopeWalker(taint_map, self._sanitisers, imported_module_names(tree), tree, self._has_clean_upload_names)
+        walker = _ScopeWalker(taint_map, self._sanitisers, imported_module_names(tree), tree, self._has_clean_upload_names, self._dots_leave_folder)
         walker.walk_body(tree.body, tainted=set())
         return taint_map
 
@@ -145,6 +148,7 @@ class _ScopeWalker:
         imported_modules: Imported names used to recognize request accessors in the scanned module.
         module: The parsed file, whose imports and compiled patterns are read.
         has_clean_upload_names: Whether the ``.name`` of an uploaded file is harmless.
+        dots_leave_folder: Whether the text ``..`` is harmful.
     """
 
     def __init__(
@@ -154,11 +158,14 @@ class _ScopeWalker:
         imported_modules: frozenset[str],
         module: ast.Module,
         has_clean_upload_names: bool,
+        dots_leave_folder: bool,
     ) -> None:
         self._map = taint_map
         self._sanitisers = sanitisers
         self._imported_modules = imported_modules
         self._has_clean_upload_names = has_clean_upload_names
+        self._dots_leave_folder = dots_leave_folder
+        self._module = module
         self._aliases = import_aliases(scope_nodes(module))
         self._patterns = _compiled_patterns(module)
         self._checked: frozenset[str] = frozenset()
@@ -454,9 +461,11 @@ class _ScopeWalker:
             pattern: Regular expression, or a dot when the file does not show it.
 
         Returns:
-            The name, or an empty set when the pattern has room for a slash.
+            The name, or an empty set when the pattern has room for a slash, or for ``..`` in a path that nothing else checks for it.
         """
         if not _PLAIN_PATTERN.fullmatch(pattern):
+            return set()
+        if self._dots_leave_folder and _matches_parent_folder(pattern) and not _rejects_dots(self._module, name):
             return set()
         self._words |= {name}
         return {name}
@@ -950,6 +959,41 @@ def _compiled_patterns(module: ast.Module) -> dict[str, str]:
             ):
                 found[name] = pattern
     return found
+
+
+def _matches_parent_folder(pattern: str) -> bool:
+    """Tell whether a pattern such as ``[a-zA-Z0-9_.-]+`` accepts the text ``..``, which names the folder above.
+
+    Args:
+        pattern: Regular expression that has no room for a slash.
+
+    Returns:
+        False when it needs another character, as ``[a-z][a-z.]*`` does, or when Python cannot compile it, because then it accepts nothing.
+    """
+    try:
+        return re.fullmatch(pattern, "..") is not None
+    except (re.error, OverflowError, RecursionError):
+        return False
+
+
+def _rejects_dots(module: ast.Module, name: str) -> bool:
+    """Look for a separate check of a name for dots, such as ``".." in name`` or ``name.startswith(".")``.
+
+    Args:
+        module: Parsed file. A check anywhere in it counts.
+        name: Name that a pattern has matched.
+
+    Returns:
+        True when the file compares the name with ``.`` or ``..``, or asks whether it starts with one of them.
+    """
+    for node in walk_nodes(module):
+        match node:
+            case ast.Compare() | ast.Call(func=ast.Attribute(value=ast.Name(), attr="startswith")):
+                parts = list(ast.walk(node))
+                is_about_name = any(isinstance(part, ast.Name) and part.id == name for part in parts)
+                if is_about_name and any(isinstance(part, ast.Constant) and part.value in (".", "..") for part in parts):
+                    return True
+    return False
 
 
 def _leaves(block: list[ast.stmt], within_loop: bool = False) -> bool:

@@ -238,7 +238,7 @@ def _is_trivial(expr: ast.expr) -> bool:
         expr: Assertion condition checked for supported constant and comparison forms.
 
     Returns:
-        True for boolean, integer or float Constant nodes, non-empty tuples such as ``(value, "message")``, comparisons with only
+        True for boolean, integer or float Constant nodes, tuples that cannot be empty, such as ``(value, "message")``, comparisons with only
         Constant operands, or nested not expressions over any of them. False for other forms.
     """
     if isinstance(expr, ast.Constant):
@@ -247,4 +247,5 @@ def _is_trivial(expr: ast.expr) -> bool:
         return _is_trivial(expr.operand)
     if isinstance(expr, ast.Compare):
         return all(isinstance(c, ast.Constant) for c in [expr.left, *expr.comparators])
-    return isinstance(expr, ast.Tuple) and bool(expr.elts)
+    # Every ``*items`` can be empty, so a tuple of nothing else can be empty too.
+    return isinstance(expr, ast.Tuple) and any(not isinstance(part, ast.Starred) for part in expr.elts)
