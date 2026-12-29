@@ -20,7 +20,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from gruffpy.analysis.schema import BASELINE_SCHEMA_VERSION, LEGACY_BASELINE_SCHEMA_VERSIONS
+from gruffpy.analysis.schema import BASELINE_SCHEMA_VERSION, LEGACY_BASELINE_SCHEMA_VERSIONS, PREVIOUS_BASELINE_SCHEMA_VERSION
 from gruffpy.finding.baseline_identity import (
     TOOL_LANGUAGE,
     BaselineIdentityError,
@@ -36,7 +36,7 @@ from gruffpy.rule_ids import LEGACY_ERROR_SUPPRESSION, WIDE_EXCEPTION_SUPPRESSIO
 DEFAULT_BASELINE_FILENAME = "gruff-baseline.json"
 
 _FORBIDDEN_OCCURRENCE_KEYS = ("line", "endLine", "column", "message", "severity", "confidence")
-"""Keys a v3 row may never carry; each one is a way a stored baseline could expire on an edit or leak a finding's text."""
+"""Keys a row may never carry; each one is a way a stored baseline could expire on an edit or leak a finding's text."""
 
 _SENSITIVE_INELIGIBILITY_REASON = (
     "Sensitive findings are never baselinable; they are counted here and stay visible until fixed or excluded with a reason."
@@ -47,6 +47,14 @@ _UNLOCATED_SPEND_LINE = 2**31
 
 _UNREVIEWED_BASELINE_STATUSES: frozenset[str] = frozenset({"new", "collision", "notEligible"})
 """Statuses that remain unreviewed after baseline matching and trigger ``--fail-on-new``."""
+
+_TOOL_LANGUAGES = frozenset({"go", "php", "py", "rs", "ts"})
+"""The five ports a baseline may name as its writer."""
+
+_VARIABLE_RULES = frozenset(
+    {"dead-code.unused-private-attribute", "naming.abbreviation", "naming.identifier-quality", "naming.short-variable"},
+)
+"""Rules that can warn on a variable or an attribute. In v3 such a warning took a number from the functions that share its name."""
 
 _LEGACY_ROW_CONTAINERS = ("findings", "groups", "entries")
 """The three keys the five 0.5 writers used for their row list; a file naming two of them cannot be read alike twice."""
@@ -183,12 +191,14 @@ class BaselineData:
         tool_language: Port that wrote the file; a foreign value is refused rather than applied.
         entries: Reviewed rows in ascending identity order.
         sensitive_by_rule: Sensitive findings counted at write time, keyed by rule id; empty when the scan found none.
+        schema_version: Format the file uses, which is v4 or this port's earlier v3.
     """
 
     path: str
     tool_language: str
     entries: tuple[BaselineEntry, ...]
     sensitive_by_rule: dict[str, int] = field(default_factory=dict)
+    schema_version: str = BASELINE_SCHEMA_VERSION
 
     def by_identity(self) -> dict[str, BaselineEntry]:
         """Index the reviewed rows for matching.
@@ -299,12 +309,16 @@ class BaselineApplyResult:
         report: What moved, for the reporters.
         collisions: Identities that covered two declarations; each becomes a diagnostic the user reads.
         statuses: Classification keyed by the original finding object's identity.
+        uncertain: v3 rows whose declaration cannot be confirmed. They hide nothing and are never resolved.
+        schema_version: Format of the file that was applied.
     """
 
     findings: list[Finding]
     report: BaselineReport
     collisions: tuple[BaselineCollision, ...] = ()
     statuses: dict[int, str] = field(default_factory=dict)
+    uncertain: tuple[BaselineEntry, ...] = ()
+    schema_version: str = BASELINE_SCHEMA_VERSION
 
 
 @dataclass(frozen=True, slots=True)
@@ -315,7 +329,7 @@ class BaselineMigration:
     the new path, which leaves the original as the user's way back if the migration turns out wrong.
 
     Attributes:
-        written_baseline: The v3 baseline as written.
+        written_baseline: The baseline as written.
         accepted: Current findings the 0.5 rows covered, before sensitive ones were set aside.
         sensitive_counted: Accepted findings that were sensitive and therefore counted rather than stored.
     """
@@ -360,21 +374,28 @@ class BaselineStore:
         payload = self._decode(path)
 
         schema = payload.get("schemaVersion")
+        tool_language = payload.get("toolLanguage")
+        is_readable = schema in (BASELINE_SCHEMA_VERSION, PREVIOUS_BASELINE_SCHEMA_VERSION)
+        # Another port's own format cannot be migrated, so name its writer before judging the format.
+        if not is_readable and isinstance(tool_language, str) and tool_language in _TOOL_LANGUAGES - {TOOL_LANGUAGE}:
+            raise foreign_baseline_error(display_path, tool_language)
         # A 0.5 file fails closed and names the command that carries its reviews forward, so nothing is silently dropped.
         if isinstance(schema, str) and schema in LEGACY_BASELINE_SCHEMA_VERSIONS:
             raise BaselineError(
                 f'Baseline schema "{schema}" is a 0.5 baseline. Migrate it to a separate file with '
                 f"`gruff-py analyse --migrate-baseline {display_path} --generate-baseline=<new path>`; the original is preserved."
             )
+        # A later family format is not a 0.5 file, so migration advice would send the user the wrong way.
+        if not is_readable and isinstance(schema, str) and schema.startswith("gruff.baseline."):
+            raise BaselineError(f'Baseline schemaVersion must be "{BASELINE_SCHEMA_VERSION}", not "{schema}".')
         # Unsupported or missing schemas are refused; the diagnostic points older files to the migration command.
-        if schema != BASELINE_SCHEMA_VERSION:
+        if not is_readable:
             raise BaselineError(
                 f'Baseline schemaVersion must be "{BASELINE_SCHEMA_VERSION}"; carry an older file\'s reviews forward '
                 f"with `gruff-py analyse --migrate-baseline {display_path} --generate-baseline=<new path>`, "
                 "which leaves the original untouched."
             )
 
-        tool_language = payload.get("toolLanguage")
         # Missing or empty writer names are refused; apply_baseline separately checks whether the named port matches this run.
         if not isinstance(tool_language, str) or not tool_language:
             raise BaselineError("Baseline toolLanguage must name the port that wrote the file.")
@@ -384,6 +405,7 @@ class BaselineStore:
             tool_language=tool_language,
             entries=_entries_from_payload(payload),
             sensitive_by_rule=_sensitive_counts_from_payload(payload),
+            schema_version=str(schema),
         )
 
     def write(
@@ -432,14 +454,14 @@ class BaselineStore:
         declaration_position: Callable[[Finding], int] | None = None,
         check: Callable[[BaselineData], None] | None = None,
     ) -> BaselineMigration:
-        """Carry a 0.5 baseline's reviews into a new v3 file, leaving the original byte-identical.
+        """Carry a 0.5 baseline's reviews into a new v4 file, leaving the original byte-identical.
 
         The reviews are re-identified from the current scan rather than translated, because a 0.5 digest names a
         line and this one does not. A finding the 0.5 file never accepted stays visible.
 
         Args:
             input_path: The 0.5 baseline to read; it is never written to, renamed, or deleted.
-            output_path: Where the migrated v3 baseline is written; it must be a different file.
+            output_path: Where the migrated baseline is written; it must be a different file.
             findings: This run's findings, the only source of the new identities.
             check: Optional coverage check on the exact migrated counts before writing.
             declaration_position: Declaration resolver from the runner; ``None`` ranks by line.
@@ -485,7 +507,7 @@ class BaselineStore:
             raise BaselineError(f"Invalid baseline JSON: {_display_path(path)}") from exc
         # A JSON array can be readable while still lacking the baseline version migration requires.
         schema = payload.get("schemaVersion") if isinstance(payload, dict) else None
-        # Refuse a v3 file here because it already has the identity scheme migration would generate.
+        # Refuse a later file here because it already has the identity scheme migration would generate.
         if not isinstance(schema, str) or schema not in LEGACY_BASELINE_SCHEMA_VERSIONS:
             raise BaselineError(f"Migration input {_display_path(path)} is not a 0.5 baseline.")
         containers = [container for container in _LEGACY_ROW_CONTAINERS if isinstance(payload.get(container), list)]
@@ -681,14 +703,15 @@ def apply_baseline(
     baseline = BaselineStore(project_root).read(path)
     # Reviews are port-specific, so reject a foreign baseline before using its rows to classify findings.
     if baseline.tool_language != TOOL_LANGUAGE:
-        raise BaselineError(
-            f"Baseline {baseline.path} was written by {baseline.tool_language} and this run is {TOOL_LANGUAGE}; "
-            "baselines are not shared across languages."
-        )
+        raise foreign_baseline_error(baseline.path, baseline.tool_language)
 
     identities = _identities_or_error(findings, declaration_position)
     groups = _group_by_identity(findings, identities)
     reviews = _reviews_by_current_identity(baseline, groups)
+    total_entries = len(reviews)
+    uncertain: tuple[BaselineEntry, ...] = ()
+    if baseline.schema_version == PREVIOUS_BASELINE_SCHEMA_VERSION:
+        reviews, uncertain = _separate_uncertain(reviews, findings, identities, is_complete=scan_scope == "full-project")
     statuses = _classify(findings, identities, groups, reviews, is_in_changed_region=is_in_changed_region)
     retained_findings, counts = _partition(findings, statuses)
     # A partial scan can miss findings outside its scope, so only a full scan counts unmatched reviews as resolved.
@@ -699,7 +722,7 @@ def apply_baseline(
         report=BaselineReport(
             path=baseline.path,
             generated=False,
-            total_entries=len(reviews),
+            total_entries=total_entries,
             suppressed_findings=counts["unchanged"],
             stale_evaluation=scan_scope,
             stale_entries=resolved_entries,
@@ -712,7 +735,37 @@ def apply_baseline(
         ),
         collisions=_collisions(groups),
         statuses={id(finding): status for finding, status in zip(findings, statuses, strict=True)},
+        uncertain=uncertain,
+        schema_version=baseline.schema_version,
     )
+
+
+def require_separate_destination(project_root: str | Path, path: str | Path) -> None:
+    """Refuse to replace this port's own v3 baseline, through a link or not and even when the user forces a save.
+    Version 0.8 reads only v3, so replacing the file would leave a user who goes back without any reviews.
+
+    Args:
+        project_root: Base directory used when the destination path is relative.
+        path: Destination the user asked to write.
+
+    Returns:
+        None. A missing, damaged or irregular file and any other format are left to the later checks.
+
+    Raises:
+        BaselineError: When the destination holds this port's v3 baseline or cannot be read.
+    """
+    destination = Path(project_root) / path
+    # Reading a device or a pipe may never end, and it holds no reviews.
+    if not destination.is_file():
+        return
+    contents = _read_bytes(destination, _display_path(path))
+    try:
+        saved = json.loads(contents)
+    # A damaged file names no writer, so the overwrite check explains it.
+    except ValueError:
+        return
+    if isinstance(saved, dict) and (saved.get("schemaVersion"), saved.get("toolLanguage")) == (PREVIOUS_BASELINE_SCHEMA_VERSION, TOOL_LANGUAGE):
+        raise BaselineError("Keep the Python v3 baseline for rollback. Choose a separate output path for v4, even with --force.")
 
 
 def require_overwritable_default_path(project_root: str | Path, path: str | Path, force: bool) -> None:
@@ -741,10 +794,26 @@ def require_overwritable_default_path(project_root: str | Path, path: str | Path
         existing = BaselineStore(project_root).read(path)
         # A baseline from another port can be readable but may still contain reviews the caller needs to keep.
         if existing.tool_language != TOOL_LANGUAGE:
-            raise BaselineError(f"Baseline was written by {existing.tool_language}. Choose a separate filename for gruff-{TOOL_LANGUAGE}.")
+            raise foreign_baseline_error(existing.path, existing.tool_language)
     except BaselineError as exc:
         # A truncated default file, for example, is kept for recovery and the diagnostic explains the explicit override.
         raise BaselineError(f"Refusing to overwrite {_display_path(path)} without --force to preserve the retreat path. {exc}") from exc
+
+
+def foreign_baseline_error(path: str, writer: str) -> BaselineError:
+    """Explain that another port owns a baseline this run was asked to read or replace.
+
+    Args:
+        path: Baseline as the report shows it.
+        writer: Port that wrote the file.
+
+    Returns:
+        The error for the caller to raise.
+    """
+    return BaselineError(
+        f"Baseline {path} was written by gruff-{writer} and this run is gruff-{TOOL_LANGUAGE}; baselines are not shared across languages. "
+        "Use a separate filename for each tool."
+    )
 
 
 def default_baseline_path(project_root: str | Path) -> Path:
@@ -827,7 +896,7 @@ def _group_by_identity(findings: Sequence[Finding], identities: Sequence[Finding
 def _reviews_by_current_identity(baseline: BaselineData, groups: dict[str, _IdentityGroup]) -> dict[str, BaselineEntry]:
     """Match saved reviews across the Python rule rename without editing the user's baseline.
 
-    A v3 identity includes the rule ID. The saved path and subject are optional, so reconstruct the old identity from each live group.
+    An identity includes the rule ID. The saved path and subject are optional, so reconstruct the old identity from each live group.
 
     Args:
         baseline: Reviewed counts read from the Python baseline.
@@ -845,6 +914,140 @@ def _reviews_by_current_identity(baseline: BaselineData, groups: dict[str, _Iden
         if previous is not None:
             entries.setdefault(identity, replace(previous, identity=identity))
     return entries
+
+
+def reviews_of(
+    uncertain: Sequence[BaselineEntry], findings: Sequence[Finding], identities: Sequence[FindingIdentity | None]
+) -> tuple[BaselineEntry, ...]:
+    """Select the uncertain reviews that could be about one of the findings.
+
+    Args:
+        uncertain: Rows whose numbers may have changed, so their rule and name decide. A row whose descriptive fields cannot be trusted has
+            only its identity.
+        findings: Findings the user can see.
+        identities: Identity slots aligned with findings.
+
+    Returns:
+        The matching rows in their original order.
+    """
+    named = [(finding, slot) for finding, slot in zip(findings, identities, strict=True) if slot is not None]
+    known = {slot.identity for _, slot in named}
+    names = {(finding.rule_id, finding.file_path, _split_subject(slot.subject)[0]) for finding, slot in named}
+    declared = [(entry, _reviewed_declaration(entry)) for entry in uncertain]
+    return tuple(entry for entry, name in declared if entry.identity in known or (name is not None and (entry.rule_id, *name[:2]) in names))
+
+
+def _separate_uncertain(
+    reviews: dict[str, BaselineEntry],
+    findings: Sequence[Finding],
+    identities: Sequence[FindingIdentity | None],
+    *,
+    is_complete: bool,
+) -> tuple[dict[str, BaselineEntry], tuple[BaselineEntry, ...]]:
+    """Set aside v3 reviews that may belong to another declaration.
+
+    A name is affected when a function or class has it now and a variable came before that declaration, either in this scan or in the
+    saved file. Every other v3 name was numbered as it is today.
+
+    Args:
+        reviews: v3 rows by current identity.
+        findings: Live findings in scan order.
+        identities: Identity slots aligned with findings.
+        is_complete: Whether the scan can account for missing findings. Otherwise an affected row that no current finding could need is dropped.
+
+    Returns:
+        The usable rows by identity, and the affected rows.
+    """
+    live = {named.identity: (finding, named) for finding, named in zip(findings, identities, strict=True) if named is not None}
+    declared = {identity: _reviewed_declaration(entry) for identity, entry in reviews.items()}
+    is_every_row_trusted = None not in declared.values()
+    moved = _moved_names(reviews, declared, live)
+    usable: dict[str, BaselineEntry] = {}
+    uncertain: list[BaselineEntry] = []
+    for identity, entry in reviews.items():
+        name = declared[identity]
+        # Read an untrusted row's name from the finding that has its identity now.
+        if name is None and identity in live:
+            finding, named = live[identity]
+            name = (finding.file_path, *_split_subject(named.subject))
+        # With one unreadable row, a variable's review could be hiding anywhere, so only first declarations are safe.
+        if name is not None and name[:2] not in moved and (is_every_row_trusted or name[2] <= 1):
+            usable[identity] = entry
+        else:
+            uncertain.append(entry)
+    return usable, tuple(uncertain) if is_complete else reviews_of(uncertain, findings, identities)
+
+
+def _moved_names(
+    reviews: dict[str, BaselineEntry],
+    declared: dict[str, tuple[str, str, int] | None],
+    live: dict[str, tuple[Finding, FindingIdentity]],
+) -> set[tuple[str, str]]:
+    """Find the names v3 may have numbered differently.
+
+    Args:
+        reviews: v3 rows by current identity.
+        declared: What each row's descriptive fields name, or None when they cannot be trusted.
+        live: Live findings and their identities, by identity.
+
+    Returns:
+        Each affected name as its path and symbol.
+    """
+    highest: dict[tuple[str, str], int] = {}
+    lowest_variable: dict[tuple[str, str], int] = {}
+    for identity, entry in reviews.items():
+        row = declared[identity]
+        if row is None:
+            continue
+        name, ordinal = row[:2], row[2]
+        highest[name] = max(highest.get(name, 0), ordinal)
+        if entry.rule_id in _VARIABLE_RULES:
+            lowest_variable[name] = min(lowest_variable.get(name, ordinal), ordinal)
+    for finding, named in live.values():
+        if finding.rule_id in _VARIABLE_RULES:
+            symbol, ordinal = _split_subject(named.subject)
+            highest[(finding.file_path, symbol)] = max(highest.get((finding.file_path, symbol), 0), ordinal)
+    moved: set[tuple[str, str]] = set()
+    for finding, named in live.values():
+        name = (finding.file_path, _split_subject(named.subject)[0])
+        lowest = lowest_variable.get(name)
+        # A variable saved with a function's number may have pushed up whatever has a higher number.
+        has_pushed = lowest is not None and lowest <= named.declaration_count and lowest < highest[name]
+        if named.has_moved_ordinal or has_pushed:
+            moved.add(name)
+    return moved
+
+
+def _reviewed_declaration(entry: BaselineEntry) -> tuple[str, str, int] | None:
+    """Read the declaration a saved row's descriptive fields name.
+
+    Args:
+        entry: Saved row whose fields a person may have edited or removed.
+
+    Returns:
+        Path, symbol and ordinal, or None when the fields cannot be read or do not hash to the row's identity.
+    """
+    rules = (entry.rule_id, LEGACY_ERROR_SUPPRESSION) if entry.rule_id == WIDE_EXCEPTION_SUPPRESSION else (entry.rule_id,)
+    try:
+        if all(compute_identity_for(TOOL_LANGUAGE, rule, entry.path, entry.subject) != entry.identity for rule in rules):
+            return None
+        return (entry.path, *_split_subject(entry.subject))
+    # A damaged label can hold half a character, which has no bytes to hash, or an ordinal too long to read as a number.
+    except ValueError:
+        return None
+
+
+def _split_subject(subject: str) -> tuple[str, int]:
+    """Separate ``symbol#2`` into its symbol and ordinal.
+
+    Args:
+        subject: Identity subject. A file-level message can contain ``#``, but never a number after it.
+
+    Returns:
+        The symbol and ordinal, or an empty symbol and 0 for a file-level subject.
+    """
+    symbol, _, ordinal = subject.rpartition("#")
+    return (symbol, int(ordinal)) if ordinal.isascii() and ordinal.isdigit() else ("", 0)
 
 
 def _classify(
@@ -1141,7 +1344,7 @@ def _entries_from_payload(payload: dict[str, Any]) -> tuple[BaselineEntry, ...]:
     The baseline reader calls this after checking its version and refuses duplicate identities whose counts cannot both apply.
 
     Args:
-        payload: Decoded v3 baseline root whose schemaVersion has already been checked; only its occurrences list is read here.
+        payload: Decoded baseline root whose schemaVersion has already been checked; only its occurrences list is read here.
 
     Returns:
         One validated row per occurrence, in file order; empty when the file accepted nothing.
@@ -1173,7 +1376,7 @@ def _sensitive_counts_from_payload(payload: dict[str, Any]) -> dict[str, int]:
     """Read the per-rule sensitive counts a baseline recorded without storing the findings themselves.
 
     Args:
-        payload: Decoded v3 baseline root; the counts are read from sensitive.counts.byRule.
+        payload: Decoded baseline root; the counts are read from sensitive.counts.byRule.
 
     Returns:
         Sensitive counts keyed by rule id as text, keeping only integer values and dropping booleans; empty when the sensitive, counts or byRule

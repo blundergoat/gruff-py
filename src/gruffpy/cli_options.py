@@ -792,7 +792,7 @@ _ANALYSE_COMMAND_DECORATORS: tuple[ClickDecorator, ...] = (
         "baseline",
         type=click.Path(path_type=Path),
         default=None,
-        help="Apply this baseline v3 file. Canonical spelling of --baseline-path.",
+        help="Apply this baseline file. Canonical spelling of --baseline-path.",
     ),
     _option(
         "--include-ignored",
@@ -1011,7 +1011,7 @@ _REPORT_COMMAND_DECORATORS: tuple[ClickDecorator, ...] = (
         "baseline",
         type=click.Path(path_type=Path),
         default=None,
-        help="Apply this baseline v3 file. Canonical spelling of --baseline-path.",
+        help="Apply this baseline file. Canonical spelling of --baseline-path.",
     ),
     _option(
         "--include-ignored",

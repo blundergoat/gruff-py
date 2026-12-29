@@ -4,7 +4,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
-from gruffpy.analysis.baseline import BaselineData, BaselineEntry, BaselineError, BaselineStore
+from gruffpy.analysis.baseline import BaselineData, BaselineEntry, BaselineError, BaselineStore, foreign_baseline_error
 from gruffpy.finding.baseline_identity import TOOL_LANGUAGE
 from gruffpy.rule.docs._helpers import is_test_file
 
@@ -42,7 +42,7 @@ class BaselineCoverage:
             replacement: Proposed file before the atomic write.
 
         Returns:
-            None. Raises BaselineError if any lost occurrence is unchecked.
+            None. Raises BaselineError if any lost occurrence is unchecked, which includes every review of another tool.
         """
         path = self.root / self.destination
         if not path.exists():
@@ -51,7 +51,7 @@ class BaselineCoverage:
             raise BaselineError(f"Cannot inspect baseline {self.destination}.")
         previous = BaselineStore(self.root).read(self.destination)
         if previous.tool_language != TOOL_LANGUAGE:
-            return
+            raise BaselineError(f"{foreign_baseline_error(previous.path, previous.tool_language)} Pass --force to overwrite it.")
         counts = {row.identity: row.count for row in replacement.entries}
         lost = [(row, row.count - counts.get(row.identity, 0)) for row in previous.entries if row.count > counts.get(row.identity, 0)]
         if not lost:

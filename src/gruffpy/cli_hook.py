@@ -19,7 +19,7 @@ import click
 
 from gruffpy.analysis.analysis_run_request import AnalysisRunRequest
 from gruffpy.analysis.baseline import (
-    BaselineCollision,
+    BaselineApplyResult,
     BaselineError,
     BaselineOptions,
     apply_baseline,
@@ -33,7 +33,6 @@ from gruffpy.analysis.changed_region import (
     parse_explicit_ranges,
 )
 from gruffpy.analysis.report import AnalysisReport
-from gruffpy.analysis.run_diagnostic import RunDiagnostic
 from gruffpy.analysis.runner import collision_diagnostics, run_analysis
 from gruffpy.command.check_ignore_verdict import launch_exclusions
 from gruffpy.config.exceptions import ConfigError
@@ -77,7 +76,7 @@ class _HookComparison:
     Attributes:
         changed_ranges: Explicit changed lines, or None.
         diff_refs: All --diff values in order. Ordinary hooks use the last one and size crossings require exactly one.
-        baseline: Explicit baseline v3 file, if requested.
+        baseline: Explicit baseline file, if requested.
         size_crossings: Keep an existing function-length finding in scope if it grew into the upper band.
     """
 
@@ -135,7 +134,7 @@ _HOOK_COMMAND_DECORATORS: tuple[Callable[[Callable[..., Any]], Callable[..., Any
         "hook_baseline_path",
         type=click.Path(path_type=Path),
         default=None,
-        help="Path to a gruff.baseline.v3 file from analyse --generate-baseline.",
+        help="Path to a baseline file from analyse --generate-baseline.",
     ),
     click.option(
         "--config",
@@ -331,21 +330,21 @@ def _execute_hook(
         findings = _findings_before_display_filtering(report) if report.exit_code != 2 else ()
         if changed_ranges is not None:
             changed_regions = parse_explicit_ranges(tuple(sorted(report.scoped_source_paths or ())), changed_ranges)
-        retained_findings, baseline_statuses, collisions = _apply_hook_baseline(
+        applied = _apply_hook_baseline(
             findings,
             applied_path,
             project_root=project_root,
             changed=changed_regions if changed_ranges is not None else None,
         )
         payload = hook_payload(
-            _with_hook_findings(report, retained_findings, collision_diagnostics(collisions)),
+            _with_hook_findings(report, findings, applied),
             paths=paths or (".",),
             changed_regions=changed_regions,
             base_stable_identities=base_identities,
             base_sizes=base_sizes,
             mode=_run_mode(changed_ranges, diff_ref),
             baseline_path=str(applied_path) if applied_path is not None else None,
-            baseline_statuses=baseline_statuses,
+            applied_baseline=applied,
             suppressions=report.suppressions,
         )
     except ConfigError as exc:
@@ -454,21 +453,22 @@ def _findings_before_display_filtering(report: AnalysisReport) -> tuple[Finding,
 def _with_hook_findings(
     report: AnalysisReport,
     findings: tuple[Finding, ...],
-    extra_diagnostics: list[RunDiagnostic] | tuple[RunDiagnostic, ...] = (),
+    applied: BaselineApplyResult | None,
 ) -> AnalysisReport:
     """Prepare the report for hook rendering with the findings that passed baseline matching.
     Keep scan diagnostics and audit details so the agent can see what affected the verdict.
 
     Args:
         report: The analysis report the run produced.
-        findings: Replacement findings for hook output; an empty tuple publishes no findings.
-        extra_diagnostics: Additional diagnostics (such as baseline-collision notes) to append; empty leaves the report's diagnostics unchanged.
+        findings: The scan's findings, published as they are when no baseline was applied; an empty tuple publishes no findings.
+        applied: Baseline outcome whose visible findings and collision notes replace and extend the report's own, or None.
 
     Returns:
-        A copy with the findings selected for hook output and any extra diagnostics appended.
+        A copy with the findings selected for hook output and any collision notes appended.
     """
-    diagnostics = (*report.diagnostics, *extra_diagnostics) if extra_diagnostics else report.diagnostics
-    return replace(report, findings=findings, diagnostics=diagnostics)
+    if applied is None:
+        return replace(report, findings=findings)
+    return replace(report, findings=tuple(applied.findings), diagnostics=(*report.diagnostics, *collision_diagnostics(applied.collisions)))
 
 
 def _run_mode(changed_ranges: str | None, diff_ref: str) -> str:
@@ -493,10 +493,10 @@ def _apply_hook_baseline(
     *,
     project_root: Path,
     changed: ChangedRegionSet | None = None,
-) -> tuple[tuple[Finding, ...], dict[int, str], tuple[BaselineCollision, ...]]:
+) -> BaselineApplyResult | None:
     """Apply a ``--baseline`` file, classifying every finding it covers.
 
-    The hook applies the v3 baseline written by analyse --generate-baseline and refuses incompatible schemas or language ports.
+    The hook applies the baseline written by analyse --generate-baseline and refuses incompatible schemas or language ports.
 
     Args:
         findings: Findings this run produced; an empty tuple still validates the baseline file when one is named.
@@ -505,25 +505,24 @@ def _apply_hook_baseline(
         changed: Explicit ranges used to spend baseline credit on untouched lines first.
 
     Returns:
-        Gated findings, baseline statuses keyed by ``id``, and identity collisions (empty when baseline_path is None).
+        What the baseline made of the findings, or None when baseline_path is None and every finding stands.
 
     Raises:
         BaselineError: When the file is missing, malformed, in another schema, or written by another port.
     """
     # With no baseline named, every finding stands and none carries a status a consumer could misread as reviewed.
     if baseline_path is None:
-        return findings, {}, ()
+        return None
 
     # When the caller scopes the hook with --changed-ranges, spend reviewed counts on untouched lines first so edited lines stay visible.
     is_changed = (lambda finding: is_finding_location_changed(finding, changed)) if (changed is not None and changed.active) else None
-    result = apply_baseline(
+    return apply_baseline(
         project_root=project_root,
         path=baseline_path,
         findings=findings,
         source="explicit",
         is_in_changed_region=is_changed,
     )
-    return tuple(result.findings), result.statuses, result.collisions
 
 
 def _hook_exit_code(
@@ -662,7 +661,7 @@ def _hook_base_identities(
 ) -> Counter[str] | None:
     """Count earlier occurrences for a Git diff and collect prior sizes when requested.
 
-    A baseline file uses the separate v3 matcher. It has no line measurements to compare.
+    A baseline file uses the separate baseline matcher. It has no line measurements to compare.
 
     Args:
         project_root: Same root used to identify findings in the live scan.

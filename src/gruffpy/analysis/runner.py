@@ -6,13 +6,14 @@ Reporters use the completed result without applying configuration or suppression
 
 import ast
 from collections import Counter
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 
 from gruffpy.analysis.analysis_run_request import AnalysisRunRequest
 from gruffpy.analysis.baseline import (
     BaselineCollision,
+    BaselineEntry,
     BaselineError,
     BaselineOptions,
     BaselineReport,
@@ -22,6 +23,7 @@ from gruffpy.analysis.baseline import (
     is_unreviewed_baseline_status,
     migrate_baseline,
     require_overwritable_default_path,
+    require_separate_destination,
 )
 from gruffpy.analysis.baseline_coverage import BaselineCoverage
 from gruffpy.analysis.changed_region import (
@@ -699,7 +701,15 @@ def _with_baseline_identities(findings: list[Finding], declaration_position: Dec
     """
     identities = finding_identities(findings, declaration_position)
     return [
-        finding if named is None else replace(finding, baseline_identity=named.identity, baseline_subject=named.subject)
+        finding
+        if named is None
+        else replace(
+            finding,
+            baseline_identity=named.identity,
+            baseline_subject=named.subject,
+            declaration_count=named.declaration_count,
+            has_moved_ordinal=named.has_moved_ordinal,
+        )
         for finding, named in zip(findings, identities, strict=True)
     ]
 
@@ -1050,6 +1060,8 @@ def _generate_baseline_safely(
         diagnostics.
     """
     try:
+        # Version 0.8 reads only v3, so not even --force may replace this port's own v3 file.
+        require_separate_destination(project_root, path)
         # A generate at the shared default path never destroys a 0.5 baseline by accident; --force is the way to mean it.
         require_overwritable_default_path(project_root, path, force_overwrite)
         # A migration re-identifies the 0.5 reviews from this scan and writes them beside the original, which is untouched.
@@ -1120,6 +1132,7 @@ def _apply_baseline_if_present(
     except BaselineError as exc:
         diagnostics.append(RunDiagnostic(type="baseline-error", message=str(exc), path=str(selected_path)))
         return None, {}
+    diagnostics.extend(review_diagnostics(result.uncertain, is_anything_visible=bool(result.findings)))
     diagnostics.extend(collision_diagnostics(result.collisions))
     findings[:] = result.findings
     return result.report, result.statuses
@@ -1149,6 +1162,29 @@ def collision_diagnostics(collisions: tuple[BaselineCollision, ...]) -> list[Run
         )
         for collision in collisions
     ]
+
+
+def review_diagnostics(uncertain: Sequence[BaselineEntry], *, is_anything_visible: bool) -> list[RunDiagnostic]:
+    """Tell the user once that some v3 reviews could not be matched to one declaration.
+
+    Args:
+        uncertain: The affected v3 rows this run or hook has to account for.
+        is_anything_visible: Whether the run still shows a finding, because otherwise there is nothing to review.
+
+    Returns:
+        One baseline-review-required diagnostic that does not invalidate the run; empty when no review is affected.
+    """
+    withheld = sum(entry.count for entry in uncertain)
+    if not withheld:
+        return []
+    message = (
+        f"Cannot confirm declaration ownership for {withheld} Python v3 review(s). Review affected findings or verify the original source and "
+        "settings before saving v4 to a separate path."
+        if is_anything_visible
+        else f"{withheld} Python v3 review(s) match no current finding. There is nothing to review, but Gruff cannot count them as resolved. "
+        "Save v4 to a separate path to clear this notice."
+    )
+    return [RunDiagnostic(type="baseline-review-required", message=message, invalidates_run=False)]
 
 
 def _resolve_baseline_selection(project_root: Path, explicit_path: Path | None) -> tuple[Path | None, str]:

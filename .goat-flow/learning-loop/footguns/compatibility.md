@@ -5,14 +5,14 @@ last_reviewed: 2026-11-23
 
 ## Footgun: Hotspot and config schema strings are per-port while analysis, summary, and baseline strings are shared
 
-**Status:** active | **Created:** 2026-08-11 | **Updated:** 2026-11-23 | **Evidence:** OBSERVED
-**Decision changed:** Treat `gruff.analysis.v3`, `gruff.summary.v3`, and `gruff.baseline.v3` as the shared contract and `gruff-py.hotspot.v1` and `gruff-py.config.v0.1` as per-port strings; grep the sibling checkouts before changing or "restoring" any of them.
+**Status:** active | **Created:** 2026-08-11 | **Updated:** 2026-12-29 | **Evidence:** OBSERVED
+**Decision changed:** Treat `gruff.analysis.v3`, `gruff.summary.v3`, and `gruff.baseline.v4` as the shared contract and `gruff-py.hotspot.v1` and `gruff-py.config.v0.1` as per-port strings; grep the sibling checkouts before changing or "restoring" any of them.
 **Trigger phase:** READ
 **Tags:** hallucination-risk: high
 
 **Prevention:** Before changing a schema string, grep each sibling checkout for its current constant instead of trusting local prose, this entry included. Change a shared string only through the workspace `FAMILY-CONTRACT.md`. A per-port string can change alone, but no sibling reader parses it.
 
-`src/gruffpy/analysis/schema.py` (search: `BASELINE_SCHEMA_VERSION = "gruff.baseline.v3"`) emits the shared `gruff.analysis.v3`, `gruff.summary.v3`, and `gruff.baseline.v3`. gruff-go, gruff-php, gruff-rs, and gruff-ts emitted the same three strings when checked on 2026-11-23. The same module keeps two per-port strings, `gruff-py.hotspot.v1` and `gruff-py.config.v0.1`; gruff-ts names its config schema the same way (`gruff-ts.config.v0.1`).
+`src/gruffpy/analysis/schema.py` (search: `BASELINE_SCHEMA_VERSION = "gruff.baseline.v4"`) emits the shared `gruff.analysis.v3`, `gruff.summary.v3`, and `gruff.baseline.v4`. When checked on 2026-12-29, gruff-go, gruff-rs, and gruff-ts emitted the same three strings. gruff-php still wrote `gruff.baseline.v3`, as the family contract requires. The same module keeps two per-port strings, `gruff-py.hotspot.v1` and `gruff-py.config.v0.1`; gruff-ts names its config schema the same way (`gruff-ts.config.v0.1`).
 
 Hotspot output is where the ports still diverge. On 2026-11-23 gruff-rs and gruff-ts emitted `gruff.hotspot.v1`, gruff-php emitted `gruff-php.hotspot.v1`, and gruff-go had no hotspot schema. The family contract ratifies no shared hotspot schema, and hotspot output has no read path or fallback, so no consumer can parse every port's hotspot report by schema string. Sibling paths stay out of backticks because the learning-loop ref checker resolves them from this project root.
 

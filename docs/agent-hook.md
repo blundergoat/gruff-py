@@ -55,8 +55,10 @@ symbol` does, so a finding on an untouched line inside an edited symbol is
 counted in `suppressed.count` rather than returned. Use `analyse --changed-scope
 symbol` when you want whole-symbol attribution instead.
 
-Use `--baseline <path>` with a `gruff.baseline.v3` file from
-`analyse --generate-baseline`. To compare against Git, use `--diff <ref>` for
+Use `--baseline <path>` with a `gruff.baseline.v4` file from
+`analyse --generate-baseline`. A v3 file also loads. The hook names the format it
+read in `run.baseline.schemaVersion`, and reports `baseline-review-required` when
+a v3 review of a shown finding [has to be checked again](../UPGRADING.md#upgrade-a-python-v3-baseline). To compare against Git, use `--diff <ref>` for
 a named base, `--diff working-tree` or `--diff staged` for `HEAD`, or
 `--diff unstaged` for the index. A staged run refuses a file that also has
 unstaged edits, including a file recreated after its deletion was staged. Before the first commit, a staged scan treats all findings in

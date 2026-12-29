@@ -528,7 +528,9 @@ the current findings, generate a baseline:
 gruff-py analyse . --generate-baseline
 ```
 
-This writes `gruff-baseline.json` at the project root using `gruff.baseline.v3`.
+This writes `gruff-baseline.json` at the project root using `gruff.baseline.v4`.
+If that file holds a v3 baseline from `0.8.0`, the command refuses to replace it.
+[Save the new file separately](../UPGRADING.md#upgrade-a-python-v3-baseline).
 The text receipt counts accepted occurrences and shows the findings that
 couldn't be saved. Only those findings can trigger the exit gate.
 Use `--generate-baseline reviewed.json` or `--generate-baseline=PATH`

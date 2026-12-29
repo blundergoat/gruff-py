@@ -19,12 +19,12 @@ from pathlib import Path
 from typing import Any
 
 from gruffpy.analysis.analysis_run_request import AnalysisRunRequest
-from gruffpy.analysis.baseline import BaselineOptions
+from gruffpy.analysis.baseline import BaselineApplyResult, BaselineOptions, reviews_of
 from gruffpy.analysis.changed_region import ChangedRegionSet, conflicted_files, working_tree_changes
 from gruffpy.analysis.machine_contract import diagnostic_file_path, project_relative_path
 from gruffpy.analysis.report import AnalysisReport
 from gruffpy.analysis.run_diagnostic import RunDiagnostic
-from gruffpy.analysis.runner import run_analysis
+from gruffpy.analysis.runner import review_diagnostics, run_analysis
 from gruffpy.analysis.suppression_summary import SuppressionSummary
 from gruffpy.command.check_ignore_verdict import launch_exclusions
 from gruffpy.command.init_config import existing_config_source
@@ -39,8 +39,6 @@ from gruffpy.rule.catalog import documentation_for_rule
 from gruffpy.version import TOOL_NAME, VERSION
 
 HOOK_CONTRACT_VERSION = "gruff.hook.v2"
-
-BASELINE_SCHEMA_VERSION = "gruff.baseline.v3"
 
 _ASCII_DIGITS = re.compile(r"[0-9]+")
 
@@ -168,7 +166,7 @@ def fatal_payload(diagnostic_type: str, message: str) -> dict[str, Any]:
     return {
         "contractVersion": HOOK_CONTRACT_VERSION,
         "analyzer": {"name": TOOL_NAME, "version": VERSION},
-        "run": _run_payload(mode="full", scope="file", paths=(), analysed_files=0, baseline_path=None, project_root="."),
+        "run": _run_payload(mode="full", scope="file", paths=(), analysed_files=0, baseline_path=None, baseline_schema=None, project_root="."),
         "findings": [],
         "suppressed": {"count": 0},
         "suppressions": [],
@@ -194,6 +192,7 @@ def _run_payload(
     paths: tuple[str, ...],
     analysed_files: int,
     baseline_path: str | None,
+    baseline_schema: str | None,
     project_root: str,
 ) -> dict[str, Any]:
     """Describe the scope and comparison used to reach a hook verdict.
@@ -205,6 +204,7 @@ def _run_payload(
         paths: The operands as the caller gave them.
         analysed_files: How many files were actually analysed; zero is reported, never hidden.
         baseline_path: Baseline that classified the run, or None when no baseline was applied.
+        baseline_schema: Format of that baseline; ignored when no baseline was applied.
         project_root: Root used to publish an applied baseline's location when it lies within the project.
 
     Returns:
@@ -217,7 +217,7 @@ def _run_payload(
         "analysedFiles": analysed_files,
         "baseline": {
             "applied": baseline_path is not None,
-            "schemaVersion": BASELINE_SCHEMA_VERSION if baseline_path is not None else None,
+            "schemaVersion": baseline_schema if baseline_path is not None else None,
             "path": project_relative_path(baseline_path, project_root) if baseline_path is not None else None,
         },
     }
@@ -232,7 +232,7 @@ def hook_payload(
     base_sizes: dict[tuple[str, int], Finding | None] | None = None,
     mode: str = "full",
     baseline_path: str | None = None,
-    baseline_statuses: dict[int, str] | None = None,
+    applied_baseline: BaselineApplyResult | None = None,
     suppressions: tuple[SuppressionSummary, ...] = (),
 ) -> dict[str, Any]:
     """Translate a completed analysis into the agent's `gruff.hook.v2` response.
@@ -248,7 +248,7 @@ def hook_payload(
             An empty counter still establishes a prior base for attributing file and project findings to the edit.
         mode: Which region selector chose the work, for the run audit block.
         baseline_path: Path to the applied baseline as supplied by the caller. None means no baseline was applied.
-        baseline_statuses: Status keyed by id(finding). None or a missing entry publishes a null baselineStatus.
+        applied_baseline: What that baseline made of the findings. None or a finding without a status publishes a null baselineStatus.
         suppressions: Configured, built-in, inline and duplicate audit rows for the hook; include zero-match configured exclusions.
 
     Returns:
@@ -274,7 +274,10 @@ def hook_payload(
         ),
     )
     identities = finding_identities(findings)
-    statuses = baseline_statuses or {}
+    statuses = applied_baseline.statuses if applied_baseline else {}
+    # A notice about a finding the hook does not publish would block an unrelated edit under --fail-on-diagnostics.
+    uncertain = applied_baseline.uncertain if applied_baseline else ()
+    notice = review_diagnostics(reviews_of(uncertain, findings, identities), is_anything_visible=True)
     return {
         "contractVersion": HOOK_CONTRACT_VERSION,
         "analyzer": {"name": TOOL_NAME, "version": report.tool_version},
@@ -284,13 +287,14 @@ def hook_payload(
             paths=paths,
             analysed_files=report.files_parsed,
             baseline_path=baseline_path,
+            baseline_schema=applied_baseline.schema_version if applied_baseline else None,
             project_root=report.machine_context.project_root,
         ),
         "findings": [_finding_payload(finding, identities[index], statuses.get(id(finding))) for index, finding in enumerate(findings)],
         "suppressed": {"count": filtered.suppressed_count},
         "suppressions": [_suppression_payload(summary) for summary in suppressions],
         "ignored": {"paths": [detail.to_dict() for detail in report.ignored_path_details]},
-        "diagnostics": [_diagnostic_payload(diagnostic, report.machine_context.project_root) for diagnostic in report.diagnostics],
+        "diagnostics": [_diagnostic_payload(diagnostic, report.machine_context.project_root) for diagnostic in (*report.diagnostics, *notice)],
         "config": {"schemaOk": True, "error": None},
     }
 

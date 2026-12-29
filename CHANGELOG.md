@@ -12,6 +12,7 @@ All notable changes to `gruff-py`, in [Keep a Changelog](https://keepachangelog.
 
 - `init` now writes a smaller config that inherits rule defaults on upgrade. `init --force` keeps local ignores and overrides that differ from current defaults, and lists each setting it removes.
 - Text reports show scan status and reviewed counts. Security findings come first, and selected documentation rules show at most ten examples each. Use `analyse --format json` for the complete list.
+- **BREAKING: Python baselines now use `gruff.baseline.v4`.** Fixing a warning on a variable could bring back a reviewed function with the same name, or move its review to another function. Version 0.9.0 numbers functions first. It still reads v3, shows a review again if a variable could have changed its number, and never replaces the v3 file, even with `--force`. In four projects, 10 of 14,184 reviews came back. [Save the new file separately](UPGRADING.md#upgrade-a-python-v3-baseline).
 - `summary` now uses the project baseline. Totals and grades can change, and its JSON includes the applied baseline. Old baselines and files from another tool cause exit 2. Pass `--no-baseline` for the previous view or `--baseline PATH` to select a file.
 - `analyse --generate-baseline` refuses to overwrite a baseline if a narrower scan would discard unchecked reviews. Repeat the original scan or pass `--force` to discard them.
 - A successful baseline save exits `0` when it accepts all findings. Only unsaved findings can trip the exit gate.
@@ -48,6 +49,7 @@ All notable changes to `gruff-py`, in [Keep a Changelog](https://keepachangelog.
 
 ### Fixed
 
+- The refusal for another Gruff tool's baseline now names that tool and suggests a separate filename, whichever baseline format the file uses. It used to suggest a migration that could not work. `analyse --generate-baseline` now needs `--force` to replace such a file at any path, not only `gruff-baseline.json`.
 - `analyse --diff` and `hook` now check edited lines even when a Git text converter hides them from the displayed patch.
 - `analyse` and `hook` no longer skip a file with merge conflicts or stop with an unrelated error. `--diff unstaged` checks the whole file, and `--diff staged` exits `2` and names the file.
 - `hook --report-size-crossings` now compares functions that share a name in the order they appear, and only if both versions have the same number of them.

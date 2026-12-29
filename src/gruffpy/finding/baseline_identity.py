@@ -59,12 +59,14 @@ class DeclarationSpan:
         end: 1-based last line of the declaration body, so a finding inside it resolves to the same position.
         name: Short declaration name, with a shared marker for lambdas.
         qualified_name: Dotted declaration name when its enclosing scopes are known.
+        is_function: Whether this is a named function, which ranks before classes and variables with its name.
     """
 
     start: int
     end: int
     name: str
     qualified_name: str = ""
+    is_function: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -78,11 +80,30 @@ class FindingIdentity:
         identity: 16 lowercase hex characters; the only field baseline matching reads.
         subject: Readable subject the identity hashed, stored so a reviewer can see what was reviewed.
         declaration_key: Equal for two findings on one declaration; different keys under one identity are a collision.
+        declaration_count: How many functions and classes have this name. In v3 a variable could take one of their numbers.
+        has_moved_ordinal: Whether a v3 baseline would have numbered this finding differently.
     """
 
     identity: str
     subject: str
     declaration_key: str
+    declaration_count: int = 0
+    has_moved_ordinal: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class _SymbolRank:
+    """Hold where one finding's declaration ranks among those with its name.
+
+    Attributes:
+        ordinal: 1-based rank, or 0 for a finding that needs none.
+        declaration_count: How many functions and classes have this name.
+        has_moved: Whether the v3 order gives another rank.
+    """
+
+    ordinal: int = 0
+    declaration_count: int = 0
+    has_moved: bool = False
 
 
 def is_baseline_eligible(finding: Finding) -> bool:
@@ -206,7 +227,8 @@ def declaration_spans(tree: ast.AST | None) -> tuple[DeclarationSpan, ...]:
         if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
             start = min((decorator.lineno for decorator in node.decorator_list), default=node.lineno)
             prefix = f"{prefix}.{node.name}" if prefix else node.name
-            spans.append(DeclarationSpan(start, node.end_lineno or node.lineno, node.name, prefix))
+            is_function = not isinstance(node, ast.ClassDef)
+            spans.append(DeclarationSpan(start, node.end_lineno or node.lineno, node.name, prefix, is_function))
         # Anonymous functions use an ordinal within their scope to keep the identity free of line numbers.
         elif isinstance(node, ast.Lambda):
             name = f"{prefix}.<lambda>" if prefix else "<lambda>"
@@ -222,6 +244,7 @@ class DeclarationPositionResolver:
     declaration takes no slot, so the day it first warns it takes the later declaration's ordinal and stored review.
 
     Stable contract: with the parsed spans present, a declaration's ordinal does not depend on which findings this run emitted.
+    A variable or class is ranked after the functions with its name, and a variable only while it has a finding.
     """
 
     def __init__(self, spans_by_file: Mapping[str, tuple[DeclarationSpan, ...]]) -> None:
@@ -234,6 +257,7 @@ class DeclarationPositionResolver:
             None; the resolver retains the supplied mapping.
         """
         self._spans_by_file = spans_by_file
+        self._declared_by_name: dict[str, dict[str, set[int]]] = {}
 
     def __call__(self, finding: Finding) -> int:
         """Find the declaration's first line so several findings on it can share one ordinal.
@@ -283,6 +307,28 @@ class DeclarationPositionResolver:
         if enclosing is None:
             return ()
         return tuple(sorted({span.start for span in spans if span.name == name and span.qualified_name == enclosing.qualified_name}))
+
+    def declared_positions(self, finding: Finding) -> frozenset[int]:
+        """List the functions whose full name is exactly this finding's symbol.
+        They rank before everything else with that name, so fixing a variable or a class never moves a reviewed function.
+
+        Args:
+            finding: The finding whose symbol is looked up.
+
+        Returns:
+            Start lines of the matching functions. Empty for a missing symbol, a lambda, or a name that no function has.
+        """
+        symbol = finding.symbol
+        if not symbol or "<lambda" in symbol:
+            return frozenset()
+        declared = self._declared_by_name.get(finding.file_path)
+        if declared is None:
+            declared = {}
+            for span in self._spans_by_file.get(finding.file_path, ()):
+                if span.is_function:
+                    declared.setdefault(span.qualified_name, set()).add(span.start)
+            self._declared_by_name[finding.file_path] = declared
+        return frozenset(declared.get(symbol, ()))
 
     def _enclosing_matching_span(self, path: str, symbol: str, line: int) -> DeclarationSpan | None:
         """Select the innermost matching declaration span enclosing the finding line.
@@ -352,7 +398,7 @@ def finding_identities(
         BaselineIdentityError: When a finding that needs a new identity has neither a symbol nor a nonempty message.
     """
     position = declaration_position or _default_declaration_position
-    ordinals = _symbol_ordinals(findings, position)
+    ranks = _symbol_ranks(findings, position)
     identities: list[FindingIdentity | None] = []
     for index, finding in enumerate(findings):
         # A sensitive finding is skipped before any hashing, so its contents never enter a stored identity; a symbol
@@ -367,57 +413,80 @@ def finding_identities(
                     identity=finding.baseline_identity,
                     subject=finding.baseline_subject,
                     declaration_key=_stored_declaration_key(finding, finding.baseline_subject),
+                    declaration_count=finding.declaration_count,
+                    has_moved_ordinal=finding.has_moved_ordinal,
                 )
             )
             continue
-        subject = baseline_subject(finding, ordinals[index])
+        rank = ranks[index]
+        subject = baseline_subject(finding, rank.ordinal)
         identities.append(
             FindingIdentity(
                 identity=compute_identity_for(TOOL_LANGUAGE, finding.rule_id, finding.file_path, subject),
                 subject=subject,
                 declaration_key=_declaration_key(finding, position),
+                declaration_count=rank.declaration_count,
+                has_moved_ordinal=rank.has_moved,
             )
         )
     return tuple(identities)
 
 
-def _symbol_ordinals(findings: Sequence[Finding], position: Callable[[Finding], int]) -> tuple[int, ...]:
+def _symbol_ranks(findings: Sequence[Finding], position: Callable[[Finding], int]) -> tuple[_SymbolRank, ...]:
     """Rank each symbol-bearing finding's declaration among same-named declarations in its file.
 
     Findings with the same file, symbol and resolved position share an ordinal. Distinct positions in that group get different ordinals.
     Ranks follow the current declaration order, so inserting or removing an earlier declaration can change later ordinals.
+    Functions with exactly this name rank first. Anything else, such as a variable, has a slot only while it has a finding.
+    Classes come before variables, and one that has a finding keeps a slot for the others, so neither can take its review later.
 
     Args:
         findings: Findings to rank in their input order; ineligible and symbol-less entries take no slot.
-        position: Declaration-position resolver; its optional same_named_positions method adds parsed declarations without findings.
+        position: Declaration-position resolver; its optional same_named_positions and declared_positions methods add parsed
+            declarations without findings.
 
     Returns:
-        Aligned one-based declaration ordinals, with 0 for entries that need no symbol ordinal.
+        Aligned ranks, with ordinal 0 for entries that need no symbol ordinal.
     """
-    positions_by_symbol: dict[tuple[str, str], set[int]] = {}
+    functions: dict[tuple[str, str], frozenset[int]] = {}
+    declarations: dict[tuple[str, str], set[int]] = {}
+    classes: dict[tuple[str, str], set[int]] = {}
+    others: dict[tuple[str, str], set[int]] = {}
+    v3_slots: dict[tuple[str, str], set[int]] = {}
     same_named = getattr(position, "same_named_positions", None)
+    declared = getattr(position, "declared_positions", None)
     # Reserve declaration slots before assigning ordinals so a clean sibling cannot shift later reviews.
     for finding in findings:
         # Findings without an eligible declaration cannot reserve a slot in this ranking.
         if finding.symbol and has_baseline_identity(finding):
-            name = _LAMBDA_POSITION.sub("<lambda>", finding.symbol)
-            positions = positions_by_symbol.setdefault((finding.file_path, name), set())
-            positions.add(position(finding))
-            # Reserve slots for same-named declarations the resolver supplies, including ones with no findings.
-            if same_named is not None:
-                positions.update(same_named(finding))
+            key = (finding.file_path, _LAMBDA_POSITION.sub("<lambda>", finding.symbol))
+            line = position(finding)
+            namesakes = same_named(finding) if same_named is not None else ()
+            if key not in functions:
+                functions[key] = declared(finding) if declared is not None else frozenset()
+            declarations.setdefault(key, set(functions[key])).update(namesakes)
+            v3_slots.setdefault(key, set()).update({line, *namesakes})
+            classes.setdefault(key, set())
+            others.setdefault(key, set())
+            # A function's finding must not reserve a slot for a clean class, or fixing the function would move a variable.
+            if line not in functions[key]:
+                classes[key].update(set(namesakes) - functions[key])
+                others[key].add(line)
 
-    ordinals: list[int] = []
+    v3_order = {key: sorted(lines) for key, lines in v3_slots.items()}
+    order = {key: [*sorted(functions[key]), *sorted(classes[key]), *sorted(others[key] - classes[key])] for key in v3_order}
+    ranks: list[_SymbolRank] = []
     # Emit one ordinal per original finding so the runner can pair it with the right report row.
     for finding in findings:
         # Only findings eligible for a baseline identity with a symbol need ranking. The others keep their input slot with zero.
         if not finding.symbol or not has_baseline_identity(finding):
-            ordinals.append(0)
+            ranks.append(_SymbolRank())
             continue
-        name = _LAMBDA_POSITION.sub("<lambda>", finding.symbol)
-        ranked = sorted(positions_by_symbol[(finding.file_path, name)])
-        ordinals.append(ranked.index(position(finding)) + 1)
-    return tuple(ordinals)
+        key = (finding.file_path, _LAMBDA_POSITION.sub("<lambda>", finding.symbol))
+        line = position(finding)
+        index = order[key].index(line)
+        ranks.append(_SymbolRank(index + 1, len(declarations[key]), index != v3_order[key].index(line)))
+    return tuple(ranks)
 
 
 def _stored_declaration_key(finding: Finding, subject: str) -> str:

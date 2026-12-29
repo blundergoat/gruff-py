@@ -1,4 +1,4 @@
-"""Cover baseline v3 as users meet it: reviewed debt that survives an edit, and secrets that never do.
+"""Cover the baseline as users meet it: reviewed debt that survives an edit, and secrets that never do.
 
 The cases here are the family cases: a line-shifted finding stays hidden, a new sibling never inherits a review,
 a reviewed count is spent lowest line first, a secret is never eligible, another port's file is refused, and a 0.5
@@ -21,6 +21,7 @@ from gruffpy.analysis.baseline import (
     migrate_baseline,
     require_overwritable_default_path,
 )
+from gruffpy.analysis.baseline_coverage import BaselineCoverage
 from gruffpy.finding.baseline_identity import (
     DeclarationSpan,
     compute_identity_for,
@@ -106,7 +107,7 @@ def test_generated_baseline_stores_one_line_free_row_per_identity(tmp_path: Path
 
 
 def test_a_generated_baseline_names_its_schema_writer_and_sensitive_policy(tmp_path: Path) -> None:
-    """Write a baseline with the v3 schema, the py writer and sensitive findings marked ineligible, and report one generated entry.
+    """Write a baseline with the v4 schema, the py writer and sensitive findings marked ineligible, and report one generated entry.
 
     Args:
         tmp_path: Project root that receives the generated baseline.
@@ -117,7 +118,7 @@ def test_a_generated_baseline_names_its_schema_writer_and_sensitive_policy(tmp_p
     report = generate_baseline(project_root=tmp_path, path="gruff-baseline.json", findings=[_finding()])
     payload = json.loads((tmp_path / "gruff-baseline.json").read_text())
 
-    assert (payload["schemaVersion"], payload["toolLanguage"], payload["sensitive"]["eligible"]) == ("gruff.baseline.v3", "py", False)
+    assert (payload["schemaVersion"], payload["toolLanguage"], payload["sensitive"]["eligible"]) == ("gruff.baseline.v4", "py", False)
     assert (report.total_entries, report.stale_evaluation) == (1, "generated")
 
 
@@ -293,6 +294,65 @@ def test_declaration_position_resolver_keeps_top_level_and_method_ordinals_separ
     assert identity.subject == "helper#1"
 
 
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        ("class g:\n    pass\n\ndef total():\n    g = 3\n    return g\n", {5: "g#1"}),
+        ("class g:\n    pass\n\ndef g():\n    return 2\n", {1: "g#2", 4: "g#1"}),
+        ("class g:\n    pass\n\ndef g():\n    return 2\n", {4: "g#1"}),
+        ("class g:\n    pass\n\nclass g:\n    size = 2\n", {4: "g#2"}),
+        ("def total():\n    g = 3\n    return g\n\nclass g:\n    pass\n", {2: "g#2", 5: "g#1"}),
+    ],
+    ids=[
+        "variable-beside-a-clean-class",
+        "function-after-a-class",
+        "function-after-a-clean-class",
+        "class-after-a-clean-class",
+        "class-after-a-variable",
+    ],
+)
+def test_a_class_ranks_after_the_functions_with_its_name(source: str, expected: dict[int, str]) -> None:
+    """Number functions first, then classes, then variables, and leave out a clean class that only a variable shares its name with.
+    A clean class still counts beside another class of its name, or its first warning would take that one's review.
+
+    Args:
+        source: Module that declares ``g`` more than once.
+        expected: Subject of the finding on each line.
+
+    Returns:
+        None. Checks the subject of every finding.
+    """
+    resolver = declaration_position_from_spans({"src/example.py": declaration_spans(ast.parse(source))})
+    findings = [_finding(symbol="g", line=line) for line in expected]
+    named = finding_identities(findings, declaration_position=resolver)
+
+    assert [identity and identity.subject for identity in named] == list(expected.values())
+
+
+def test_a_v3_class_review_that_a_variable_pushed_up_is_not_trusted(tmp_path: Path) -> None:
+    """Show a warning on a second class even though a v3 review holds its number, because a variable came before the first class then.
+
+    Args:
+        tmp_path: Project root holding the v3 baseline.
+
+    Returns:
+        None. Checks that the warning stays visible and that neither review counts as resolved.
+    """
+    source = "def total():\n    amount = 3\n    return amount\n\nclass g:\n    pass\n\nclass g:\n    size = 2\n"
+    resolver = declaration_position_from_spans({"src/example.py": declaration_spans(ast.parse(source))})
+    before = [_finding(rule_id="naming.short-variable", symbol="g", line=2), _finding(symbol="g", line=5)]
+    path = tmp_path / "gruff-baseline.json"
+    generate_baseline(project_root=tmp_path, path=path.name, findings=before)
+    saved = json.loads(path.read_text()) | {"schemaVersion": "gruff.baseline.v3"}
+    assert sorted(row["subject"] for row in saved["occurrences"]) == ["g#1", "g#2"]
+    path.write_text(json.dumps(saved))
+    second = _finding(symbol="g", line=8)
+    applied = apply_baseline(project_root=tmp_path, path=path.name, findings=[second], source="explicit", declaration_position=resolver)
+
+    assert applied.findings == [second]
+    assert applied.report.absent_count == 0
+
+
 def test_a_measured_file_level_finding_survives_the_file_growing(tmp_path: Path) -> None:
     """Keep a symbol-less file-level finding hidden after its measured line count grows.
 
@@ -391,22 +451,88 @@ def test_a_symbol_carrying_the_ordinal_separator_is_never_stored_and_is_not_a_se
     assert result.report.unchanged_count == 1
 
 
-def test_a_baseline_written_by_another_port_is_refused(tmp_path: Path) -> None:
-    """Refuse to apply a baseline whose writer language is another port's, naming that port.
+def test_an_edited_v3_row_leaves_only_first_declarations_trusted(tmp_path: Path) -> None:
+    """Stop matching later declarations once one v3 row has lost its description, because that row could have named a variable.
+
+    Args:
+        tmp_path: Project root holding the v3 baseline, first as saved and then with one subject removed.
+
+    Returns:
+        None. Checks that only the second same-named declaration comes back, and that no review counts as resolved.
+    """
+    findings = [_finding(symbol="process", line=10), _finding(symbol="process", line=20), _finding(symbol="other", line=30)]
+    path = tmp_path / "gruff-baseline.json"
+    generate_baseline(project_root=tmp_path, path=path.name, findings=findings)
+    saved = json.loads(path.read_text()) | {"schemaVersion": "gruff.baseline.v3"}
+    path.write_text(json.dumps(saved))
+    described = apply_baseline(project_root=tmp_path, path=path.name, findings=findings, source="explicit")
+    next(row for row in saved["occurrences"] if row["subject"] == "other#1").pop("subject")
+    path.write_text(json.dumps(saved))
+    edited = apply_baseline(project_root=tmp_path, path=path.name, findings=findings, source="explicit")
+
+    assert described.findings == []
+    assert edited.findings == [findings[1]]
+    assert edited.report.absent_count == 0
+
+
+@pytest.mark.parametrize("subject", ["process#" + "9" * 5000, "pro\ud800cess#1"], ids=["too-many-digits", "half-a-character"])
+def test_a_damaged_v3_label_is_not_trusted(tmp_path: Path, subject: str) -> None:
+    """Keep reading a v3 file whose label was damaged by hand, but trust only first declarations beside it.
+    Python cannot read a number that long, and half a character has no bytes to hash.
+
+    Args:
+        tmp_path: Project root holding the v3 baseline.
+        subject: Damaged label, which version 0.8 stored without reading.
+
+    Returns:
+        None. Checks that the second same-named declaration comes back and that no review counts as resolved.
+    """
+    findings = [_finding(symbol="process", line=10), _finding(symbol="process", line=20), _finding(symbol="other", line=30)]
+    path = tmp_path / "gruff-baseline.json"
+    generate_baseline(project_root=tmp_path, path=path.name, findings=findings)
+    saved = json.loads(path.read_text()) | {"schemaVersion": "gruff.baseline.v3"}
+    damaged = next(row for row in saved["occurrences"] if row["subject"] == "other#1")
+    damaged["subject"] = subject
+    # The long number is only reached when the row still hashes to its identity.
+    if subject.isascii():
+        damaged["identity"] = compute_identity_for("py", damaged["ruleId"], damaged["path"], subject)
+    path.write_text(json.dumps(saved))
+    applied = apply_baseline(project_root=tmp_path, path=path.name, findings=findings[:2], source="explicit")
+
+    assert applied.findings == [findings[1]]
+    assert applied.report.absent_count == 0
+
+
+@pytest.mark.parametrize("schema", ["gruff.baseline.v3", "gruff.baseline.v4"])
+def test_a_baseline_written_by_another_port_is_refused(tmp_path: Path, schema: str) -> None:
+    """Refuse to read or save over a baseline whose writer language is another port's, naming that port.
 
     Args:
         tmp_path: Project root holding a generated baseline rewritten to claim the ts writer.
+        schema: Format the ts writer used, either the shared one or its own newer one.
 
     Returns:
-        None. Checks that applying the rewritten baseline raises an error naming the other writer.
+        None. Checks that both refusals name the writer and a separate filename, offer no migration, and keep the file.
     """
+    path = tmp_path / "gruff-baseline.json"
     generate_baseline(project_root=tmp_path, path="gruff-baseline.json", findings=[_finding()])
-    payload = json.loads((tmp_path / "gruff-baseline.json").read_text())
-    payload["toolLanguage"] = "ts"
-    (tmp_path / "gruff-baseline.json").write_text(json.dumps(payload))
+    payload = json.loads(path.read_text())
+    payload.update(schemaVersion=schema, toolLanguage="ts")
+    path.write_text(json.dumps(payload))
+    saved = path.read_bytes()
 
-    with pytest.raises(BaselineError, match="written by ts"):
+    with pytest.raises(BaselineError, match="written by gruff-ts.*separate filename") as read:
         apply_baseline(project_root=tmp_path, path="gruff-baseline.json", findings=[_finding()], source="explicit")
+    with pytest.raises(BaselineError, match="written by gruff-ts.*separate filename") as save:
+        require_overwritable_default_path(tmp_path, "gruff-baseline.json", force=False)
+    # A save to a typed path skips the check on the default name, so the review check has to refuse it.
+    nothing: frozenset[str] = frozenset()
+    coverage = BaselineCoverage(tmp_path, "gruff-baseline.json", nothing, nothing, (), nothing, nothing, True, None)
+    with pytest.raises(BaselineError, match="written by gruff-ts.*separate filename.*--force"):
+        coverage.check(BaselineStore(tmp_path).read("gruff-baseline.json"))
+
+    assert "--migrate-baseline" not in f"{read.value} {save.value}"
+    assert path.read_bytes() == saved
 
 
 def test_a_row_that_could_expire_or_leak_fails_the_file(tmp_path: Path) -> None:
@@ -485,7 +611,7 @@ def test_migration_refuses_a_non_object_row_before_writing(tmp_path: Path) -> No
 
 
 def test_migration_carries_reviews_forward_and_leaves_its_input_byte_identical(tmp_path: Path) -> None:
-    """Check that migration reports one entry, writes a v3 file with the recomputed identity in its first row, and leaves the input byte-identical.
+    """Check that migration reports one entry, writes a v4 file with the recomputed identity in its first row, and leaves the input byte-identical.
 
     Args:
         tmp_path: Project root holding the 0.5 baseline and receiving migrated.json.
@@ -506,7 +632,7 @@ def test_migration_carries_reviews_forward_and_leaves_its_input_byte_identical(t
 
     assert report.stale_evaluation == "migrated"
     assert report.total_entries == 1
-    assert migrated["schemaVersion"] == "gruff.baseline.v3"
+    assert migrated["schemaVersion"] == "gruff.baseline.v4"
     # The 0.5 digest named a line and this one does not, so the migration re-identifies rather than translates.
     assert migrated["occurrences"][0]["identity"] == compute_identity_for("py", "docs.example", "src/example.py", "example#1")
     assert (tmp_path / "legacy.json").read_bytes() == legacy_bytes

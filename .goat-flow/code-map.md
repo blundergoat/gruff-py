@@ -6,7 +6,7 @@ To get oriented quickly, read these four files in order - they cover the orchest
 
 1. `src/gruffpy/cli.py` - entrypoint, command registration, exit-code selection; the shared flag definitions it wires live in `src/gruffpy/cli_options.py`.
 2. `src/gruffpy/rule/registry.py` - what rules exist, how per-unit and project-level rules run, how findings deduplicate.
-3. `src/gruffpy/analysis/schema.py` - the `gruff.analysis.v3` / `gruff.summary.v3` / `gruff.baseline.v3` / `gruff-py.hotspot.v1` schema strings used by report models.
+3. `src/gruffpy/analysis/schema.py` - the `gruff.analysis.v3` / `gruff.summary.v3` / `gruff.baseline.v4` / `gruff-py.hotspot.v1` schema strings used by report models.
 4. `src/gruffpy/finding/fingerprint.py` - the PHP-compatible fingerprint algorithm.
 
 ## Source Tree
@@ -19,7 +19,7 @@ To get oriented quickly, read these four files in order - they cover the orchest
 - `src/gruffpy/suppression/` = tokenizer-backed `# gruff: disable=` / `disable-next=` / `disable-file=` comment parser plus the central post-execution finding filter applied by `src/gruffpy/analysis/runner.py` (ADR-008), and the generated-file filter (ADR-031).
 - `src/gruffpy/__main__.py` = `python -m gruffpy` entrypoint.
 - `src/gruffpy/version.py` = runtime version string shown by the CLI.
-- `src/gruffpy/analysis/` = report, request, runner, diagnostic, baseline, changed-region, and schema models; native analysis is `gruff.analysis.v3`, summary is `gruff.summary.v3`, baseline is `gruff.baseline.v3`, and hotspot is `gruff-py.hotspot.v1`. The analysis, summary, and baseline strings are shared with the sibling ports; the hotspot and config strings are gruff-py-only - see `.goat-flow/learning-loop/footguns/compatibility.md` before touching either.
+- `src/gruffpy/analysis/` = report, request, runner, diagnostic, baseline, changed-region, and schema models; native analysis is `gruff.analysis.v3`, summary is `gruff.summary.v3`, baseline is `gruff.baseline.v4`, and hotspot is `gruff-py.hotspot.v1`. The analysis, summary, and baseline strings are shared with the sibling ports; the hotspot and config strings are gruff-py-only - see `.goat-flow/learning-loop/footguns/compatibility.md` before touching either.
 - `src/gruffpy/command/` = focused command helpers for init/migration, generated rule docs, ignore verdicts, calibration, and the local dashboard server/page.
 - `src/gruffpy/config/` = project config loading in this order: explicit `--config`, modern `.gruff-py.yaml`, legacy `.gruff.yaml`, modern `[tool.gruff-py]`, legacy `[tool.gruff]`, then defaults; rule selection and immutable-style config update helpers live here too.
 - `src/gruffpy/source/` = source file discovery, default ignored directories, lockfile filename filter, configured ignore matching, and `SourceFile` records.
