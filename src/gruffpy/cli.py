@@ -420,12 +420,15 @@ def init(force: bool) -> None:
     Returns:
         None.
     """
+    removed: list[str] = []
     try:
-        target = initialise_project_config(Path.cwd(), force=force)
+        target = initialise_project_config(Path.cwd(), force=force, removed=removed)
     except ConfigError as exc:
         # A user may have malformed YAML or an authoritative TOML config.
         raise click.ClickException(str(exc)) from exc
     _write_stdout(_init_success_message(target))
+    if removed:
+        _write_stdout("Removed settings matching current defaults: " + ", ".join(removed) + "\n")
 
 
 @_list_rules_command
@@ -842,14 +845,14 @@ def _summary_analysis_request(
     *,
     summary_format: str,
 ) -> _AnalysisCliRequest:
-    """Build a summary scan request without baseline or diff filtering.
+    """Build a summary scan request using the same baseline choices as analyse.
 
     Args:
         kwargs: Parsed targets, config choices and discovery options for the summary.
         summary_format: Selects JSON output for json and text output otherwise.
 
     Returns:
-        A request with finding-based failure disabled and no baseline or diff constraints.
+        A request with finding-based failure disabled and no diff constraints.
     """
     return _AnalysisCliRequest(
         paths=cast(tuple[str, ...], kwargs["paths"]),
@@ -867,12 +870,12 @@ def _summary_analysis_request(
         exclude_pillar=(),
         include_rule=(),
         exclude_rule=(),
-        baseline_path=None,
+        baseline_path=cast(Path | None, kwargs.get("baseline")),
         generate_baseline_path=None,
         is_generate_baseline_bare=False,
         migrate_baseline_path=None,
         force_baseline_overwrite=False,
-        should_skip_baseline=True,
+        should_skip_baseline=cast(bool, kwargs.get("no_baseline", False)),
         diff_mode="",
         diff_patch="",
         since="",

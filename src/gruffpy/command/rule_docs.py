@@ -62,7 +62,8 @@ _GROUP_ORDER = (
 
 _SECURITY_BEHAVIOR_NOTES = {
     "security.shell-injection": "Dynamic shell commands report in production. Prefer passing the executable and its arguments as a list.",
-    "security.silent-except": "A pass-only broad exception handler produces an advisory unless a comment explains why it swallows the exception.",
+    "security.silent-except": "A broad exception handler that only passes or continues a loop produces an advisory unless a comment explains why "
+    "it swallows the exception.",
     "security.timing-safe-comparison": (
         "A session value read under the literal key `text_hash` can be a plain text fingerprint. "
         "Other credential names in the comparison keep the warning visible."
@@ -146,6 +147,7 @@ _INHERITED_CONFIDENCE: dict[str, str] = {
     "sensitive-data.jwt-token": "unmeasured",
     "sensitive-data.phi-pattern": "unmeasured",
     "size.average-function-length": "unmeasured",
+    "test-quality.discarded-check": "unmeasured",
     "test-quality.empty-parametrize": "unmeasured",
     "test-quality.excessive-mocking": "unmeasured",
     "test-quality.global-state-mutation": "unmeasured",

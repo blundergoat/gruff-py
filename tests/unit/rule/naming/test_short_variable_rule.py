@@ -166,13 +166,14 @@ def test_function_param_does_not_fire():
         ("test/helpers.py", True),
         ("pkg/test/helpers.py", True),
         ("pkg\\Test\\helpers.py", True),
-        ("testing/helpers.py", False),
-        ("pkg/test_helpers.py", False),
+        ("testing/helpers.py", True),
+        ("pkg/test_helpers.py", True),
+        ("pkg/latest/helpers.py", False),
     ],
-    ids=["root-test-dir", "nested-test-dir", "windows-mixed-case-test-dir", "testing-dir", "test-prefixed-file"],
+    ids=["root-test-dir", "nested-test-dir", "windows-mixed-case-test-dir", "testing-dir", "test-prefixed-file", "production-dir"],
 )
-def test_exact_singular_test_directory(display_path: str, exempt: bool) -> None:
-    """Exempt a file under a test or backslash Test directory, but not testing/helpers.py or pkg/test_helpers.py.
+def test_conventional_test_files_are_exempt(display_path: str, exempt: bool) -> None:
+    """Exempt every file that the documentation rules also treat as a test, but not production code.
 
     Args:
         display_path: Path of the analysed file; the cases vary its directory and file name.
@@ -190,6 +191,8 @@ def test_exact_singular_test_directory(display_path: str, exempt: bool) -> None:
     [
         ('from typing import TypeVar\nT = TypeVar("T")\n', True),
         ('import typing\nK = typing.TypeVar("K")\n', True),
+        ('import typing as t\nT = t.TypeVar("T")\n', True),
+        ('if TYPE_CHECKING:\n    import typing_extensions as te\n    P = te.ParamSpec("P")\n', True),
         ('from typing import ParamSpec\nP = ParamSpec("P")\n', True),
         ('import typing_extensions\nP = typing_extensions.ParamSpec("P")\n', True),
         ('from typing import TypeVarTuple\nS = TypeVarTuple("S")\n', True),
@@ -201,6 +204,8 @@ def test_exact_singular_test_directory(display_path: str, exempt: bool) -> None:
     ids=[
         "bare-typevar",
         "typing-qualified-typevar",
+        "typing-under-another-name",
+        "typing-extensions-for-type-checkers",
         "bare-paramspec",
         "typing-extensions-paramspec",
         "bare-typevartuple",
@@ -222,3 +227,25 @@ def test_typing_parameter_bindings_are_exempt(source: str, exempt: bool) -> None
     """
     findings = ShortVariableRule().analyse(_unit(source), _ctx())
     assert (not findings) is exempt
+
+
+def test_repeated_assignment_is_reported_once_per_scope() -> None:
+    """Report a short name once in each function, because one rename fixes every assignment there.
+
+    Returns:
+        None after checking the reported lines for two functions that both assign q.
+    """
+    src = "def f():\n    q = 1\n    q = 2\ndef g():\n    q = 3\n"
+    findings = ShortVariableRule().analyse(_unit(src), _ctx())
+    assert [finding.line for finding in findings] == [2, 5]
+
+
+def test_colour_parts_are_plain_only_when_unpacked_together() -> None:
+    """Accept `r, g, b` in one assignment and later in that function, but report the same letters on their own.
+
+    Returns:
+        None after checking the reported names of each function.
+    """
+    src = "def f(colour):\n    r, g, b, a = colour\n    r = r / a\ndef g(pair):\n    r, g = pair\n    b = 1\n"
+    findings = ShortVariableRule().analyse(_unit(src), _ctx())
+    assert [(finding.symbol, finding.line) for finding in findings] == [("r", 5), ("g", 5), ("b", 6)]

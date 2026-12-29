@@ -18,7 +18,7 @@ gruff-py is heuristic static analysis. It complements `ruff`, `mypy`, `pytest`, 
 
 | Field | Value |
 | --- | --- |
-| Release line | `0.8.0` |
+| Release line | `0.9.0` |
 | Runtime | Python `3.11+` |
 | Package | `gruff-py` |
 | Import package | `gruffpy` with `py.typed` |
@@ -26,7 +26,7 @@ gruff-py is heuristic static analysis. It complements `ruff`, `mypy`, `pytest`, 
 | Rule catalogue | Generated from `RuleRegistry.defaults()`; see [Rules](https://github.com/blundergoat/gruff-py/blob/main/docs/rules.md) |
 | Primary config | `.gruff-py.yaml`; `[tool.gruff-py]` in `pyproject.toml` is also supported |
 | Analysis schema | `gruff.analysis.v3` |
-| Baseline schema | `gruff.baseline.v3`; `gruff-py.baseline.v1` and `gruff.baseline.v1` fail closed with a migration command |
+| Baseline schema | `gruff.baseline.v4` for new saves, `gruff.baseline.v3` for older input; `gruff-py.baseline.v1` and `gruff.baseline.v1` fail closed with a migration command |
 | Severity gate | `--fail-on` with `none`, `advisory`, `warning`, `error`; project default via `failOn:` in `.gruff-py.yaml` / `pyproject.toml` |
 | Dashboard | `127.0.0.1:8765` by default |
 
@@ -71,11 +71,17 @@ uv run gruff-py analyse src/ --fail-on none
 # Gate on warning and error findings.
 uv run gruff-py analyse src/ --fail-on warning
 
+# Check your unstaged edits. If git fails, the command fails too, instead of passing on an empty patch.
+(set -o pipefail; git diff | uv run gruff-py analyse --diff - --fail-on warning)
+
+# Check a coding agent's edits. Low-confidence findings are reported but do not fail the check.
+uv run gruff-py hook --diff working-tree --fail-on warning --min-confidence medium .
+
 # Emit SARIF for code scanning.
 uv run gruff-py analyse src/ --format sarif --fail-on none > gruff.sarif
 
 # Generate a fresh-start baseline.
-uv run gruff-py analyse src/ --generate-baseline --fail-on none
+uv run gruff-py analyse src/ --generate-baseline
 
 # Start the local dashboard.
 uv run gruff-py dashboard src/ --report-interactive
@@ -87,7 +93,7 @@ Open `http://127.0.0.1:8765/` for the dashboard.
 
 | Command | Purpose |
 | --- | --- |
-| `init` | Write a default `.gruff-py.yaml` to the current directory. |
+| `init` | Write a compact [`.gruff-py.yaml`](docs/configuration.md) that inherits rule defaults. |
 | `analyse [paths...]` | Run the analyser and print findings. |
 | `summary [paths...]` | Print compact score, pillar, rule, and file summaries. |
 | `report [paths...]` | Render an HTML or JSON report to stdout or `--output`. |
@@ -101,7 +107,7 @@ Open `http://127.0.0.1:8765/` for the dashboard.
 
 Global options mirror the broader gruff CLI surface: `--silent`, `--quiet`, `--version`, `--ansi` / `--no-ansi`, `--no-interaction`, and `--verbose`.
 
-On `analyse` and `report`, `--profile default` keeps the configured rules and score, just like omitting the flag. `--profile security` enables security and sensitive-data rules even when project settings disable them. CLI filters then narrow the selection. Only pillars with active rules count toward the grade. The command exits with code `2` if the filters remove every rule or `--include-rule` names a rule outside the profile. Don't save your usual baseline with `--profile security` or `--include-rule`. The save replaces the whole file with only what that run found, so every other review is lost. Use a separate file name instead.
+On `analyse` and `report`, `--profile default` keeps the configured rules and score, just like omitting the flag. `--profile security` enables security and sensitive-data rules even when project settings disable them. CLI filters then narrow the selection. Only pillars with active rules count toward the grade. The command exits with code `2` if the filters remove every rule or `--include-rule` names a rule outside the profile. If a filtered save would discard unchecked reviews, it exits `2` and preserves the baseline. Use a separate filename for the filtered scan, or pass `--force` to discard those reviews.
 
 ## Output Formats
 
@@ -120,6 +126,8 @@ In the JSON analysis report, `paths.extensions.py.paths.scanned` lists the proje
 | `sarif` | SARIF 2.1.0 for code scanning. |
 
 `report --format <fmt>` accepts `html` and `json`.
+
+Both `analyse` and `summary` use the project’s `gruff-baseline.json`. To see reviewed findings, run `gruff-py summary --no-baseline .`. To use another file, run `gruff-py summary --baseline reviews.json .`.
 
 ## Exit Codes
 
@@ -198,7 +206,7 @@ See [Configuration](https://github.com/blundergoat/gruff-py/blob/main/docs/confi
 uv run python -m gruffpy.command.rule_docs --check docs/rules.md
 ```
 
-The schema reserves `coupling`, `architecture` and `mutation`. None has built-in rules in `0.8.0`.
+The schema reserves `coupling`, `architecture` and `mutation`. None has built-in rules in `0.9.0`.
 
 `modernisation` and `maintainability` also have no built-in rules.
 Under the default profile, both score 100 and count toward the composite whenever the scan evaluates at least one file.
@@ -210,10 +218,16 @@ Baselines suppress reviewed findings by a line-free identity and a count, so an 
 that shifts line numbers does not re-open reviewed debt:
 
 ```bash
-uv run gruff-py analyse src/ --generate-baseline --fail-on none
+uv run gruff-py analyse src/ --generate-baseline
 uv run gruff-py analyse src/ --baseline gruff-baseline.json --fail-on warning
 uv run gruff-py analyse src/ --no-baseline --fail-on none
 ```
+
+Run `analyse . --generate-baseline` to save `gruff-baseline.json` at the project root. The next scan loads it automatically. In a folder shared with another Gruff tool, use a separate filename for each tool. For example, save with `--generate-baseline gruff-py-baseline.json` and load with `--baseline gruff-py-baseline.json`. Both paths start in the directory where you run the command.
+
+The receipt counts accepted occurrences. Sensitive findings and findings whose symbol contains `#` stay visible and count towards the exit status. Only these unsaved findings can trip `--fail-on` during a successful save.
+
+A narrower scan that would drop unchecked reviews exits `2` and leaves the file unchanged. Rerun the original scan or use `--force` if you intend to discard those reviews. Changed-line scans cannot save a baseline, even with `--force`.
 
 Changed-code scans are changed-region aware: a finding is kept when its location
 or enclosing function/class overlaps the changed hunk. JSON output reports the
@@ -256,7 +270,7 @@ Default scans are local source inspections. `gruff-py` parses Python source and 
 
 ## Stability Contract
 
-Through the `0.x` line, rule IDs, finding fingerprints, baseline identity, `gruff.analysis.v3`, `gruff.summary.v3`, `gruff.baseline.v3`, `gruff-py.hotspot.v1`, `gruff.hook.v2`, SARIF rendering, and CLI exit semantics are compatibility-sensitive. Before `1.0`, a minor bump (such as `0.5.x` to `0.6.0`) may break them; every break carries a `BREAKING:` marker and a migration path in [`CHANGELOG.md`](https://github.com/blundergoat/gruff-py/blob/main/CHANGELOG.md), and [`UPGRADING.md`](https://github.com/blundergoat/gruff-py/blob/main/UPGRADING.md) explains how to migrate or pin back.
+Through the `0.x` line, rule IDs, finding fingerprints, baseline identity, `gruff.analysis.v3`, `gruff.summary.v3`, `gruff.baseline.v4`, `gruff-py.hotspot.v1`, `gruff.hook.v2`, SARIF rendering, and CLI exit semantics are compatibility-sensitive. Before `1.0`, a minor bump (such as `0.5.x` to `0.6.0`) may break them; every break carries a `BREAKING:` marker and a migration path in [`CHANGELOG.md`](https://github.com/blundergoat/gruff-py/blob/main/CHANGELOG.md), and [`UPGRADING.md`](https://github.com/blundergoat/gruff-py/blob/main/UPGRADING.md) explains how to migrate or pin back.
 
 ## How It Compares
 

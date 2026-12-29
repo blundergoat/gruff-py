@@ -64,15 +64,50 @@ class ParsedDocstring:
     style: DocstringStyle
 
 
+# In the library's own order, because the first style wins a tie.
 _STYLE_MAP: dict[_dp.DocstringStyle, DocstringStyle] = {
+    _dp.DocstringStyle.REST: DocstringStyle.SPHINX,
     _dp.DocstringStyle.GOOGLE: DocstringStyle.GOOGLE,
     _dp.DocstringStyle.NUMPYDOC: DocstringStyle.NUMPY,
-    _dp.DocstringStyle.REST: DocstringStyle.SPHINX,
     _dp.DocstringStyle.EPYDOC: DocstringStyle.SPHINX,
 }
 
 # ReST's parser splits inline types on whitespace. Its separate :type field retains the original spelling.
-_TYPED_SPHINX_PARAM = re.compile(r"^:param[ \t]+([^:\n]+?)[ \t]+((?:\\?\*){0,2}[^\W\d]\w*):", re.MULTILINE)
+# The type is matched word by word, so a long run of spaces cannot slow the search down.
+_TYPED_SPHINX_PARAM = re.compile(r"^:param[ \t]+([^: \t\n]+(?:[ \t]+[^: \t\n]+)*?)[ \t]+((?:\\?\*){0,2}[^\W\d]\w*):", re.MULTILINE)
+
+
+def _plain_param_name(name: str) -> str:
+    """Strip the docstring markup around a parameter name so it can match the signature.
+
+    Args:
+        name: Name as docstring_parser reads it, such as ``class\\_``, ``* compiler``, ``as_uuid=True`` or ``payload(dict)``.
+
+    Returns:
+        The name without its list bullet, backslash escapes, default value, type or backticks.
+        Empty for prose the parser took for an entry, such as ``See https``, because it is not a Python name.
+    """
+    bare = re.sub(r"^[*+\-\u2022]\s+", "", name.strip()).replace("\\", "")
+    bare = re.split(r"[=(]", bare, maxsplit=1)[0].strip().strip("`")
+    return bare if bare.lstrip("*").isidentifier() else ""
+
+
+def _parse_any_style(text: str) -> _dp.Docstring | None:
+    """Parse with each style and keep the result that found the most parameters, results and exceptions.
+
+    docstring_parser's own choice counts every field, so a prose line that opens with ``:class:`` can win over an ``Args:`` section.
+
+    Args:
+        text: Docstring text to parse.
+
+    Returns:
+        The best parse, the first one on a tie, or None when every style rejects the text.
+    """
+    parses: list[_dp.Docstring] = []
+    for style in _STYLE_MAP:
+        with suppress(_dp.ParseError):
+            parses.append(_dp.parse(text, style=style))
+    return max(parses, key=lambda raw: (len(raw.params) + len(raw.raises) + len(raw.many_returns), len(raw.meta)), default=None)
 
 
 def parse_docstring(text: str) -> ParsedDocstring | None:
@@ -89,9 +124,8 @@ def parse_docstring(text: str) -> ParsedDocstring | None:
     """
     if not text or not text.strip():
         return None
-    try:
-        raw = _dp.parse(text)
-    except _dp.ParseError:
+    raw = _parse_any_style(text)
+    if raw is None:
         return None
 
     if not raw.meta and ":param" in text:
@@ -105,14 +139,12 @@ def parse_docstring(text: str) -> ParsedDocstring | None:
 
     parameters: list[DocstringField] = []
     for param in raw.params:
-        names = [param.arg_name]
-        if style is DocstringStyle.NUMPY and "," in param.arg_name:
-            group = [name.strip() for name in param.arg_name.split(",")]
-            if all(name.isidentifier() for name in group):
-                names = group
-        elif raw.style is _dp.DocstringStyle.REST:
-            names = [param.arg_name.replace(r"\*", "*").lstrip("*")]
-        parameters.extend(DocstringField(name, param.type_name, param.description) for name in names)
+        # One entry can describe several parameters, as in ``x, y: Offsets``.
+        names = [_plain_param_name(name) for name in param.arg_name.split(",")]
+        if raw.style is _dp.DocstringStyle.REST:
+            names = [name.lstrip("*") for name in names]
+        if all(names):
+            parameters.extend(DocstringField(name, param.type_name, param.description) for name in names)
     returns: DocstringField | None = None
     if raw.returns is not None:
         returns = DocstringField(

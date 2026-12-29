@@ -17,7 +17,6 @@ from gruffpy.finding.pillar import Pillar
 from gruffpy.finding.rule_tier import RuleTier
 from gruffpy.finding.severity import Severity
 from gruffpy.parser.analysis_unit import AnalysisUnit
-from gruffpy.parser.node_index import walk_nodes
 from gruffpy.rule.context import RuleContext
 from gruffpy.rule.definition import RuleDefinition
 from gruffpy.rule.rule import Rule
@@ -26,11 +25,18 @@ from gruffpy.rule.security._security_metadata import finding_security_metadata
 from gruffpy.rule.security._security_node_helper import (
     call_keyword,
     call_target_name,
+    calls_to,
+    feeds_security_name,
     has_security_smell,
+    scopes_with_imports,
 )
 
 _WEAK_ALGORITHMS: frozenset[str] = frozenset({"md5", "sha1"})
 _FAST_PASSWORD_HASH_ALGORITHMS: frozenset[str] = frozenset({"sha256", "sha512"})
+# A bare name counts as well, for a file that reaches hashlib through its own module.
+_HASH_TARGETS: frozenset[str] = frozenset(
+    {"hashlib.new"} | {f"{prefix}{name}" for prefix in ("hashlib.", "") for name in _WEAK_ALGORITHMS | _FAST_PASSWORD_HASH_ALGORITHMS}
+)
 _SOURCE_NEEDLES: tuple[str, ...] = ("hashlib", "md5", "sha1", "sha256", "sha512")
 _PASSWORD_HASH_TOKENS: frozenset[str] = frozenset({"password", "passwd", "passphrase"})
 _FRESH_RANDOM_BYTE_SOURCES: frozenset[str] = frozenset({"os.urandom", "secrets.token_bytes", "secrets.token_hex", "secrets.token_urlsafe"})
@@ -79,52 +85,59 @@ class WeakCryptoRule(Rule):
         definition = self.definition()
         findings: list[Finding] = []
         skipped_calls = skipped_digest_calls(unit.tree)
-        for node in walk_nodes(unit.tree):
-            candidate = _weak_crypto_call(node)
-            if candidate is None:
-                continue
-            call, algorithm, source_label = candidate
-            if call in skipped_calls:
-                continue
-            findings.append(_finding_for_call(definition, unit.file.display_path, call, algorithm, source_label))
+        for _, nodes, aliases in scopes_with_imports(unit.tree):
+            for call, target in calls_to(_HASH_TARGETS, nodes, aliases):
+                algorithm = _hash_algorithm(call, target)
+                source_label = _weak_hash_source(call, algorithm)
+                if source_label is not None and call not in skipped_calls:
+                    findings.append(_finding_for_call(definition, unit.file.display_path, call, algorithm, source_label))
         return findings
 
 
-def _weak_crypto_call(node: ast.AST) -> tuple[ast.Call, str, str] | None:
-    """Identify weak or fast hash calls that meet the rule's security-context heuristics.
+def _hash_algorithm(call: ast.Call, target: str) -> str:
+    """Name the algorithm a hash call uses.
 
     Args:
-        node: Parsed user syntax; non-call nodes cannot become hash findings.
+        call: Call to a hash constructor.
+        target: Dotted name of that constructor.
 
     Returns:
-        Call, algorithm, and source label, or None when the call is outside the detection scope or explicitly exempted.
+        Lowercase name such as ``md5``, read from the first argument of ``hashlib.new("md5")``. Empty when that argument is not a literal string.
     """
-    if not isinstance(node, ast.Call):
-        return None
-    call_target = call_target_name(node)
-    # Dynamic targets have no stable algorithm name for a high-confidence finding.
-    if call_target is None:
-        return None
-    weak_algorithm = _weak_algorithm(call_target)
+    if target != "hashlib.new":
+        return target.rsplit(".", 1)[-1]
+    name = call.args[0] if call.args else call_keyword(call, "name")
+    return name.value.lower() if isinstance(name, ast.Constant) and isinstance(name.value, str) else ""
+
+
+def _weak_hash_source(call: ast.Call, algorithm: str) -> str | None:
+    """Decide whether a hash call meets the rule's security-context heuristics.
+
+    Args:
+        call: Hash call with parent links.
+        algorithm: Lowercase algorithm name.
+
+    Returns:
+        Source label for the finding, or None when the call is outside the detection scope or explicitly exempted.
+    """
     # MD5/SHA1 have the standard-library opt-out; no other candidate uses it.
-    if weak_algorithm is not None:
-        parent = getattr(node, "parent", None)
+    if algorithm in _WEAK_ALGORITHMS:
+        parent = getattr(call, "parent", None)
         # Reading an empty constructor's digest size does not hash security material.
-        if not node.args and not node.keywords and isinstance(parent, ast.Attribute) and parent.attr == "digest_size":
+        if not call.args and not call.keywords and isinstance(parent, ast.Attribute) and parent.attr == "digest_size":
             return None
         # A literal False tells the user-facing rule this hash is intentionally non-security.
-        if _has_literal_usedforsecurity_opt_out(node):
+        if _has_literal_usedforsecurity_opt_out(call):
             return None
-        if not _has_security_context_smell(node):
+        if not _has_security_context_smell(call):
             return None
         # Another digest adds no entropy to a nonce whose unpredictability comes from fresh random bytes.
-        if _hashes_fresh_random_bytes(node) and not _has_password_hashing_context_smell(node):
+        if _hashes_fresh_random_bytes(call) and not _has_password_hashing_context_smell(call):
             return None
-        return node, weak_algorithm, "security-sensitive-material"
-    fast_password_algorithm = _fast_password_hash_algorithm(call_target)
-    if fast_password_algorithm is None or not _has_password_hashing_context_smell(node):
-        return None
-    return node, fast_password_algorithm, "password-material"
+        return "security-sensitive-material"
+    if algorithm in _FAST_PASSWORD_HASH_ALGORITHMS and _has_password_hashing_context_smell(call):
+        return "password-material"
+    return None
 
 
 def _has_literal_usedforsecurity_opt_out(hash_call: ast.Call) -> bool:
@@ -308,9 +321,14 @@ def _finding_for_call(
         if password_hashing
         else ("Use ``hashlib.sha256``/``sha512`` for content hashing or ``hashlib.scrypt`` / ``argon2`` / ``bcrypt`` for password storage.")
     )
+    problem = (
+        "hashes a password with a fast algorithm - use a password-hashing KDF"
+        if password_hashing
+        else "used in a security-smelling context - prefer SHA-256+ or a password-hashing KDF"
+    )
     return Finding(
         rule_id=definition.id,
-        message=(f"`hashlib.{algorithm}` used in a security-smelling context - prefer SHA-256+ or a password-hashing KDF."),
+        message=f"`hashlib.{algorithm}` {problem}.",
         file_path=file_path,
         line=call.lineno,
         severity=definition.default_severity,
@@ -331,39 +349,6 @@ def _finding_for_call(
     )
 
 
-def _weak_algorithm(target: str) -> str | None:
-    """Recognize the bare and hashlib-qualified spellings of MD5 and SHA1.
-
-    Args:
-        target: Dotted or bare call-target spelling to compare with the weak-hash names.
-
-    Returns:
-        The matched weak algorithm name, or None when the spelling is not recognized.
-    """
-    if target in {"hashlib.md5", "hashlib.sha1"}:
-        return target.split(".")[-1]
-    if target in _WEAK_ALGORITHMS:
-        # A hash imported by its original name from hashlib can be called without the module prefix.
-        return target
-    return None
-
-
-def _fast_password_hash_algorithm(target: str) -> str | None:
-    """Recognize bare or hashlib-qualified SHA-256 and SHA-512 calls for the password-hashing check.
-
-    Args:
-        target: Dotted or bare call-target spelling to compare with the fast password-hash names.
-
-    Returns:
-        The matched fast hash algorithm name, or None when the spelling is not recognized.
-    """
-    if target in {"hashlib.sha256", "hashlib.sha512"}:
-        return target.split(".")[-1]
-    if target in _FAST_PASSWORD_HASH_ALGORITHMS:
-        return target
-    return None
-
-
 def _has_security_context_smell(call: ast.Call) -> bool:
     """Find security-smelling names in positional arguments or the nearest relevant parent.
 
@@ -373,7 +358,7 @@ def _has_security_context_smell(call: ast.Call) -> bool:
     Returns:
         True when an argument name or the first enclosing plain assignment or function matches the security-name heuristic.
     """
-    return _has_security_smelling_argument(call) or _has_security_smelling_parent(call)
+    return _has_security_smelling_argument(call) or feeds_security_name(call)
 
 
 def _has_security_smelling_argument(call: ast.Call) -> bool:
@@ -441,39 +426,6 @@ def _has_password_hashing_parent(call: ast.Call) -> bool:
             return bool(_has_password_hashing_smell(parent.name))
         parent = getattr(parent, "parent", None)
     return False
-
-
-def _has_security_smelling_parent(call: ast.Call) -> bool:
-    """Check the nearest enclosing plain assignment or function for a security-smelling name.
-
-    Stop at the first plain assignment or function even when its names do not match; other enclosing node types are skipped.
-
-    Args:
-        call: Call with optional parent links to traverse toward enclosing syntax.
-
-    Returns:
-        The first plain assignment or function's name-test result, or False when no such parent is found.
-    """
-    parent = getattr(call, "parent", None)
-    while parent is not None:
-        if isinstance(parent, ast.Assign):
-            return _has_security_smelling_target(parent.targets)
-        if isinstance(parent, ast.FunctionDef | ast.AsyncFunctionDef):
-            return bool(has_security_smell(parent.name))
-        parent = getattr(parent, "parent", None)
-    return False
-
-
-def _has_security_smelling_target(targets: list[ast.expr]) -> bool:
-    """Check direct assignment names and attribute leaves for security-related text.
-
-    Args:
-        targets: Assignment target expressions to inspect without unpacking tuple or list targets.
-
-    Returns:
-        True when any supported target name matches the security-name heuristic.
-    """
-    return any(name is not None and has_security_smell(name) for target in targets for name in [_target_security_name(target)])
 
 
 def _has_password_hashing_target(targets: list[ast.expr]) -> bool:

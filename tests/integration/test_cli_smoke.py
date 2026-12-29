@@ -6,6 +6,7 @@ The smoke suite protects every command's parsing, diagnostics, and report shape.
 Dashboard launch tests replace the blocking HTTP server while preserving the startup messages and validation a terminal user sees.
 """
 
+import hashlib
 import json
 import os
 import re
@@ -54,6 +55,10 @@ _EXPECTED_GLOBAL_OPTIONS = (
 )
 _GIT = shutil.which("git")
 _DASHBOARD_COMPAT_HELP_PHRASE = "accepted for cross-port compatibility; not implemented in gruff-py"
+_WIDE, _SHORT = "size.parameter-count", "naming.short-variable"
+_UNUSED = "dead-code.unused-private-attribute"
+_V3_VARIABLES_FIRST = [(_SHORT, "g#1"), (_SHORT, "g#2"), (_WIDE, "g#3"), (_WIDE, "other#1")]
+"""Reviews v3 saved for two variables named ``g`` above a wide function ``g``, plus one review nothing else can take."""
 
 
 @pytest.mark.parametrize("command", ["analyse", "report"])
@@ -1207,7 +1212,7 @@ def test_cli_init_writes_default_config(tmp_path: Path, monkeypatch: pytest.Monk
 
 
 def test_cli_init_help_describes_canonical_regeneration_boundary() -> None:
-    """Check that init help includes the phrases 'all supported settings' and 'comments and formatting may change'.
+    """Check the regeneration notice covers omitted defaults and formatting changes.
 
     Returns:
         None. Checks the help command's exit status and wording.
@@ -1216,8 +1221,8 @@ def test_cli_init_help_describes_canonical_regeneration_boundary() -> None:
     user_visible_help = " ".join(result.output.split())
 
     assert result.exit_code == 0, result.output
-    assert "all supported settings" in user_visible_help
-    assert "comments and formatting may change" in user_visible_help
+    assert "list removed defaults" in user_visible_help
+    assert "Comments and formatting may change" in user_visible_help
 
 
 def test_cli_init_default_config_content(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1711,7 +1716,7 @@ def test_cli_baseline_flag_writes_the_json_file_named_next(tmp_path: Path, monke
 
     assert result.exit_code == 0, result.output
     assert json.loads(result.stdout)["run"]["inputs"] == ["."]
-    assert json.loads((tmp_path / "reviewed-baseline.json").read_text())["schemaVersion"] == "gruff.baseline.v3"
+    assert json.loads((tmp_path / "reviewed-baseline.json").read_text())["schemaVersion"] == "gruff.baseline.v4"
     assert not (tmp_path / "gruff-baseline.json").exists()
 
 
@@ -1859,8 +1864,183 @@ def test_cli_analyse_refuses_a_retired_rule_id_in_any_rule_flag(tmp_path: Path, 
     assert [(row["type"], row["message"]) for row in diagnostics] == [("config-error", f"Unknown {kind} rule IDs: test-quality.mystery-guest.")]
 
 
+def _shared_name_source(variable: str, layout: str = "variables, g, other") -> str:
+    """Write a module whose two local variables can share the name of one of its two wide functions.
+
+    Args:
+        variable: Name of both variables; ``g`` is also a function, and too short for a variable.
+        layout: Order of the parts. A repeated ``g`` is defined again.
+
+    Returns:
+        Source in which only the parameter counts of ``g`` and ``other``, and variables named ``g``, are reported.
+    """
+    names = [f"item_{letter}" for letter in "abcdefghijk"]
+    parameters = ", ".join(f"{name}: int" for name in names)
+    described = "\n".join(f"        {name}: One of the numbers to add." for name in names)
+    parts = {
+        name: f'\n\ndef {name}({parameters}) -> int:\n    """Add the numbers.\n\n    Args:\n{described}\n\n    Returns:\n        The sum.\n    """\n'
+        f"    return {body}\n"
+        for name, body in (("g", " + ".join(names)), ("other", f"g({', '.join(names)})"))
+    }
+    parts["variables"] = "".join(
+        f'\n\ndef {name}() -> int:\n    """Return a number.\n\n    Returns:\n        The number.\n    """\n'
+        f"    {variable} = {value}\n    return {variable}\n"
+        for name, value in (("total", 3), ("count", 4))
+    )
+    return '"""Hold two variables and two wide functions."""\n' + "".join(parts[part] for part in layout.split(", "))
+
+
+def _write_v3_baseline(path: Path, rows: list[tuple[str, str]]) -> bytes:
+    """Save reviews of ``sample.py`` in the format gruff-py 0.8 wrote.
+
+    Args:
+        path: New baseline file.
+        rows: Rule and subject of each review.
+
+    Returns:
+        The bytes written.
+    """
+    occurrences = [
+        {"identity": hashlib.sha256("\0".join(("py", rule, "sample.py", subject)).encode()).hexdigest()[:16], "count": 1}
+        | {"ruleId": rule, "path": "sample.py", "subject": subject}
+        for rule, subject in rows
+    ]
+    path.write_text(json.dumps({"schemaVersion": "gruff.baseline.v3", "toolLanguage": "py", "occurrences": occurrences}))
+    return path.read_bytes()
+
+
+def _analyse_with_baseline(baseline: str) -> dict[str, Any]:
+    """Scan the current folder against a saved baseline.
+
+    Args:
+        baseline: Baseline file, relative to the current folder.
+
+    Returns:
+        The JSON report.
+    """
+    result = CliRunner().invoke(main, ["analyse", "--no-config", "--fail-on", "none", "--format", "json", "--baseline", baseline, "."])
+    assert result.exit_code == 0, result.output
+    return cast(dict[str, Any], json.loads(result.stdout))
+
+
+def test_cli_fixing_a_variable_keeps_the_review_of_its_namesake(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep a function's review after two variables with its name, declared above it, are renamed.
+    The function used to take a variable's number, so its reviewed warning came back as new.
+
+    Args:
+        tmp_path: Project holding the module and its saved reviews.
+        monkeypatch: Changes to the fixture project.
+
+    Returns:
+        None. Checks that nothing is reported before or after, and that only the two variables count as resolved.
+    """
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "README.md").write_text("# Sample\n")
+    (tmp_path / "sample.py").write_text(_shared_name_source("g"))
+    saved = CliRunner().invoke(main, ["analyse", "--no-config", "--fail-on", "none", "--generate-baseline=saved.json", "."])
+    assert saved.exit_code == 0, saved.output
+    before = _analyse_with_baseline("saved.json")
+    (tmp_path / "sample.py").write_text(_shared_name_source("amount"))
+    after = _analyse_with_baseline("saved.json")
+
+    assert (before["findings"], after["findings"]) == ([], [])
+    assert after["baseline"]["resolvedFindings"] == 2
+
+
+@pytest.mark.parametrize(
+    ("source", "rows", "shown", "uncertain", "is_hook_noticed"),
+    [
+        (_shared_name_source("g"), _V3_VARIABLES_FIRST, 3, 3, True),
+        (_shared_name_source("amount"), _V3_VARIABLES_FIRST, 1, 3, True),
+        (_shared_name_source("amount", "variables, g, g, other"), [(_SHORT, "g#1"), (_WIDE, "g#2"), (_WIDE, "other#1")], 2, 2, True),
+        (_shared_name_source("amount", "variables, g, g, other"), [(_UNUSED, "g#1"), (_WIDE, "g#2"), (_WIDE, "other#1")], 2, 2, True),
+        (_shared_name_source("g", "g, variables, other"), [(_SHORT, "g#1"), (_WIDE, "other#1")], 3, 1, True),
+        (_shared_name_source("amount"), [(_WIDE, "g#1"), (_SHORT, "g#2"), (_WIDE, "other#1")], 0, 0, False),
+        (_shared_name_source("amount"), [(_WIDE, "g#1"), (_WIDE, "other#1")], 0, 0, False),
+    ],
+    ids=[
+        "the-variables-still-warn",
+        "the-variables-were-fixed",
+        "a-second-function-was-clean-then",
+        "an-unused-attribute-was-warned-then",
+        "the-function-was-clean-then",
+        "the-variable-came-after",
+        "no-variable-was-ever-warned",
+    ],
+)
+def test_cli_v3_review_of_a_shared_name_needs_checking_again(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    source: str,
+    rows: list[tuple[str, str]],
+    shown: int,
+    uncertain: int,
+    is_hook_noticed: bool,
+) -> None:
+    """Show a v3 review again when a variable came before the function with its name, and keep applying every other review.
+
+    Args:
+        tmp_path: Project holding the module and its v3 reviews.
+        monkeypatch: Changes to the fixture project.
+        source: The module now.
+        rows: Rule and subject of each saved review.
+        shown: Findings the scan must still show.
+        uncertain: Reviews the notice must count; none of them may count as resolved.
+        is_hook_noticed: Whether a finding in the edit could be the one an uncertain review was about.
+
+    Returns:
+        None. Checks the report, and that a hook names the format it read and only mentions the reviews of the lines it was given.
+    """
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "README.md").write_text("# Sample\n")
+    (tmp_path / "sample.py").write_text(source)
+    _write_v3_baseline(tmp_path / "saved.json", rows)
+    report = _analyse_with_baseline("saved.json")
+
+    assert len(report["findings"]) == shown
+    if uncertain:
+        assert report["baseline"]["resolvedFindings"] == 0
+    notices = [item["message"] for item in report["diagnostics"] if item["type"] == "baseline-review-required"]
+    assert [f"declaration ownership for {uncertain} Python v3 review(s)" in message for message in notices] == [True] * bool(uncertain)
+
+    for ranges, is_noticed in (("1-99", is_hook_noticed), ("1-1", False)):
+        hook = CliRunner().invoke(main, ["hook", "--no-config", "--baseline", "saved.json", "--changed-ranges", ranges, "sample.py"])
+        payload = json.loads(hook.stdout)
+        assert payload["run"]["baseline"]["schemaVersion"] == "gruff.baseline.v3"
+        assert any(item["type"] == "baseline-review-required" for item in payload["diagnostics"]) == is_noticed
+
+
+@pytest.mark.parametrize("name", ["gruff-baseline.json", "reviewed.json"])
+def test_cli_never_replaces_its_v3_baseline(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str) -> None:
+    """Refuse to save over gruff-py's own v3 file, directly or through a link, and even with --force.
+    Version 0.8 cannot read v4, so replacing the file would take away what a user would go back to.
+
+    Args:
+        tmp_path: Project holding the v3 file.
+        monkeypatch: Changes to the fixture project.
+        name: File name of the v3 baseline, either the default or one the user chose.
+
+    Returns:
+        None. Checks the refusal and the kept bytes, then that a separate file is written as v4.
+    """
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "sample.py").write_text("value = 1\n")
+    kept = _write_v3_baseline(tmp_path / name, [(_WIDE, "g#1")])
+    (tmp_path / "link.json").symlink_to(name)
+    save = ["analyse", "--no-config", "--no-baseline", "--fail-on", "none", "--force"]
+    for destination in (name, "link.json"):
+        refused = CliRunner().invoke(main, [*save, f"--generate-baseline={destination}", "."])
+        assert refused.exit_code == 2, refused.output
+        assert "Keep the Python v3 baseline for rollback" in refused.output
+    written = CliRunner().invoke(main, [*save, "--generate-baseline=separate.json", "."])
+
+    assert (tmp_path / name).read_bytes() == kept
+    assert written.exit_code == 0, written.output
+    assert json.loads((tmp_path / "separate.json").read_text())["schemaVersion"] == "gruff.baseline.v4"
+
+
 def test_cli_analyse_generate_baseline_writes_default_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Write a v3 baseline that counts every reported finding, and report a generated, unapplied default baseline with zero movement.
+    """Write a v4 baseline that counts every reported finding, and report a generated, unapplied default baseline with zero movement.
 
     Args:
         tmp_path: Project root that receives the sample module and the default baseline.
@@ -1874,7 +2054,7 @@ def test_cli_analyse_generate_baseline_writes_default_file(tmp_path: Path, monke
     generated_payload = _generate_default_baseline(tmp_path)
     baseline_payload = json.loads((tmp_path / "gruff-baseline.json").read_text())
 
-    assert baseline_payload["schemaVersion"] == "gruff.baseline.v3"
+    assert baseline_payload["schemaVersion"] == "gruff.baseline.v4"
     assert baseline_payload["toolLanguage"] == "py"
     # A row can account for several findings, so compare occurrence counts with the report total.
     assert sum(row["count"] for row in baseline_payload["occurrences"]) == len(generated_payload["findings"])
@@ -2656,7 +2836,7 @@ def test_cli_analyse_text_emits_volume_hint_when_findings_reach_threshold(tmp_pa
 
     assert result.exit_code == 0, result.output
     assert "Hint:" in result.output
-    assert "summary --group-by=rule" in result.output
+    assert "\n  gruff-py summary --group-by=rule" in result.output
 
 
 def test_cli_analyse_text_suppresses_volume_hint_when_below_threshold(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -3911,7 +4091,7 @@ def test_cli_fail_on_config_applies_when_no_flag(tmp_path: Path, monkeypatch: py
     src = tmp_path / "src"
     src.mkdir()
     # Keep the module at the same size as in test_cli_fail_on_flag_wins_over_fail_on_config so the gate inputs are comparable.
-    warning_lines = "\n".join(f"x{i} = {i}" for i in range(500)) + "\n"
+    warning_lines = "\n".join(f"value{i} = {i}" for i in range(500)) + "\n"
     (src / "warn.py").write_text(warning_lines)
     (tmp_path / ".gruff-py.yaml").write_text("schemaVersion: gruff-py.config.v0.1\nfailOn:\n  analyse: error\n")
 
@@ -3934,7 +4114,7 @@ def test_cli_fail_on_flag_wins_over_fail_on_config(tmp_path: Path, monkeypatch: 
     monkeypatch.chdir(tmp_path)
     src = tmp_path / "src"
     src.mkdir()
-    warning_lines = "\n".join(f"x{i} = {i}" for i in range(500)) + "\n"
+    warning_lines = "\n".join(f"value{i} = {i}" for i in range(500)) + "\n"
     (src / "warn.py").write_text(warning_lines)
     (tmp_path / ".gruff-py.yaml").write_text("schemaVersion: gruff-py.config.v0.1\nfailOn:\n  analyse: error\n")
 
@@ -4254,6 +4434,12 @@ def test_cli_analyse_fail_on_new_blocks_ineligible_sensitive_finding(tmp_path: P
 
     generated = CliRunner().invoke(main, ["analyse", "--no-config", "--no-baseline", "--generate-baseline", "--fail-on", "none", "src"])
     assert generated.exit_code == 0, generated.output
+
+    assert "1 sensitive" in generated.stdout
+    assert synthetic_key not in generated.output
+    saved = CliRunner().invoke(main, ["analyse", "--no-config", "--generate-baseline", "--fail-on", "none", "--fail-on-new", "src"])
+    assert saved.exit_code == 1, saved.output
+    assert synthetic_key not in saved.output
 
     gated = CliRunner().invoke(main, ["analyse", "--no-config", "--fail-on", "none", "--fail-on-new", "src"])
     assert gated.exit_code == 1, gated.output

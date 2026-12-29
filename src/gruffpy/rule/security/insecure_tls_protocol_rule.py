@@ -1,10 +1,17 @@
 """``security.insecure-tls-protocol`` - explicit downgrade to SSLv2/v3 or TLSv1/1.1.
 
-Matches ``ssl.<protocol>`` attribute references where the protocol is one of
-the deprecated constants (``PROTOCOL_SSLv2``, ``PROTOCOL_SSLv3``,
-``PROTOCOL_TLSv1``, ``PROTOCOL_TLSv1_1``, ``PROTOCOL_SSLv23``). These constants
-exist only to be passed to SSL context constructors; their appearance in
-source is always an explicit protocol choice.
+Matches references to the deprecated protocol constants, under whatever name
+they were imported:
+
+- ``ssl.PROTOCOL_SSLv2``, ``PROTOCOL_SSLv3``, ``PROTOCOL_TLSv1``,
+  ``PROTOCOL_TLSv1_1`` and ``PROTOCOL_SSLv23``
+- ``ssl.TLSVersion.SSLv3``, ``TLSv1`` and ``TLSv1_1`` as a context's
+  ``minimum_version`` or ``maximum_version``
+- pyOpenSSL's ``SSL.SSLv2_METHOD``, ``SSLv3_METHOD``, ``TLSv1_METHOD`` and
+  ``TLSv1_1_METHOD``
+
+A constant in a comparison or a translation table, as in
+``methods[ssl.PROTOCOL_TLSv1] = SSL.TLSv1_METHOD``, chooses no protocol and stays quiet.
 
 ``ssl._create_unverified_context()`` is covered by
 ``security.disabled-ssl-verification`` and intentionally not duplicated here.
@@ -18,27 +25,18 @@ from gruffpy.finding.pillar import Pillar
 from gruffpy.finding.rule_tier import RuleTier
 from gruffpy.finding.severity import Severity
 from gruffpy.parser.analysis_unit import AnalysisUnit
-from gruffpy.parser.node_index import walk_nodes
 from gruffpy.rule.context import RuleContext
 from gruffpy.rule.definition import RuleDefinition
 from gruffpy.rule.rule import Rule
 from gruffpy.rule.security._security_metadata import finding_security_metadata
+from gruffpy.rule.security._security_node_helper import dotted_name, is_string_literal, qualified_name, scopes_with_imports
 
-_INSECURE_PROTOCOL_ATTRS: frozenset[str] = frozenset(
-    {
-        "PROTOCOL_TLSv1",
-        "PROTOCOL_TLSv1_1",
-        "PROTOCOL_SSLv2",
-        "PROTOCOL_SSLv3",
-        "PROTOCOL_SSLv23",
-    }
+_INSECURE_PROTOCOLS: frozenset[str] = frozenset(
+    {f"ssl.PROTOCOL_{version}" for version in ("SSLv2", "SSLv3", "SSLv23", "TLSv1", "TLSv1_1")}
+    | {f"OpenSSL.SSL.{version}_METHOD" for version in ("SSLv2", "SSLv3", "TLSv1", "TLSv1_1")}
 )
-_SOURCE_NEEDLES: tuple[str, ...] = (
-    "PROTOCOL_TLSv1",
-    "PROTOCOL_SSLv2",
-    "PROTOCOL_SSLv3",
-    "PROTOCOL_SSLv23",
-)
+_INSECURE_VERSIONS: frozenset[str] = frozenset(f"ssl.TLSVersion.{version}" for version in ("SSLv3", "TLSv1", "TLSv1_1"))
+_SOURCE_NEEDLES: tuple[str, ...] = ("SSLv2", "SSLv3", "TLSv1")
 _REMEDIATION = (
     "Use `ssl.create_default_context()` or `ssl.PROTOCOL_TLS_CLIENT` / "
     "`ssl.PROTOCOL_TLS_SERVER`, and when a floor is required set "
@@ -72,48 +70,86 @@ class InsecureTlsProtocolRule(Rule):
         )
 
     def analyse(self, unit: AnalysisUnit, context: RuleContext) -> list[Finding]:
-        """Flag ``ssl.PROTOCOL_<weak>`` attribute references.
-
-        Only literal ssl attribute references are matched; bare imported names and module aliases are not resolved.
+        """Flag code that chooses a deprecated SSL/TLS protocol constant.
 
         Args:
             unit: Parsed source file to inspect.
             context: Rule execution context (unused - no thresholds).
 
         Returns:
-            One finding per matched attribute, or an empty list when parsing is unavailable or none match.
+            One finding per matched constant, or an empty list when parsing is unavailable or none match.
         """
         if unit.tree is None or not any(needle in unit.source for needle in _SOURCE_NEEDLES):
             return []
         definition = self.definition()
         findings: list[Finding] = []
-        for node in walk_nodes(unit.tree):
-            if not isinstance(node, ast.Attribute):
-                continue
-            if node.attr not in _INSECURE_PROTOCOL_ATTRS:
-                continue
-            if not isinstance(node.value, ast.Name) or node.value.id != "ssl":
-                continue
-            findings.append(_build_finding(definition, unit, node))
+        for _, nodes, aliases in scopes_with_imports(unit.tree):
+            for node in nodes:
+                if not isinstance(node, ast.Name | ast.Attribute):
+                    continue
+                # ``ssl.PROTOCOL_TLSv1`` names its module even in a file that gets it some other way.
+                target = qualified_name(node, aliases) or dotted_name(node)
+                if (target in _INSECURE_PROTOCOLS and not _chooses_nothing(node)) or (target in _INSECURE_VERSIONS and _sets_version_bound(node)):
+                    findings.append(_build_finding(definition, unit, node, target))
         return findings
+
+
+def _chooses_nothing(node: ast.expr) -> bool:
+    """Decide whether a constant is only compared, or is a key or value of a translation table.
+
+    Args:
+        node: Reference to a protocol constant, with parent links.
+
+    Returns:
+        True for an operand of a comparison, a lookup key, and a value stored under a key other than a string such as ``"ssl_version"``.
+    """
+    parent = getattr(node, "parent", None)
+    if isinstance(parent, ast.Tuple | ast.List | ast.Set):
+        node, parent = parent, getattr(parent, "parent", None)
+    keys: list[ast.expr | None] = []
+    if isinstance(parent, ast.Dict):
+        if node in parent.keys:
+            return True
+        keys = [key for key, value in zip(parent.keys, parent.values, strict=True) if value is node]
+    elif isinstance(parent, ast.Assign):
+        keys = [target.slice for target in parent.targets if isinstance(target, ast.Subscript)]
+    if any(key is not None and not is_string_literal(key) for key in keys):
+        return True
+    return isinstance(parent, ast.Compare) or (isinstance(parent, ast.Subscript) and parent.slice is node)
+
+
+def _sets_version_bound(node: ast.expr) -> bool:
+    """Decide whether a version constant becomes a context's lowest or highest protocol.
+
+    Args:
+        node: Reference to a ``ssl.TLSVersion`` member, with parent links.
+
+    Returns:
+        True for ``context.minimum_version = member`` and the same assignment to ``maximum_version``.
+    """
+    parent = getattr(node, "parent", None)
+    return isinstance(parent, ast.Assign) and any(
+        isinstance(target, ast.Attribute) and target.attr in ("minimum_version", "maximum_version") for target in parent.targets
+    )
 
 
 def _build_finding(
     definition: RuleDefinition,
     unit: AnalysisUnit,
-    node: ast.Attribute,
+    node: ast.expr,
+    target: str,
 ) -> Finding:
-    """Build the finding for a matched deprecated ssl protocol attribute.
+    """Build the finding for a matched deprecated protocol constant.
 
     Args:
         definition: Rule metadata supplying identity and classification.
         unit: Source unit supplying the displayed file path.
-        node: Matched attribute whose name and source range identify the protocol reference.
+        node: Matched reference supplying the source range.
+        target: Dotted name of the constant.
 
     Returns:
         A finding with the protocol target, TLS remediation and handshake metadata.
     """
-    target = f"ssl.{node.attr}"
     return Finding(
         rule_id=definition.id,
         message=f"`{target}` is a deprecated SSL/TLS protocol with known vulnerabilities.",

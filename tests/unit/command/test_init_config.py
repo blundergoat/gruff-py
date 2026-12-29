@@ -7,6 +7,7 @@ alternate-source refusal, atomic failure behavior, and the family seed.
 
 import os
 import stat
+import threading
 from pathlib import Path
 
 import pytest
@@ -19,9 +20,7 @@ from gruffpy.command.init_config import (
     render_default_config_yaml,
 )
 from gruffpy.config.analysis_config import (
-    MINIMUM_SEVERITY_BINARY_DEFAULTS,
     AnalysisConfig,
-    DeepScanBudget,
 )
 from gruffpy.config.exceptions import ConfigError
 from gruffpy.config.loader import ConfigLoader
@@ -141,12 +140,7 @@ def test_render_default_config_yaml_round_trips_through_loader(tmp_path: Path) -
     target = tmp_path / ".gruff-py.yaml"
     target.write_text(render_default_config_yaml())
 
-    defaults = (
-        AnalysisConfig.from_registry(RuleRegistry.defaults())
-        .with_ignored_path_patterns(DEFAULT_INIT_IGNORED_PATH_PATTERNS)
-        .with_minimum_severity(MINIMUM_SEVERITY_BINARY_DEFAULTS)
-        .with_deep_scan_budget(DeepScanBudget(override="config"))
-    )
+    defaults = AnalysisConfig.from_registry(RuleRegistry.defaults()).with_ignored_path_patterns(DEFAULT_INIT_IGNORED_PATH_PATTERNS)
     loader = ConfigLoader(tmp_path, defaults)
     loaded, source = loader.load()
 
@@ -154,15 +148,22 @@ def test_render_default_config_yaml_round_trips_through_loader(tmp_path: Path) -
     assert loaded == defaults
 
 
-def test_render_default_config_yaml_lists_every_registered_rule() -> None:
-    """List exactly the registered rules in the rendered config's rules section.
+def test_uncommented_starter_loads_only_the_example(tmp_path: Path) -> None:
+    """Enable the starter example in a clean project.
+
+    Args:
+        tmp_path: Directory receiving the generated config.
 
     Returns:
-        None after the assertion passes.
+        None. Checks the actual limit and severity read by the strict loader.
     """
-    document = yaml.safe_load(render_default_config_yaml())
-    registered_ids = {rule.definition().id for rule in RuleRegistry.defaults().all()}
-    assert set(document["rules"]) == registered_ids
+    text = render_default_config_yaml()
+    assert set(yaml.safe_load(text)) == {"schemaVersion", "paths", "allowlists"}
+    (tmp_path / ".gruff-py.yaml").write_text(text.replace("# rules:", "rules:").replace("\n#   ", "\n  "))
+    settings = _strict_loaded_config(tmp_path).rules["size.file-length"]
+    assert settings.severity_threshold is not None
+    assert settings.severity_threshold.threshold == 800
+    assert settings.severity_threshold.severity.value == "warning"
 
 
 def test_render_default_config_yaml_prefills_starter_ignore_patterns() -> None:
@@ -197,38 +198,24 @@ def test_render_default_config_yaml_omits_the_removed_secret_previews_key() -> N
     assert "secretPreviews" not in document["allowlists"]
 
 
-def test_render_default_config_yaml_omits_empty_threshold_and_option_dicts() -> None:
-    """Render a rule with no thresholds or options as its enabled flag alone.
+def test_force_reports_removed_fields_and_keeps_the_override(tmp_path: Path) -> None:
+    """Refresh an older generated block after editing the threshold.
+
+    Args:
+        tmp_path: Temporary project holding a valid old starter.
 
     Returns:
-        None after the assertion passes.
+        None. Checks the dropped names and the remaining threshold pair.
     """
-    document = yaml.safe_load(render_default_config_yaml())
-    bare_rule = document["rules"]["dead-code.unused-private-attribute"]
-    assert bare_rule == {"enabled": True}
-
-
-def test_render_default_config_yaml_omits_retired_markdown_rule() -> None:
-    """Keep the retired Markdown rule out of a user's generated config.
-
-    Returns:
-        None after the assertion passes.
-    """
-    document = yaml.safe_load(render_default_config_yaml())
-    assert "security.unsanitized-markdown-interpolation" not in document["rules"]
-
-
-def test_render_default_config_yaml_uses_single_threshold_and_severity() -> None:
-    """Render the cyclomatic rule with one threshold of 20 at error severity and no tiered thresholds map.
-
-    Returns:
-        None after the assertions pass.
-    """
-    document = yaml.safe_load(render_default_config_yaml())
-    cyclomatic = document["rules"]["complexity.cyclomatic"]
-    assert cyclomatic["threshold"] == 20
-    assert cyclomatic["severity"] == "error"
-    assert "thresholds" not in cyclomatic
+    path = tmp_path / ".gruff-py.yaml"
+    path.write_text(
+        "schemaVersion: gruff-py.config.v0.1\nfailOn:\n  analyse: advisory\n"
+        "rules:\n  size.file-length:\n    enabled: true\n    threshold: 77\n    severity: error\n"
+    )
+    removed: list[str] = []
+    init_config.initialise_project_config(tmp_path, force=True, removed=removed)
+    assert removed == ["failOn.analyse", "rules.size.file-length.enabled"]
+    assert yaml.safe_load(path.read_text())["rules"] == {"size.file-length": {"threshold": 77, "severity": "error"}}
 
 
 def test_existing_config_source_returns_none_for_empty_directory(tmp_path: Path) -> None:
@@ -350,18 +337,40 @@ def test_existing_config_source_reports_unreadable_pyproject(tmp_path: Path) -> 
         pyproject.chmod(stat.S_IRUSR | stat.S_IWUSR)
 
 
-def test_init_default_render_emits_canonical_three_key_block_when_no_user_input() -> None:
-    """Check all three command-specific failOn defaults in the starter YAML.
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="this system has no named pipes")
+def test_existing_config_source_skips_a_pyproject_that_is_a_pipe(tmp_path: Path) -> None:
+    """Leave a pipe alone, because reading it waits for a writer that may never come.
+
+    Args:
+        tmp_path: Project root whose pyproject.toml is a pipe.
 
     Returns:
-        None. Checks that analyse defaults to advisory and that report and dashboard default to none.
+        None. Checks that the lookup ends and finds no config source.
     """
-    document = yaml.safe_load(render_default_config_yaml())
-    assert document["failOn"] == {
-        "analyse": "advisory",
-        "report": "none",
-        "dashboard": "none",
-    }
+    os.mkfifo(tmp_path / "pyproject.toml")
+    sources: list[Path | None] = []
+    # A thread that may be left behind keeps a blocked read out of the test run.
+    reader = threading.Thread(target=lambda: sources.append(existing_config_source(tmp_path)), daemon=True)
+    reader.start()
+    reader.join(timeout=5)
+    assert sources == [None]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows has no null device file")
+def test_init_force_refuses_a_target_that_links_to_a_device(tmp_path: Path) -> None:
+    """Refuse a device instead of reading it, because that may never end. The null device stands in for an endless one.
+
+    Args:
+        tmp_path: Project root whose .gruff-py.yaml links to the null device.
+
+    Returns:
+        None. Checks that init reports the problem and keeps the link.
+    """
+    target = tmp_path / ".gruff-py.yaml"
+    target.symlink_to(os.devnull)
+    with pytest.raises(ConfigError, match="not a regular file"):
+        init_config.initialise_project_config(tmp_path, force=True)
+    assert target.is_symlink()
 
 
 def test_rendered_accepted_abbreviation_seed_matches_family_contract() -> None:

@@ -1081,3 +1081,189 @@ def test_fastapi_query_parameter_taints_arg():
     )
     findings = SsrfRule().analyse(make_unit(src), default_ctx())
     assert len(findings) == 1
+
+
+@pytest.mark.parametrize(
+    ("source", "reported"),
+    [
+        pytest.param(
+            "import re, requests\n"
+            "from flask import abort, request\n"
+            "def fetch():\n"
+            "    user = request.args['user']\n"
+            "    return requests.get(f'https://api.example.com/{user}')\n",
+            1,
+            id="unchecked",
+        ),
+        pytest.param(
+            "import re, requests\n"
+            "from flask import abort, request\n"
+            "def fetch():\n"
+            "    user = request.args['user']\n"
+            "    if not user.isalnum():\n"
+            "        abort(400)\n"
+            "    return requests.get(f'https://api.example.com/{user}')\n",
+            0,
+            id="alphanumeric",
+        ),
+        pytest.param(
+            "import re, requests\n"
+            "from flask import abort, request\n"
+            "def fetch():\n"
+            "    user = request.args['user']\n"
+            "    if user and user.isdigit():\n"
+            "        return requests.get(f'https://api.example.com/{user}')\n",
+            0,
+            id="inside-the-check",
+        ),
+        pytest.param(
+            "import re, requests\n"
+            "from flask import abort, request\n"
+            "def fetch():\n"
+            "    user = request.args['user']\n"
+            "    if re.fullmatch('[a-z]+', user) is None:\n"
+            "        abort(400)\n"
+            "    return requests.get(f'https://api.example.com/{user}')\n",
+            0,
+            id="whole-pattern",
+        ),
+        pytest.param(
+            "import re, requests\n"
+            "from flask import abort, request\n"
+            "def fetch():\n"
+            "    user = request.args['user']\n"
+            "    if not re.match('[a-z]+', user):\n"
+            "        abort(400)\n"
+            "    return requests.get(f'https://api.example.com/{user}')\n",
+            1,
+            id="start-of-pattern-only",
+        ),
+        pytest.param(
+            "import re, requests\n"
+            "from flask import abort, request\n"
+            "def fetch():\n"
+            "    user = request.args['user']\n"
+            "    if not re.fullmatch('.*[a-z]+.*', user):\n"
+            "        abort(400)\n"
+            "    return requests.get(f'https://api.example.com/{user}')\n",
+            1,
+            id="pattern-that-allows-any-text",
+        ),
+        pytest.param(
+            "import re, requests\n"
+            "from flask import abort, request\n"
+            "def fetch():\n"
+            "    user = request.args['user']\n"
+            "    if user.isalnum() or debug:\n"
+            "        return requests.get(f'https://api.example.com/{user}')\n",
+            1,
+            id="either-condition",
+        ),
+        pytest.param(
+            "import re, requests\n"
+            "from flask import abort, request\n"
+            "def fetch():\n"
+            "    user = request.args['user']\n"
+            "    for page in range(3):\n"
+            "        if not user.isalnum():\n"
+            "            continue\n"
+            "        requests.get(f'https://api.example.com/{user}/{page}')\n",
+            0,
+            id="skipped-in-a-loop",
+        ),
+        pytest.param(
+            "import re, requests\n"
+            "from flask import abort, request\n"
+            "def fetch():\n"
+            "    user = request.args['user']\n"
+            "    if not user.isalnum():\n"
+            "        abort(400)\n"
+            "    def later():\n"
+            "        user = request.args['user']\n"
+            "        return requests.get(user)\n"
+            "    return later\n",
+            1,
+            id="check-in-another-function",
+        ),
+        pytest.param(
+            "import re, requests\n"
+            "from flask import abort, request\n"
+            "def fetch():\n"
+            "    user = request.args['user']\n"
+            "    match request.method:\n"
+            "        case 'GET':\n"
+            "            url = request.args['url']\n"
+            "            return requests.get(url)\n",
+            1,
+            id="match-case",
+        ),
+        pytest.param(
+            "import re, requests\n"
+            "from flask import abort, request\n"
+            "def fetch():\n"
+            "    host = request.args['host']\n"
+            "    if host.isalnum():\n"
+            "        return requests.get(f'http://{host}/status')\n",
+            1,
+            id="letters-can-spell-localhost",
+        ),
+        pytest.param(
+            "import re, requests\n"
+            "from flask import abort, request\n"
+            "def fetch():\n"
+            "    host = request.args['host']\n"
+            "    if host in ('api.example.com', 'www.example.com'):\n"
+            "        return requests.get(f'https://{host}/status')\n",
+            0,
+            id="host-from-a-list",
+        ),
+    ],
+)
+def test_checked_value_in_a_url_stays_quiet(source, reported):
+    """Report a request value in a URL unless a check limits which characters it can hold.
+
+    Args:
+        source: Code to scan; the cases cover character checks, whole and partial patterns, and the scope of a check.
+        reported: Number of findings expected.
+
+    Returns:
+        None; assertion failures report mismatches to the test runner.
+    """
+    assert len(SsrfRule().analyse(make_unit(source), default_ctx())) == reported
+
+
+@pytest.mark.parametrize(
+    ("address", "reported"),
+    [
+        pytest.param("'http://' + host + '/status'", 1, id="sum"),
+        pytest.param("'http://' + host", 1, id="sum-that-ends-with-the-host"),
+        pytest.param("'http://{}/status'.format(host)", 1, id="format"),
+        pytest.param("'http://{1}/{0}'.format('status', host)", 1, id="format-by-number"),
+        pytest.param("'http://%s' % host", 1, id="percent"),
+        pytest.param("'https://' + host + '.example.com/status'", 0, id="sum-on-one-domain"),
+        pytest.param("'https://{}'.format(host) + '.example.com/status'", 0, id="format-on-one-domain"),
+        pytest.param("f'https://{host}' + '.example.com/status'", 0, id="f-string-on-one-domain"),
+        pytest.param("'https://%s.example.com' % host", 0, id="percent-on-one-domain"),
+        pytest.param("'https://api.example.com/' + host", 0, id="path"),
+    ],
+)
+def test_checked_host_reports_however_the_address_is_built(address, reported):
+    """Report a host of letters and digits, which can spell ``localhost``, in each way to put text together.
+
+    Args:
+        address: Expression for the address of the request.
+        reported: Number of findings expected; none when fixed text decides the domain.
+
+    Returns:
+        None; assertion failures report mismatches to the test runner.
+    """
+    source = (
+        "import requests\n"
+        "from flask import request\n"
+        "def status():\n"
+        "    host = request.args['host']\n"
+        "    if not host.isalnum():\n"
+        "        return ''\n"
+        f"    return requests.get({address})\n"
+    )
+    assert len(SsrfRule().analyse(make_unit(source), default_ctx())) == reported

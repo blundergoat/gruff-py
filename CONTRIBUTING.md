@@ -42,7 +42,7 @@ Be careful with:
 
 - `gruff.analysis.v3`
 - `gruff.summary.v3`
-- `gruff.baseline.v3`
+- `gruff.baseline.v4`
 - `gruff.hook.v2`
 - `gruff-py.hotspot.v1`
 - finding fingerprint inputs

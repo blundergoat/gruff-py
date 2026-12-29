@@ -2,12 +2,21 @@
 
 Catches:
 
-- ``requests.get/post/.../request(..., verify=False)``
-- ``ssl._create_unverified_context()``
-- ``urllib3.disable_warnings()``
+- ``verify=False`` on an HTTP call or client in a file that uses requests or
+  httpx, ``ssl=False`` or ``verify_ssl=False`` with aiohttp, and
+  ``session.verify = False`` on a requests session
+- ``ssl._create_unverified_context``, called or assigned
+- ``cert_reqs="CERT_NONE"``, and a context with both ``check_hostname = False``
+  and ``verify_mode = ssl.CERT_NONE``
+- ``urllib3.disable_warnings()``, which only hides the warnings about such requests
+
+A context that is loosened only inside an ``if`` stays quiet: it passes on a
+caller's choice, such as ``verify=False``, which is reported where it is made.
 """
 
 import ast
+import re
+from collections.abc import Mapping
 from dataclasses import dataclass
 
 from gruffpy.finding.confidence import Confidence
@@ -21,14 +30,44 @@ from gruffpy.rule.definition import RuleDefinition
 from gruffpy.rule.rule import Rule
 from gruffpy.rule.security._security_metadata import finding_security_metadata
 from gruffpy.rule.security._security_node_helper import (
+    Imports,
     call_keyword,
     call_target_name,
+    calls_to,
+    dotted_name,
     is_false_constant,
+    qualified_name,
+    scopes_with_imports,
 )
 
-_REQUESTS_METHODS: frozenset[str] = frozenset({"get", "post", "put", "delete", "patch", "head", "options", "request"})
-_SOURCE_NEEDLES: tuple[str, ...] = ("verify", "_create_unverified_context", "disable_warnings")
+# Keywords that switch certificate checks off, by HTTP client, and the calls that take them.
+_CLIENT_KEYWORDS: dict[str, tuple[str, ...]] = {"requests": ("verify",), "httpx": ("verify",), "aiohttp": ("ssl", "verify_ssl")}
+_CLIENT_CALLS: frozenset[str] = frozenset(
+    {
+        "get",
+        "post",
+        "put",
+        "delete",
+        "patch",
+        "head",
+        "options",
+        "request",
+        "stream",
+        "send",
+        "Client",
+        "AsyncClient",
+        "TCPConnector",
+    }
+)
+_Scopes = list[tuple[list[ast.AST], Imports]]
+_SESSION_FACTORIES: frozenset[str] = frozenset({"requests.Session", "requests.session", "requests.sessions.Session"})
+_CLIENT_FACTORIES: frozenset[str] = _SESSION_FACTORIES | {"httpx.Client", "httpx.AsyncClient", "aiohttp.ClientSession"}
+# Every way to switch the checks off writes one of these. Words such as "ssl" alone are too common to search a file for.
+_SIGNS = re.compile(r"\b(?:verify|verify_ssl|ssl|cert_reqs)\s*=|_create_unverified_context|CERT_NONE|disable_warnings")
+# Receivers whose type the file does not show: a parameter called ``session`` is taken at its word.
+_CLIENT_NAME = re.compile(r"session|client|http|requests|\baiohttp\b", re.IGNORECASE)
 _TLS_REMEDIATION = "Use a properly verified TLS context. If you need a custom trust store, configure CA bundles instead of disabling verification."
+_HIDDEN_WARNINGS_REMEDIATION = "Remove this call, then turn certificate checks back on for the requests that the warnings name."
 
 
 class DisabledSslVerificationRule(Rule):
@@ -59,28 +98,211 @@ class DisabledSslVerificationRule(Rule):
         )
 
     def analyse(self, unit: AnalysisUnit, context: RuleContext) -> list[Finding]:
-        """Flag explicit TLS-verification disablement across requests / ssl / urllib3.
+        """Flag explicit TLS-verification disablement across HTTP clients, ssl and urllib3.
 
-        Three call shapes trigger findings: ``requests.<method>(verify=...)``
-        with literal ``False`` or a same-scope ``False`` alias;
-        ``ssl._create_unverified_context()``; and
-        ``urllib3.disable_warnings()``. Alias tracking is reset at function,
-        async-function, and class boundaries to avoid leaking state across
-        unrelated scopes.
+        A keyword counts with literal ``False`` or a same-scope ``False`` alias. Alias tracking is reset at function,
+        async-function, and class boundaries to avoid leaking state across unrelated scopes.
 
         Args:
             unit: Parsed source file to inspect.
             context: Rule execution context (unused - no thresholds).
 
         Returns:
-            One finding per TLS-verification-disabling call site.
+            One finding per call or assignment that disables TLS verification, in source order.
         """
-        if unit.tree is None or not any(needle in unit.source for needle in _SOURCE_NEEDLES):
+        if unit.tree is None or not _SIGNS.search(unit.source):
             return []
         definition = self.definition()
-        visitor = _DisabledSslVerificationVisitor(unit, definition)
+        scopes = [(nodes, aliases) for _, nodes, aliases in scopes_with_imports(unit.tree)]
+        visitor = _DisabledSslVerificationVisitor(unit, definition, _FileNames.from_scopes(scopes))
         visitor.visit(unit.tree)
-        return visitor.findings
+        settings = [
+            _finding(_SslFindingParts(unit=unit, definition=definition, node=node, target=text, reason=f"`{text}`", source_label="tls-setting"))
+            for node, text in _loosened_settings(scopes)
+        ]
+        return sorted([*visitor.findings, *settings], key=lambda finding: finding.line or 0)
+
+
+@dataclass(frozen=True, slots=True)
+class _FileNames:
+    """What the imports and spellings of one file say about its calls.
+
+    Attributes:
+        targets: Imported function behind each call that has one.
+        keywords: Keywords that switch certificate checks off for the HTTP clients the file uses.
+        on_clients: Method calls on a name that holds a client made in this file.
+    """
+
+    targets: Mapping[ast.Call, str]
+    keywords: tuple[str, ...]
+    on_clients: frozenset[ast.Call]
+
+    @classmethod
+    def from_scopes(cls, scopes: _Scopes) -> "_FileNames":
+        """Resolve the calls and HTTP clients of a file.
+
+        Args:
+            scopes: Nodes and visible imports of each scope.
+
+        Returns:
+            The resolved call names and the keywords worth checking.
+        """
+        calls = [(node, aliases) for nodes, aliases in scopes for node in nodes if isinstance(node, ast.Call)]
+        targets = {call: name for call, aliases in calls if (name := qualified_name(call.func, aliases))}
+        imports = [node for nodes, _ in scopes for node in nodes if isinstance(node, ast.Import | ast.ImportFrom)]
+        used = {alias.name.split(".")[0] for node in imports if isinstance(node, ast.Import) for alias in node.names}
+        used.update((node.module or "").split(".")[0] for node in imports if isinstance(node, ast.ImportFrom) and not node.level)
+        # ``requests.get(...)`` names its client even in a file that gets the module some other way.
+        used.update(name.split(".")[0] for call, _ in calls if (name := call_target_name(call)))
+        on_clients = frozenset(
+            node
+            for (nodes, _), names in zip(scopes, _stored_clients(_CLIENT_FACTORIES, scopes), strict=True)
+            for node in nodes
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and dotted_name(node.func.value) in names
+        )
+        return cls(targets, tuple(keyword for client, keywords in _CLIENT_KEYWORDS.items() if client in used for keyword in keywords), on_clients)
+
+    def may_send(self, call: ast.Call) -> bool:
+        """Tell whether a call can be one that sends an HTTP request.
+
+        Args:
+            call: Call to judge.
+
+        Returns:
+            True for a client library, a client made in this file, and anything named after a client or called on a call result.
+            False for ``cache.get(...)``, whose ``verify`` keyword has nothing to do with certificates.
+        """
+        if call in self.on_clients or self.targets.get(call, "").split(".")[0] in _CLIENT_KEYWORDS or not isinstance(call.func, ast.Attribute):
+            return True
+        receiver = dotted_name(call.func.value)
+        return receiver is None or _CLIENT_NAME.search(receiver.rsplit(".", 1)[-1]) is not None
+
+
+def _stored_clients(factories: frozenset[str], scopes: _Scopes) -> list[set[str]]:
+    """List the names that hold a client in each scope.
+
+    Args:
+        factories: Calls that make a client.
+        scopes: Nodes and visible imports of each scope, the module first.
+
+    Returns:
+        One set per scope: its own names, those of the module, and every attribute such as ``self.session``, which the methods of a class share.
+    """
+    stored = [
+        {name for call, _ in calls_to(factories, nodes, aliases) for target in _bound_to(call) if (name := dotted_name(target))}
+        for nodes, aliases in scopes
+    ]
+    shared = {name for names in stored for name in names if "." in name}.union(*stored[:1])
+    return [names | shared for names in stored]
+
+
+def _loosened_settings(scopes: _Scopes) -> list[tuple[ast.Assign | ast.Attribute | ast.keyword, str]]:
+    """Find the assignments and arguments that switch certificate checks off for a session, context or connection pool.
+
+    Args:
+        scopes: Nodes and visible imports of each scope in the file.
+
+    Returns:
+        Each matching node with the setting as the source writes it.
+    """
+    found: list[tuple[ast.Assign | ast.Attribute | ast.keyword, str]] = []
+    for (nodes, aliases), sessions in zip(scopes, _stored_clients(_SESSION_FACTORIES, scopes), strict=True):
+        assigned = _attribute_values(nodes)
+        unchecked_hosts = {dotted_name(target.value) for target, value in assigned if target.attr == "check_hostname" and is_false_constant(value)}
+        for target, value in assigned:
+            owner = dotted_name(target.value)
+            if owner is None:
+                continue
+            if (target.attr == "verify" and owner in sessions and is_false_constant(value)) or (
+                target.attr == "verify_mode" and owner in unchecked_hosts and _is_no_check(value, aliases) and not _is_conditional(target)
+            ):
+                found.append((target, f"{ast.unparse(target)} = {ast.unparse(value)}"))
+        for node in nodes:
+            if isinstance(node, ast.Assign) and qualified_name(node.value, aliases) == "ssl._create_unverified_context":
+                names = [name for part in (*node.targets, node.value) if (name := dotted_name(part))]
+                found.append((node, " = ".join(names)))
+            elif isinstance(node, ast.keyword) and node.arg == "cert_reqs" and _is_no_check(node.value, aliases):
+                if _is_conditional(node) or _is_server(node):
+                    continue
+                found.append((node, f"cert_reqs={ast.unparse(node.value)}"))
+    return found
+
+
+def _attribute_values(nodes: list[ast.AST]) -> list[tuple[ast.Attribute, ast.expr]]:
+    """List the attributes a scope assigns with the values they get.
+
+    Args:
+        nodes: Nodes of one scope.
+
+    Returns:
+        One pair per attribute target of a plain assignment.
+    """
+    return [(target, node.value) for node in nodes if isinstance(node, ast.Assign) for target in node.targets if isinstance(target, ast.Attribute)]
+
+
+def _bound_to(call: ast.Call) -> list[ast.expr]:
+    """List the names or attributes a call's result is stored in.
+
+    Args:
+        call: Call with parent links.
+
+    Returns:
+        Targets of the assignment or ``with`` clause directly around the call. Empty for any other use.
+    """
+    parent = getattr(call, "parent", None)
+    if isinstance(parent, ast.Assign):
+        return parent.targets
+    if isinstance(parent, ast.AnnAssign):
+        return [parent.target]
+    if isinstance(parent, ast.withitem) and parent.optional_vars is not None:
+        return [parent.optional_vars]
+    return []
+
+
+def _is_no_check(value: ast.expr, aliases: Mapping[str, str]) -> bool:
+    """Recognise a certificate requirement that checks nothing.
+
+    Args:
+        value: Value given to a certificate setting.
+        aliases: Imports visible in the scope.
+
+    Returns:
+        True for ``ssl.CERT_NONE`` and for the names urllib3 accepts for it, ``"CERT_NONE"`` and ``"NONE"``.
+    """
+    if isinstance(value, ast.Constant):
+        return value.value in ("CERT_NONE", "NONE")
+    return qualified_name(value, aliases) in ("ssl.CERT_NONE", "ssl.VerifyMode.CERT_NONE")
+
+
+def _is_server(setting: ast.keyword) -> bool:
+    """Tell whether a setting belongs to the server's end of a connection, which never checks its own certificate.
+
+    Args:
+        setting: Keyword argument with a parent link.
+
+    Returns:
+        True when the same call passes ``server_side=True``.
+    """
+    call = getattr(setting, "parent", None)
+    side = call_keyword(call, "server_side") if isinstance(call, ast.Call) else None
+    return isinstance(side, ast.Constant) and side.value is True
+
+
+def _is_conditional(node: ast.AST) -> bool:
+    """Check whether code runs only when an ``if`` in the same function chooses it.
+
+    Args:
+        node: Node with parent links.
+
+    Returns:
+        True when an ``if`` statement or expression encloses the node before its function or module does.
+    """
+    parent = getattr(node, "parent", None)
+    while parent is not None and not isinstance(parent, ast.FunctionDef | ast.AsyncFunctionDef):
+        if isinstance(parent, ast.If | ast.IfExp):
+            return True
+        parent = getattr(parent, "parent", None)
+    return False
 
 
 class _DisabledSslVerificationVisitor(ast.NodeVisitor):
@@ -89,11 +311,13 @@ class _DisabledSslVerificationVisitor(ast.NodeVisitor):
     Args:
         unit: Source unit where the visitor locates findings.
         definition: Rule metadata attached to each finding.
+        names: Imported functions and client keywords of the file.
     """
 
-    def __init__(self, unit: AnalysisUnit, definition: RuleDefinition) -> None:
+    def __init__(self, unit: AnalysisUnit, definition: RuleDefinition, names: _FileNames) -> None:
         self._unit = unit
         self._definition = definition
+        self._names = names
         self._false_aliases: set[str] = set()
         self.findings: list[Finding] = []
 
@@ -150,13 +374,17 @@ class _DisabledSslVerificationVisitor(ast.NodeVisitor):
         Returns:
             None; findings for this call and any matched nested calls are appended to this visitor's findings.
         """
-        target = call_target_name(node)
+        imported = self._names.targets.get(node)
+        target = imported or call_target_name(node)
+        if target is None and isinstance(node.func, ast.Attribute):
+            # A method on a call result, as in requests.Session().get(...).
+            target = f".{node.func.attr}"
         if target is not None:
-            reason, source_label = _ssl_verification_disabled_reason(
-                target,
-                node,
-                self._false_aliases,
-            )
+            keywords = self._names.keywords if self._names.may_send(node) else ()
+            if imported is not None and "aiohttp" not in imported.split("."):
+                # ``redis.Client(ssl=False)`` turns encryption off, which is another choice than skipping aiohttp's certificate check.
+                keywords = tuple(keyword for keyword in keywords if keyword not in _CLIENT_KEYWORDS["aiohttp"])
+            reason, source_label = _ssl_verification_disabled_reason(target, node, self._false_aliases, keywords)
             if reason is not None:
                 self.findings.append(
                     _finding(
@@ -414,27 +642,28 @@ def _ssl_verification_disabled_reason(
     target: str,
     call: ast.Call,
     false_aliases: set[str],
+    client_keywords: tuple[str, ...],
 ) -> tuple[str | None, str]:
     """Label recognized TLS-related call syntax using the current false aliases.
 
-    Request calls accept a false-like literal or recorded alias; the other supported targets match by spelling alone.
+    Client calls accept a false-like literal or recorded alias; the other supported targets match by spelling alone.
 
     Args:
         target: Resolved call-target spelling to match against supported names.
         call: Call whose verification keyword is inspected for supported request methods.
         false_aliases: Names currently recorded from false-like assignments.
+        client_keywords: Keywords that switch certificate checks off for the clients this file imports.
 
     Returns:
         Reason and source label for a match, or (None, an empty string) when no shape matches.
     """
-    if target.startswith("requests."):
-        last = target.split(".")[-1]
-        if last in _REQUESTS_METHODS:
-            verify = call_keyword(call, "verify")
-            if verify is not None and is_false_constant(verify):
-                return f"`{target}(verify=False)`", "literal-false"
-            if isinstance(verify, ast.Name) and verify.id in false_aliases:
-                return f"`{target}(verify={verify.id})`", "literal-false-origin"
+    if target.rsplit(".", 1)[-1] in _CLIENT_CALLS:
+        for keyword in client_keywords:
+            value = call_keyword(call, keyword)
+            if value is not None and is_false_constant(value):
+                return f"`{target}({keyword}=False)`", "literal-false"
+            if isinstance(value, ast.Name) and value.id in false_aliases:
+                return f"`{target}({keyword}={value.id})`", "literal-false-origin"
     if target in {"ssl._create_unverified_context", "_create_unverified_context"}:
         return "`ssl._create_unverified_context()`", "unverified-context"
     if target in {"urllib3.disable_warnings", "disable_warnings"}:
@@ -448,7 +677,7 @@ class _SslFindingParts:
 
     unit: AnalysisUnit
     definition: RuleDefinition
-    node: ast.Call
+    node: ast.Call | ast.Assign | ast.Attribute | ast.keyword
     target: str
     reason: str
     source_label: str
@@ -461,12 +690,15 @@ def _finding(parts: _SslFindingParts) -> Finding:
         parts: Rule, unit, call location, target, reason, and source label collected for the match.
 
     Returns:
-        Finding carrying the matched call span, TLS remediation, and derived metadata.
+        Finding carrying the matched call span, advice that fits the effect of the call, and derived metadata.
     """
     definition = parts.definition
+    # Hiding the warnings leaves certificate checks as they are, so the message must not claim that they are off.
+    hides_warnings = parts.source_label == "warning-suppression"
+    effect = "hides the warnings about requests without certificate checks" if hides_warnings else "disables TLS certificate verification"
     return Finding(
         rule_id=definition.id,
-        message=f"{parts.reason} disables TLS certificate verification.",
+        message=f"{parts.reason} {effect}.",
         file_path=parts.unit.file.display_path,
         line=parts.node.lineno,
         severity=definition.default_severity,
@@ -474,7 +706,7 @@ def _finding(parts: _SslFindingParts) -> Finding:
         tier=definition.tier,
         confidence=definition.confidence,
         end_line=parts.node.end_lineno,
-        remediation=_TLS_REMEDIATION,
+        remediation=_HIDDEN_WARNINGS_REMEDIATION if hides_warnings else _TLS_REMEDIATION,
         secondary_pillars=definition.secondary_pillars,
         metadata=_finding_metadata(parts),
     )

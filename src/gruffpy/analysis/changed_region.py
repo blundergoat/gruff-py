@@ -12,7 +12,7 @@ import os
 import re
 import subprocess
 from collections.abc import Iterator
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path, PurePosixPath
 
 from gruffpy.analysis.patch_binary import (
@@ -60,11 +60,13 @@ class ChangedRegionSet:
         source: Human-readable source for the changed-region data.
         ranges_by_file: Changed hunks keyed by project-relative display path.
         whole_files: Paths treated as entirely changed, such as untracked files.
+        introduced_files: New files and rename or copy destinations in a piped patch, the only files whose whole-file findings it can show.
     """
 
     source: str
     ranges_by_file: dict[str, tuple[LineRange, ...]] = field(default_factory=dict)
     whole_files: frozenset[str] = frozenset()
+    introduced_files: frozenset[str] = frozenset()
 
     @property
     def active(self) -> bool:
@@ -141,6 +143,7 @@ class _PatchState:
     in_git_metadata: bool = False
     deleted: bool = False
     rename_target: str | None = None
+    introduced_files: set[str] = field(default_factory=set)
     # Hunk-body state, set by a hunk header and cleared when the hunk ends.
     # new_line is the next new-side line number, or None outside a hunk; the remaining counts track lines left on each side.
     # hunk_path is the file that records added lines; None when that file is covered whole or the hunk adds nothing.
@@ -230,11 +233,7 @@ def parse_unified_diff(source: str, patch: str | bytes) -> ChangedRegionSet:
     collapsed = {path: tuple(_merge_ranges(ranges)) for path, ranges in ranges_by_file.items()}
     for file_path in changed_files:
         collapsed.setdefault(file_path, ())
-    return ChangedRegionSet(
-        source=source,
-        ranges_by_file=collapsed,
-        whole_files=frozenset(whole_files),
-    )
+    return ChangedRegionSet(source, collapsed, frozenset(whole_files), frozenset(state.introduced_files))
 
 
 # These headers can complete a permission change, rename or copy without a hunk.
@@ -282,17 +281,19 @@ def changed_regions_from_stdin(project_root: Path, patch: str | bytes) -> Change
         if launch_from_repo == repo_prefix:
             return changed
         # First map launch-relative paths into the repository, then select the requested project below.
-        changed = ChangedRegionSet(
-            source=changed.source,
+        changed = replace(
+            changed,
             ranges_by_file={launch_from_repo + path: ranges for path, ranges in changed.ranges_by_file.items()},
             whole_files=frozenset(launch_from_repo + path for path in changed.whole_files),
+            introduced_files=frozenset(launch_from_repo + path for path in changed.introduced_files),
         )
     if not repo_prefix:
         return changed
-    return ChangedRegionSet(
-        source=changed.source,
+    return replace(
+        changed,
         ranges_by_file={path.removeprefix(repo_prefix): ranges for path, ranges in changed.ranges_by_file.items() if path.startswith(repo_prefix)},
         whole_files=frozenset(path.removeprefix(repo_prefix) for path in changed.whole_files if path.startswith(repo_prefix)),
+        introduced_files=frozenset(path.removeprefix(repo_prefix) for path in changed.introduced_files if path.startswith(repo_prefix)),
     )
 
 
@@ -615,34 +616,35 @@ def _count_stdin_blob_matches(
         return 0, 0
     abs_launch = Path(os.path.abspath(launch_dir))
     abs_repo = Path(os.path.abspath(repo_root))
-    launch_paths = [abs_launch / rel for rel, _ in entries]
-    root_paths = [abs_repo / rel for rel, _ in entries]
-    disk_blobs = _git_hash_existing_files(abs_repo, [*launch_paths, *root_paths])
-    launch_specs = [f":{prefix}{rel}" for rel, _ in entries]
-    root_specs = [f":{rel}" for rel, _ in entries]
-    index_blobs = _git_lookup_index_blobs(abs_repo, [*launch_specs, *root_specs])
+    expected_by_path: dict[Path, set[str]] = {}
+    for directory in (abs_launch, abs_repo):
+        for rel, expected in entries:
+            expected_by_path.setdefault(directory / rel, set()).add(expected)
+    disk_blobs = _git_hash_existing_files(abs_repo, expected_by_path)
+    index_blobs = _git_lookup_index_blobs(abs_repo, [f":{base}{rel}" for base in (prefix, "") for rel, _ in entries])
 
-    launch_matches = 0
-    repo_matches = 0
-    for idx, (_, expected) in enumerate(entries):
-        if disk_blobs.get(launch_paths[idx], "").startswith(expected) or index_blobs.get(launch_specs[idx], "").startswith(expected):
-            launch_matches += 1
-        if disk_blobs.get(root_paths[idx], "").startswith(expected) or index_blobs.get(root_specs[idx], "").startswith(expected):
-            repo_matches += 1
-    return launch_matches, repo_matches
+    counts = []
+    for directory, index_prefix in ((abs_launch, prefix), (abs_repo, "")):
+        counts.append(
+            sum(
+                expected in disk_blobs.get(directory / rel, ()) or index_blobs.get(f":{index_prefix}{rel}", "").startswith(expected)
+                for rel, expected in entries
+            )
+        )
+    return counts[0], counts[1]
 
 
-def _git_hash_existing_files(repo_root: Path, paths: list[Path]) -> dict[Path, str]:
-    """Compute blob IDs using Git's line-ending rules where possible, without invoking project-specific clean filters.
+def _git_hash_existing_files(repo_root: Path, paths: dict[Path, set[str]]) -> dict[Path, set[str]]:
+    """Match patch hashes against Git's normalized bytes and the bytes on disk.
 
     Args:
         repo_root: Repository directory passed to ``git -C``.
-        paths: Absolute candidate paths. Missing files, links and directories are skipped.
+        paths: Expected lowercase blob prefixes by absolute candidate path. Missing files, links and directories are skipped.
 
     Returns:
-        Lowercase blob IDs by path for files Git could hash. An empty result leaves the index and file names as evidence.
+        Matching prefixes by path for files Git could hash without invoking external clean filters.
     """
-    existing = list(dict.fromkeys(path for path in paths if _is_regular_file(path)))
+    existing = [path for path in paths if _is_regular_file(path)]
     if not existing:
         return {}
     git = ["git", "-C", str(repo_root)]
@@ -660,10 +662,11 @@ def _git_hash_existing_files(repo_root: Path, paths: list[Path]) -> dict[Path, s
     # Each check-attr record contains the path, attribute and value. A driver can share the name of an attribute state.
     safe_filter_states = _unambiguous_filter_states(git) if attributes else set()
     convertible = {Path(path) for path, value in zip(attributes[::3], attributes[2::3], strict=False) if value in safe_filter_states}
-    blobs: dict[Path, str] = {}
-    paths_for_conversion = [path for path in existing if path in convertible]
-    raw_paths = [path for path in existing if path not in convertible]
-    for batch, options in ((paths_for_conversion, []), (raw_paths, ["--no-filters"])):
+    matches: dict[Path, set[str]] = {}
+    for options in ([], ["--no-filters"]):
+        # Git may retain committed CRLF even when hash-object applies the current line-ending conversion.
+        # Try original bytes only for unresolved prefixes, always with external clean filters disabled.
+        batch = [path for path in existing if paths[path] != matches.get(path)] if options else [path for path in existing if path in convertible]
         if not batch:
             continue
         try:
@@ -679,8 +682,9 @@ def _git_hash_existing_files(repo_root: Path, paths: list[Path]) -> dict[Path, s
             continue
         lines = result.stdout.splitlines()
         if len(lines) == len(batch):
-            blobs.update(zip(batch, lines, strict=True))
-    return blobs
+            for path, blob in zip(batch, lines, strict=True):
+                matches.setdefault(path, set()).update(prefix for prefix in paths[path] if blob.startswith(prefix))
+    return matches
 
 
 def _unambiguous_filter_states(git: list[str]) -> set[str]:
@@ -1131,6 +1135,7 @@ def _did_consume_file_header(
             # An empty new file has no hunk to mark it as wholly new.
             if state.new_file:
                 whole_files.add(state.current_path)
+                state.introduced_files.add(state.current_path)
         return True
     # Git prints no hunks for a file it treats as binary, such as source holding a NUL byte or a path marked -diff.
     # Surviving binary files count as wholly changed; deleted binary files leave no destination to scan.
@@ -1143,6 +1148,7 @@ def _did_consume_file_header(
     if state.in_git_metadata and line.startswith(("rename to ", "copy to ")):
         state.current_path = _normalise_path(_unquote_diff_path(line.split(" to ", 1)[1]))
         state.rename_target = state.current_path
+        state.introduced_files.add(state.current_path)
         changed_files.add(state.current_path)
         return True
     if line.startswith("--- "):
@@ -1239,6 +1245,7 @@ def _consume_new_file_header(
     changed_files.add(state.current_path)
     if state.new_file:
         whole_files.add(state.current_path)
+        state.introduced_files.add(state.current_path)
 
 
 def _consume_hunk_header(
@@ -1358,10 +1365,9 @@ def _close_hunk(state: _PatchState, ranges_by_file: dict[str, list[LineRange]]) 
     state.new_remaining = 0
 
 
-# Options for every Git diff this module parses. The explicit prefixes keep the a/ and b/ path form the parser strips,
-# whatever diff.mnemonicPrefix or diff.noprefix says in the user's Git configuration.
-# The parser needs plain hunk headers even when Git is configured to colour redirected output.
-GIT_PATCH_OPTIONS = ("--no-color", "--relative", "--unified=0", "--no-ext-diff", "--find-renames", "--src-prefix=a/", "--dst-prefix=b/")
+# Line numbers must refer to the source even when Git uses a text converter.
+# Keep hunk headers plain and the a/ and b/ prefixes stable across user configurations.
+GIT_PATCH_OPTIONS = ("--no-color", "--relative", "-U0", "--no-ext-diff", "--no-textconv", "--find-renames", "--src-prefix=a/", "--dst-prefix=b/")
 
 
 def changed_regions_from_git(
@@ -1378,32 +1384,33 @@ def changed_regions_from_git(
 
     Returns:
         Changed regions from the selected Git diff. In working-tree mode, non-ignored untracked files also get whole-file coverage.
+        In unstaged mode, files with an unresolved merge conflict get it too.
 
     Raises:
         ValueError: Git could not produce the diff or, in working-tree mode, list untracked files.
-            Also raised in staged mode when a staged file has unstaged edits.
+            Also raised in staged mode when a staged file has unstaged edits or a merge conflict remains.
     """
     paths = _with_link_targets(project_root, paths)
     if mode == "working-tree":
         return working_tree_changes(project_root, "HEAD", mode, paths)
     if mode == "staged":
-        staged = parse_unified_diff(
-            "staged",
-            _git(
-                project_root,
-                ["diff", "--cached", *GIT_PATCH_OPTIONS, "--", *paths],
-            ),
-        )
+        # Naming the folder stops Git 2.43 from crashing on `--cached --relative` while a file outside it has a merge conflict.
+        paths = paths or (".",)
+        # The index holds two or three versions of a conflicted file, so there is no staged version to check.
+        if conflicted := conflicted_files(project_root, paths):
+            names = ", ".join(conflicted)
+            raise ValueError(
+                f"staged changes cannot be checked while merge conflicts remain in {names}; resolve and stage them, or use --diff unstaged"
+            )
+        staged = parse_unified_diff("staged", _git(project_root, ["diff", "--cached", *GIT_PATCH_OPTIONS, "--", *paths]))
         _refuse_unstaged_edits(project_root, paths)
         return staged
     if mode == "unstaged":
-        return parse_unified_diff(
-            "unstaged",
-            _git(
-                project_root,
-                ["diff", *GIT_PATCH_OPTIONS, "--", *paths],
-            ),
-        )
+        conflicted = conflicted_files(project_root, paths)
+        # Git describes a conflicted file against both sides at once, which is not a line patch, so check that file whole.
+        selection = [*(paths or (".",)), *(f":(exclude,literal){path}" for path in conflicted)] if conflicted else paths
+        patch = _git(project_root, ["diff", *GIT_PATCH_OPTIONS, "--", *selection])
+        return _with_whole_files(parse_unified_diff("unstaged", patch), conflicted)
     if mode.startswith("-"):
         raise ValueError(f"Invalid Git diff ref '{mode}': refs cannot start with '-'.")
     return parse_unified_diff(
@@ -1413,6 +1420,20 @@ def changed_regions_from_git(
             ["diff", "--merge-base", *GIT_PATCH_OPTIONS, "--end-of-options", mode, "--", *paths],
         ),
     )
+
+
+def conflicted_files(project_root: Path, paths: tuple[str, ...] = ()) -> list[str]:
+    """List files with an unresolved merge conflict. Editing a file does not resolve it; only ``git add`` or ``git rm`` does.
+
+    Args:
+        project_root: Repository directory passed to git -C, which the listed paths are relative to.
+        paths: Pathspecs limiting the list. An empty tuple covers the whole project.
+
+    Returns:
+        Conflicted paths in name order, or an empty list when no merge is unfinished.
+    """
+    listing = _git(project_root, ["diff", "--name-only", "--diff-filter=U", "--relative", "-z", "--", *paths])
+    return sorted(set(listing.split("\0")) - {""})
 
 
 def _with_link_targets(project_root: Path, paths: tuple[str, ...]) -> tuple[str, ...]:
@@ -1824,11 +1845,7 @@ def _with_whole_files(changed: ChangedRegionSet, whole_paths: list[str]) -> Chan
         normalised = _normalise_path(path)
         whole.add(normalised)
         ranges_by_file.setdefault(normalised, ())
-    return ChangedRegionSet(
-        source=changed.source,
-        ranges_by_file=ranges_by_file,
-        whole_files=frozenset(whole),
-    )
+    return replace(changed, ranges_by_file=ranges_by_file, whole_files=frozenset(whole))
 
 
 def _git(project_root: Path, args: list[str]) -> str:

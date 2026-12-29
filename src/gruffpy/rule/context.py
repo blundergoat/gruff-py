@@ -30,12 +30,16 @@ class RuleContext:
             globs keep out of the report. A project rule may count
             references in them but never reports on them; empty unless a
             full-project run ignores paths.
+        has_unparsed_files: True when a scanned Python file has no syntax tree.
+            That alone makes a scan partial, although all other files were
+            still read.
     """
 
     project_root: str
     config: AnalysisConfig
     scan_scope: str = "partial-scope"
     reference_trees: tuple[ast.Module, ...] = ()
+    has_unparsed_files: bool = False
 
     def settings_for(self, definition: RuleDefinition) -> RuleSettings:
         """Return the per-rule settings selected by definition.id.

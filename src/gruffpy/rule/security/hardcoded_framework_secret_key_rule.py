@@ -1,16 +1,22 @@
 """``security.hardcoded-framework-secret-key`` - Flask/Django SECRET_KEY = '<literal>'.
 
-A module-scope assignment of the form ``SECRET_KEY = "..."`` in a file that
-imports Flask or Django is the canonical anti-pattern: the secret is now
-in version control, in every developer's checkout, and unrotatable across
-environments.
+A signing key written in the source is in version control, in every
+developer's checkout, and unrotatable across environments.
 
-The rule fires on the *shape* (``SECRET_KEY = "..."``) regardless of how
-innocuous the literal looks. A development placeholder like ``SECRET_KEY = "dev-key"`` is also
-worth flagging because it tends to slip into production.
+Match shapes:
 
-Only module-scope assignments fire; ``SECRET_KEY`` used as a local
-variable inside a function is not the framework setting and is skipped.
+- module-scope ``SECRET_KEY = "..."`` in a file that imports Flask or Django, or
+  in a Django settings module, which usually imports neither
+- Flask's ``app.secret_key = "..."``, ``app.config["SECRET_KEY"] = "..."``,
+  ``app.config.update(SECRET_KEY="...")`` and ``from_mapping(SECRET_KEY="...")``
+
+The rule fires on the *shape* regardless of how innocuous the literal looks. A
+development placeholder like ``SECRET_KEY = "dev-key"`` is also worth flagging
+because it tends to slip into production. An empty string is no key: Django
+refuses to start with it and Flask treats sessions as unavailable.
+
+``SECRET_KEY`` used as a local variable inside a function is not the framework
+setting and is skipped.
 """
 
 import ast
@@ -25,11 +31,19 @@ from gruffpy.rule.context import RuleContext
 from gruffpy.rule.definition import RuleDefinition
 from gruffpy.rule.rule import Rule
 from gruffpy.rule.security._security_metadata import finding_security_metadata
-from gruffpy.rule.security._security_node_helper import frameworks_in_use
+from gruffpy.rule.security._security_node_helper import (
+    call_keyword,
+    frameworks_in_use,
+    literal_names,
+    nodes_with_hidden_names,
+    scope_assignments,
+    scope_nodes,
+)
 
 _FRAMEWORK_GATE: frozenset[str] = frozenset({"flask", "django"})
+# Settings that only a Django settings module assigns.
+_DJANGO_SETTINGS: frozenset[str] = frozenset({"INSTALLED_APPS", "ROOT_URLCONF", "MIDDLEWARE"})
 _SECRET_KEY_NAME: str = "SECRET_KEY"
-_SOURCE_NEEDLES: tuple[str, ...] = ("SECRET_KEY",)
 _REMEDIATION = (
     "Read the secret from an environment variable or secret manager: "
     "`SECRET_KEY = os.environ['SECRET_KEY']`. A committed literal can't be "
@@ -61,106 +75,147 @@ class HardcodedFrameworkSecretKeyRule(Rule):
         )
 
     def analyse(self, unit: AnalysisUnit, context: RuleContext) -> list[Finding]:
-        """Flag direct module-body SECRET_KEY assignments with string-literal values in files importing Flask or Django.
-
-        Functions, classes, and branches are not traversed; imports must appear directly in the module body.
+        """Flag framework signing keys whose value is written in the source.
 
         Args:
             unit: Parsed source file to inspect.
             context: Rule execution context (unused - no thresholds).
 
         Returns:
-            One finding per direct module-body SECRET_KEY assignment with a string-literal value.
-            Empty without a parsed module, a qualifying framework import, or a matching assignment.
+            One finding per matching assignment or config call. Empty without a parsed module, a Flask or Django file, or a match.
         """
-        if unit.tree is None or _SECRET_KEY_NAME not in unit.source:
+        if not isinstance(unit.tree, ast.Module) or _SECRET_KEY_NAME not in unit.source.upper():
             return []
-        if not isinstance(unit.tree, ast.Module):
+        frameworks = frameworks_in_use(unit.tree) & _FRAMEWORK_GATE
+        module_nodes = scope_nodes(unit.tree)
+        module_values = scope_assignments(module_nodes)
+        if not frameworks and not _DJANGO_SETTINGS & module_values.keys():
             return []
-        if not (frameworks_in_use(unit.tree) & _FRAMEWORK_GATE):
-            return []
+        known = literal_names(module_nodes)
+        constants = {name: values[-1] for name, values in module_values.items() if name in known}
         definition = self.definition()
         findings: list[Finding] = []
         for stmt in unit.tree.body:
-            for assign in _iter_secret_key_assignments(stmt):
-                findings.append(_build_finding(definition, unit, assign))
+            if isinstance(stmt, ast.Assign | ast.AnnAssign) and _is_written_key(stmt.value, constants):
+                targets = stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target]
+                if any(isinstance(target, ast.Name) and target.id == _SECRET_KEY_NAME for target in targets):
+                    findings.append(_build_finding(definition, unit, stmt, "Module-scope `SECRET_KEY`"))
+        if "flask" in frameworks:
+            for node, hidden in nodes_with_hidden_names(unit.tree):
+                if not isinstance(node, ast.Assign | ast.Call):
+                    continue
+                setting, value = _flask_setting(node) or ("", None)
+                # A parameter or local name hides the module constant of the same name.
+                if _is_written_key(value, constants) and not (isinstance(value, ast.Name) and value.id in hidden):
+                    findings.append(_build_finding(definition, unit, node, setting))
         return findings
 
 
-def _iter_secret_key_assignments(stmt: ast.stmt) -> list[ast.stmt]:
-    """Select a direct secret-key assignment with a string-literal value.
-
-    This helper does not recurse into scopes or branches, and does not inspect the string's content.
+def _is_written_key(value: ast.expr | None, constants: dict[str, ast.expr]) -> bool:
+    """Decide whether a setting's value is a key written in this file.
 
     Args:
-        stmt: Direct module-body statement supplied after the caller's framework gate.
+        value: Value given to the setting, or None for a bare annotation.
+        constants: Module names that only hold literals, with their value.
 
     Returns:
-        A single-item list containing a matching assignment or annotated assignment; empty otherwise.
+        True for a non-empty string or bytes literal, written in place or behind a constant's name.
     """
-    if isinstance(stmt, ast.Assign):
-        if not _is_string_literal_value(stmt.value):
-            return []
-        if any(_is_secret_key_target(target) for target in stmt.targets):
-            return [stmt]
-        return []
-    if isinstance(stmt, ast.AnnAssign):
-        if stmt.value is None or not _is_string_literal_value(stmt.value):
-            return []
-        if _is_secret_key_target(stmt.target):
-            return [stmt]
-    return []
+    if isinstance(value, ast.Name):
+        value = constants.get(value.id)
+    return isinstance(value, ast.Constant) and isinstance(value.value, str | bytes) and bool(value.value)
 
 
-def _is_secret_key_target(target: ast.expr) -> bool:
-    """Recognize the bare framework secret-key setting name.
+def _flask_setting(node: ast.Assign | ast.Call) -> tuple[str, ast.expr] | None:
+    """Read a signing key that code sets on a Flask application.
 
     Args:
-        target: Assignment target to compare with the setting name.
+        node: Assignment or call in a file that imports Flask.
 
     Returns:
-        True for a plain name equal to SECRET_KEY; false for attributes or other targets.
+        The setting as the finding names it, with its value. None when the node sets no key.
     """
-    return isinstance(target, ast.Name) and target.id == _SECRET_KEY_NAME
+    if isinstance(node, ast.Assign):
+        for target in node.targets:
+            if isinstance(target, ast.Attribute) and target.attr == "secret_key" and not _is_self(target.value):
+                return "`secret_key`", node.value
+            if isinstance(target, ast.Subscript) and _is_config(target.value) and _is_key_name(target.slice):
+                return "`config['SECRET_KEY']`", node.value
+    if (
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr in ("update", "from_mapping")
+        and _is_config(node.func.value)
+    ):
+        value = call_keyword(node, _SECRET_KEY_NAME)
+        if value is not None:
+            return f"`config.{node.func.attr}(SECRET_KEY=...)`", value
+    return None
 
 
-def _is_string_literal_value(value: ast.expr) -> bool:
-    """Recognize a plain string constant assigned to a framework setting.
+def _is_config(node: ast.expr) -> bool:
+    """Recognise ``app.config``.
 
     Args:
-        value: Assigned expression to inspect without interpreting its string content.
+        node: Object that receives a setting.
 
     Returns:
-        True for string constants, including empty strings; false for other expressions.
+        True for an attribute named config.
     """
-    return isinstance(value, ast.Constant) and isinstance(value.value, str)
+    return isinstance(node, ast.Attribute) and node.attr == "config"
+
+
+def _is_key_name(node: ast.expr) -> bool:
+    """Recognise the subscript of ``config["SECRET_KEY"]``.
+
+    Args:
+        node: Subscript index.
+
+    Returns:
+        True for the literal setting name.
+    """
+    return isinstance(node, ast.Constant) and node.value == _SECRET_KEY_NAME
+
+
+def _is_self(node: ast.expr) -> bool:
+    """Recognise a class storing its own ``secret_key``, which need not be Flask's.
+
+    Args:
+        node: Object that receives the attribute.
+
+    Returns:
+        True for ``self`` and ``cls``.
+    """
+    return isinstance(node, ast.Name) and node.id in ("self", "cls")
 
 
 def _build_finding(
     definition: RuleDefinition,
     unit: AnalysisUnit,
-    assign: ast.stmt,
+    node: ast.Assign | ast.AnnAssign | ast.Call,
+    setting: str,
 ) -> Finding:
     """Build the finding for a matched framework secret-key assignment.
 
     Args:
         definition: Rule identity, severity, and classification to copy into the finding.
         unit: Analysis unit providing the displayed file path.
-        assign: Matched assignment supplying the finding's source span.
+        node: Matched assignment or config call supplying the finding's source span.
+        setting: The setting as the message names it.
 
     Returns:
         Finding with the setting name and security classification, without copying the assigned value.
     """
     return Finding(
         rule_id=definition.id,
-        message=("Module-scope `SECRET_KEY` is assigned a string literal - read it from the environment instead."),
+        message=f"{setting} is assigned a string literal - read it from the environment instead.",
         file_path=unit.file.display_path,
-        line=assign.lineno,
+        line=node.lineno,
         severity=definition.default_severity,
         pillar=definition.pillar,
         tier=definition.tier,
         confidence=definition.confidence,
-        end_line=assign.end_lineno,
+        end_line=node.end_lineno,
         remediation=_REMEDIATION,
         secondary_pillars=definition.secondary_pillars,
         metadata={

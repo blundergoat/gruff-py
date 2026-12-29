@@ -1,11 +1,12 @@
-"""``security.silent-except`` - ``except:`` or ``except Exception:`` body is pass-only.
+"""``security.silent-except`` - ``except:`` or ``except Exception:`` body is only ``pass`` or ``continue``.
 
 Suppressed when the handler body contains any logging call (``logger.error``,
 ``logging.exception``, ``print``, etc.) - that's not silent, even if the
 exception is then swallowed.
 
-A comment inside the handler can also explain a deliberate fallback. Stock
-phrasing, unfinished-handling markers and commented-out code do not establish that reason.
+A comment inside the handler can also explain a deliberate fallback, as in
+``# the stream might already be closed``. Tool directives, stock phrasing such as
+``# ignore errors``, unfinished-handling markers and commented-out code explain nothing.
 """
 
 import ast
@@ -27,50 +28,22 @@ from gruffpy.rule.security._security_node_helper import (
     does_exception_handler_log,
     is_pass_or_ellipsis_body,
 )
+from gruffpy.source.comment_scanner import is_tool_comment
 
 _WIDE_EXCEPTION_LEAVES: frozenset[str] = frozenset({"Exception", "BaseException"})
 _UNFINISHED_MARKERS = ("".join(("TO", "DO")), "".join(("FIX", "ME")), "".join(("X", "XX")), "".join(("HA", "CK")))
 _UNFINISHED_PATTERN = re.compile(r"\b(?:" + "|".join(_UNFINISHED_MARKERS) + r")\b", re.IGNORECASE)
-_REASON_WORDS = frozenset(
-    {"if", "because", "since", "when", "unless", "must", "cannot", "cant", "below", "expected", "otherwise", "continue", "from"}
+# Words that restate the handler or only join other words. A comment made of these gives no reason.
+_STOCK_TEXT = (
+    "do does nothing no op noop nop ignore ignored ignores ignoring silent silently silence swallow swallowed swallows skip skipped "
+    "catch catches caught except exception exceptions error errors bare broad handler handle handled handling try pass continue "
+    "intentionally deliberately intentional deliberate best effort ok okay fine good bad safe weird needed required "
+    "a an and any all are as at be been but by can cannot cant everything fall back for from here how if in is it its just may might "
+    "must not now of on or otherwise should shouldnt since so still that the then there these this to unless was we when which will "
+    "with because expected below"
 )
-_STOCK_WORDS = frozenset(
-    {
-        "do",
-        "does",
-        "nothing",
-        "no",
-        "op",
-        "noop",
-        "nop",
-        "ignore",
-        "ignored",
-        "ignoring",
-        "silent",
-        "silently",
-        "silence",
-        "swallow",
-        "swallowed",
-        "catch",
-        "caught",
-        "exception",
-        "exceptions",
-        "error",
-        "errors",
-        "intentionally",
-        "deliberately",
-        "here",
-        "just",
-        "pass",
-        "the",
-        "it",
-        "this",
-        "fall",
-        "back",
-        "in",
-        "case",
-    }
-)
+_STOCK_WORDS = frozenset(_STOCK_TEXT.split())
+_LIBRARY_NAME = re.compile(r"\b[A-Z][a-z]+(?:[A-Z][a-z]*)+\b")
 
 
 class SilentExceptRule(Rule):
@@ -84,7 +57,7 @@ class SilentExceptRule(Rule):
         Advisory rather than warning because silent swallowing can be
         intentional (fire-and-forget cleanup, optional best-effort steps).
         High confidence because the matched shape is narrow: wide ``except``
-        target, pass-only body, and no logging call in the handler.
+        target, pass-only or continue-only body, and no logging call in the handler.
 
         Returns:
             Definition for the silent-except rule under the security pillar.
@@ -99,7 +72,7 @@ class SilentExceptRule(Rule):
         )
 
     def analyse(self, unit: AnalysisUnit, context: RuleContext) -> list[Finding]:
-        """Flag ``except:`` / ``except Exception:`` whose body is just ``pass`` / ``...``.
+        """Flag ``except:`` / ``except Exception:`` whose body is just ``pass``, ``...`` or ``continue``.
 
         A logging call in the handler (``logger.error``,
         ``logging.exception``, ``print``, etc.) defuses the rule - the
@@ -111,7 +84,7 @@ class SilentExceptRule(Rule):
             context: Rule execution context (unused - no thresholds).
 
         Returns:
-            One finding per unexplained, pass-only wide handler.
+            One finding per unexplained wide handler that does nothing with the exception.
         """
         if unit.tree is None or "except" not in unit.source:
             return []
@@ -127,7 +100,8 @@ class SilentExceptRule(Rule):
                 continue
             if not _is_wide_exception(node):
                 continue
-            if not is_pass_or_ellipsis_body(node.body):
+            is_continue = len(node.body) == 1 and isinstance(node.body[0], ast.Continue)
+            if not is_continue and not is_pass_or_ellipsis_body(node.body):
                 continue
             if does_exception_handler_log(node):
                 continue
@@ -136,7 +110,7 @@ class SilentExceptRule(Rule):
             findings.append(
                 Finding(
                     rule_id=definition.id,
-                    message="Exception silently swallowed (pass-only handler).",
+                    message=f"Exception silently swallowed ({'continue' if is_continue else 'pass'}-only handler).",
                     file_path=unit.file.display_path,
                     line=node.lineno,
                     severity=definition.default_severity,
@@ -153,17 +127,19 @@ class SilentExceptRule(Rule):
 
 
 def _has_explanatory_comment(handler: ast.ExceptHandler, comments: dict[int, str]) -> bool:
-    """Check whether comments within a pass-only or ellipsis-only handler explain why it swallows the exception.
+    """Check whether comments within a handler explain why it swallows the exception.
 
     Args:
         handler: Exception handler whose inclusive source-line range bounds the comment search.
         comments: Tokenized comment text keyed by one-based source line.
 
     Returns:
-        True when the comments fail the code parse check, signal a reason, and contain a word outside the stock and reason word sets.
-        False for empty or unfinished text, text that parses as code, or text that fails the wording checks.
+        True when the comments hold at least two words that say something beyond the handler itself.
+        False for tool directives, unfinished text, text that parses as code, exception names and stock phrases.
     """
-    prose = " ".join(comments[line] for line in range(handler.lineno, (handler.end_lineno or handler.lineno) + 1) if line in comments)
+    texts = [comments[line] for line in range(handler.lineno, (handler.end_lineno or handler.lineno) + 1) if line in comments]
+    # A directive can carry its reason after a dash, as in "noqa: BLE001 - the stream is gone".
+    prose = " ".join(text.partition(" - ")[2] if is_tool_comment(text) else text for text in texts).strip()
     if not prose or _UNFINISHED_PATTERN.search(prose):
         return False
     # Complete trailing-colon headers to reject parseable disabled code.
@@ -172,9 +148,8 @@ def _has_explanatory_comment(handler: ast.ExceptHandler, comments: dict[int, str
     try:
         ast.parse(candidate)
     except (SyntaxError, RecursionError, MemoryError):
-        words = frozenset(re.findall(r"[a-z]+", prose.lower().replace("'", "").replace("’", "")))
-        gives_reason = bool(words & _REASON_WORDS) or "fall back" in prose.lower() or "in case" in prose.lower()
-        return gives_reason and bool(words - _STOCK_WORDS - _REASON_WORDS)
+        words = set(re.findall(r"[a-z]{2,}", _LIBRARY_NAME.sub(" ", prose).lower().replace("'", "").replace("’", "")))
+        return len(words - _STOCK_WORDS) >= 2
     return False
 
 
@@ -185,12 +160,13 @@ def _is_wide_exception(handler: ast.ExceptHandler) -> bool:
         handler: Exception handler whose caught-type syntax is classified.
 
     Returns:
-        True for a bare handler or an Exception/BaseException name or attribute leaf; False for other shapes.
+        True for a bare handler, ``Exception``, ``BaseException`` or either one read from ``builtins``. False for other shapes, including a
+        library class such as ``pytest.fail.Exception``, which names one specific failure.
     """
     if handler.type is None:
         return True
     if isinstance(handler.type, ast.Name):
         return handler.type.id in _WIDE_EXCEPTION_LEAVES
     if isinstance(handler.type, ast.Attribute):
-        return handler.type.attr in _WIDE_EXCEPTION_LEAVES
+        return handler.type.attr in _WIDE_EXCEPTION_LEAVES and isinstance(handler.type.value, ast.Name) and handler.type.value.id == "builtins"
     return False

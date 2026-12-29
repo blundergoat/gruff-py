@@ -279,3 +279,47 @@ def test_raise_search_walks_each_function_once(monkeypatch: pytest.MonkeyPatch) 
 
     assert answers == [True, True, False, False]
     assert walked == ["raises", "quiet"]
+
+
+@pytest.mark.parametrize(
+    ("docstring", "documented"),
+    [
+        ("Parse a port. Raise ValueError if it is negative, or :exc:`TypeError` for text.", True),
+        ("Parse a port. ``ValueError`` or ``TypeError`` is raised for bad input.", True),
+        ("Parse a port. Raise ValueError if it is negative.", False),
+        ("Parse a port.\n\n    >>> parse(-1)\n    Traceback (most recent call last):\n    ValueError: negative\n    TypeError: text", False),
+        ("Parse a port.\n\n        raise ValueError(port)\n        raise TypeError(port)", False),
+    ],
+    ids=["raise-sentence", "is-raised-sentence", "names-only-one", "doctest-output", "sample-code"],
+)
+def test_prose_that_names_every_exception_documents_them(docstring: str, documented: bool) -> None:
+    """Accept sentences that tie every raised class to ``raise``, but not a partial list or code output.
+
+    Args:
+        docstring: Docstring of a function that raises ValueError and TypeError.
+        documented: Whether it tells the caller about both.
+
+    Returns:
+        None. Checks that the function is reported exactly when a raise is undocumented.
+    """
+    source = (
+        f'def parse(port):\n    """{docstring}"""\n    if isinstance(port, str):\n        raise TypeError(port)\n'
+        "    if port < 0:\n        raise ValueError(port)\n"
+    )
+    assert (MissingRaisesDocRule().analyse(make_unit(source), default_ctx()) == []) is documented
+
+
+def test_method_left_to_subclasses_needs_no_raises_entry():
+    """Skip a method whose whole body raises ``NotImplementedError``, because callers use the subclass method that replaces it.
+
+    Returns:
+        None. Checks that a plain function, another exception and a method with other work are still reported.
+    """
+    src = (
+        'class Storage:\n    """Store files."""\n\n'
+        '    def delete(self, name):\n        """Delete a file."""\n        raise NotImplementedError("subclasses must provide delete()")\n\n'
+        '    def open(self, name):\n        """Open a file."""\n        raise PermissionError(name)\n\n'
+        '    def save(self, name):\n        """Save a file."""\n        if self.closed:\n            raise NotImplementedError\n\n\n'
+        'def create(name):\n    """Create a file."""\n    raise NotImplementedError(name)\n'
+    )
+    assert sorted(f.symbol or "" for f in MissingRaisesDocRule().analyse(make_unit(src), default_ctx())) == ["Storage.open", "Storage.save", "create"]

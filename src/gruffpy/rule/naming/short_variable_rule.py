@@ -3,7 +3,7 @@
 Use this rule to nudge developers and coding agents away from throwaway local names like `a = fetch_user()` while keeping common idioms quiet.
 Teams can customise the allowlist with `acceptedShortNames` in `.gruff-py.yaml` or `pyproject.toml`.
 
-- Allowed by default: `i`, `j`, `k`, `n`, `m`, `x`, `y`, `z`, `e`, `_`, and `f`, plus PEP 484 `TypeVar`, `ParamSpec`, and `TypeVarTuple` bindings.
+- Allowed by default: `i`, `j`, `k`, `n`, `m`, `x`, `y`, `z`, `e`, `_`, and `f`, PEP 484 type variables, and `r, g, b` unpacked together.
 - Out of scope: function parameters (common in math signatures) and test files (where tiny fixture placeholders are idiomatic).
 """
 
@@ -18,7 +18,9 @@ from gruffpy.parser.analysis_unit import AnalysisUnit
 from gruffpy.parser.node_index import walk_nodes
 from gruffpy.rule.context import RuleContext
 from gruffpy.rule.definition import RuleDefinition
+from gruffpy.rule.docs._helpers import is_test_file
 from gruffpy.rule.rule import Rule
+from gruffpy.rule.size._lines import owning_scope
 
 _DEFAULT_ACCEPTED: tuple[str, ...] = ("i", "j", "k", "n", "m", "x", "y", "z", "e", "_", "f")
 _TYPE_PARAMETER_CONSTRUCTORS: frozenset[str] = frozenset({"TypeVar", "ParamSpec", "TypeVarTuple"})
@@ -60,13 +62,14 @@ class ShortVariableRule(Rule):
             context: Rule execution context supplying the user's `acceptedShortNames` list when configured.
 
         Returns:
-            One finding per `(name, line)` short-name assignment; an empty list when the AST is absent, the file is a test, or all names are allowed.
+            One finding per short name in each scope that assigns it, on its first line.
+            An empty list when the AST is absent, the file is a test, or all names are allowed.
         """
         # Non-Python files, syntax failures, and budget-skipped files have no AST to walk.
         if unit.tree is None:
             return []
         # Skip test files because fixture builders and assertion helpers routinely use tiny local placeholders.
-        if _is_test_file(unit.file.display_path):
+        if is_test_file(unit.file.display_path):
             return []
         definition = self.definition()
         accepted = _accepted_short_names(context, definition)
@@ -99,7 +102,7 @@ def _short_variable_findings(
     definition: RuleDefinition,
     accepted: frozenset[str],
 ) -> list[Finding]:
-    """Report each disallowed single-character assignment at most once per `(name, line)` in the file.
+    """Report each disallowed single-character name once in every function, class or module body that assigns it.
 
     Args:
         unit: Parsed source file whose display path attaches to emitted findings; `unit.tree` must not be None.
@@ -113,64 +116,73 @@ def _short_variable_findings(
         AssertionError: When `unit.tree` is None (prevented by the guard in `analyse`).
     """
     assert unit.tree is not None
-    findings: list[Finding] = []
-    seen: set[tuple[str, int]] = set()
-    # Inspect every ordinary and annotated assignment target and deduplicate chained targets on the same line.
-    for name, lineno in _assigned_names(unit.tree):
-        # Emit a finding only for unseen single-character names outside the user's allowlist.
-        if _should_report_short_name(name, lineno, accepted, seen):
-            findings.append(_short_variable_finding(unit, definition, name, lineno))
-    return findings
+    typing_names = _names_of_typing(unit.tree)
+    first_lines: dict[tuple[str, ast.AST | None], int] = {}
+    colour_scopes: set[ast.AST | None] = set()
+    # Inspect every ordinary and annotated assignment target. One rename fixes every assignment to a name in its scope.
+    for node in walk_nodes(unit.tree):
+        names = _assignment_names(node, typing_names)
+        # `r, g, b = colour` names its parts as plainly as `x, y = point` does, and `a` is their transparency.
+        if {"r", "g", "b"} <= {name for name, _ in names}:
+            colour_scopes.add(owning_scope(node))
+        for name, lineno in names:
+            if len(name) == 1 and name not in accepted:
+                key = (name, owning_scope(node))
+                first_lines[key] = min(lineno, first_lines.get(key, lineno))
+    return [
+        _short_variable_finding(unit, definition, name, lineno)
+        for (name, scope), lineno in first_lines.items()
+        if not (scope in colour_scopes and name in {"r", "g", "b", "a"})
+    ]
 
 
-def _assigned_names(tree: ast.AST) -> list[tuple[str, int]]:
-    """Collect assigned variable names and line numbers across the entire module AST.
+def _names_of_typing(tree: ast.AST) -> frozenset[str]:
+    """Collect the names a file uses for the typing modules, such as ``t`` after ``import typing as t``.
 
     Args:
-        tree: Root of the parsed Python module, including nested functions and classes.
+        tree: Parsed module, whose imports may also sit inside ``if TYPE_CHECKING``.
 
     Returns:
-        Name and one-based line pairs from ordinary and annotated assignments in walk order; an empty list when no assignments exist.
+        ``typing`` and ``typing_extensions`` with every alias the file gives them.
     """
-    names: list[tuple[str, int]] = []
-    # Walk every AST node so locals inside functions, methods, and class bodies are all checked.
-    for node in walk_nodes(tree):
-        names.extend(_assignment_names(node))
-    return names
+    imported = [alias for node in walk_nodes(tree) if isinstance(node, ast.Import) for alias in node.names]
+    return _TYPING_MODULES | {alias.asname for alias in imported if alias.asname and alias.name in _TYPING_MODULES}
 
 
-def _assignment_names(node: ast.AST) -> list[tuple[str, int]]:
+def _assignment_names(node: ast.AST, typing_names: frozenset[str]) -> list[tuple[str, int]]:
     """Extract direct target names from one assignment node, skipping PEP 484 type-parameter declarations.
 
     Args:
         node: AST node being classified as an ordinary assignment, an annotated assignment, or another construct.
+        typing_names: Names that the file uses for the typing modules.
 
     Returns:
         Name and line pairs for scannable targets; an empty list for type-parameter bindings (such as `T = TypeVar("T")`) or non-assignment nodes.
     """
     # Ordinary assignments like `q = fetch()` are scanned unless the right-hand side builds a typing parameter like `T = TypeVar("T")`.
     if isinstance(node, ast.Assign):
-        if _is_type_parameter_call(node.value):
+        if _is_type_parameter_call(node.value, typing_names):
             return []
         return _assign_target_names(node)
     # Annotated assignments like `q: int = 1` follow the same typing-parameter exemption.
     if isinstance(node, ast.AnnAssign):
-        if _is_type_parameter_call(node.value):
+        if _is_type_parameter_call(node.value, typing_names):
             return []
         return _target_names(node.target)
     return []
 
 
-def _is_type_parameter_call(value: ast.expr | None) -> bool:
+def _is_type_parameter_call(value: ast.expr | None, typing_names: frozenset[str]) -> bool:
     """Check whether an assigned expression constructs a PEP 484 `TypeVar`, `ParamSpec`, or `TypeVarTuple`.
 
     Lets developers declare conventional single-letter type variables (`T`, `K`, `V`, `P`) without triggering short-variable noise.
 
     Args:
         value: Right-hand side expression of an assignment, or None for a bare annotation such as `x: int`.
+        typing_names: Names that the file uses for the typing modules.
 
     Returns:
-        True for bare or `typing`/`typing_extensions`-qualified type-parameter constructors; False for None or any other expression.
+        True for type-parameter constructors that are bare or qualified by a typing module; False for None or any other expression.
     """
     # Bare annotations (`value is None`) and non-call expressions cannot be type-parameter constructor calls.
     if not isinstance(value, ast.Call):
@@ -179,9 +191,9 @@ def _is_type_parameter_call(value: ast.expr | None) -> bool:
     # Match direct imports such as `from typing import TypeVar; T = TypeVar("T")`.
     if isinstance(callee, ast.Name):
         return callee.id in _TYPE_PARAMETER_CONSTRUCTORS
-    # Match module-qualified calls such as `typing.TypeVar("T")` or `typing_extensions.ParamSpec("P")`.
+    # Match module-qualified calls such as `typing.TypeVar("T")`, or `t.TypeVar("T")` after `import typing as t`.
     if isinstance(callee, ast.Attribute) and isinstance(callee.value, ast.Name):
-        return callee.value.id in _TYPING_MODULES and callee.attr in _TYPE_PARAMETER_CONSTRUCTORS
+        return callee.value.id in typing_names and callee.attr in _TYPE_PARAMETER_CONSTRUCTORS
     return False
 
 
@@ -219,33 +231,6 @@ def _target_names(target: ast.AST) -> list[tuple[str, int]]:
     return []
 
 
-def _should_report_short_name(
-    name: str,
-    lineno: int,
-    accepted: frozenset[str],
-    seen: set[tuple[str, int]],
-) -> bool:
-    """Decide whether an assigned name should produce a finding and record it so the same line is not reported twice.
-
-    Args:
-        name: Assigned variable identifier to check.
-        lineno: One-based line number distinguishing separate assignments to the same name.
-        accepted: Allowed single-character spellings from defaults or user config.
-        seen: Mutable set of already-reported `(name, lineno)` pairs; updated only when returning True.
-
-    Returns:
-        True for an unseen disallowed single-character variable; False leaves `seen` unchanged.
-    """
-    # Skip duplicate appearances of the same name on the same line (for example `q = q = 1`).
-    if (name, lineno) in seen:
-        return False
-    # Ignore multi-character identifiers and single-character names the developer or defaults explicitly allow.
-    if len(name) != 1 or name in accepted:
-        return False
-    seen.add((name, lineno))
-    return True
-
-
 def _short_variable_finding(
     unit: AnalysisUnit,
     definition: RuleDefinition,
@@ -278,19 +263,3 @@ def _short_variable_finding(
         secondary_pillars=definition.secondary_pillars,
         metadata={"identifier": name},
     )
-
-
-def _is_test_file(display_path: str) -> bool:
-    """Apply the short-variable rule's test-directory and root-test-file exemption.
-
-    Args:
-        display_path: Display path whose slashes and case are normalized before matching.
-
-    Returns:
-        True for a test or tests parent directory, or a root-level filename starting test_ and ending .py; otherwise False.
-    """
-    normalized = display_path.replace("\\", "/").lower()
-    name = normalized.rsplit("/", 1)[-1]
-    if any(part in {"test", "tests"} for part in normalized.split("/")[:-1]):
-        return True
-    return "/" not in normalized and name.startswith("test_") and name.endswith(".py")

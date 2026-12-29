@@ -374,6 +374,19 @@ def qualified_symbol(node: ast.AST, parents: list[ast.AST]) -> str:
     return ".".join(parts) if parts else "<module>"
 
 
+def owning_scope(node: ast.AST) -> ast.AST | None:
+    """Find the function or class whose body holds a node, so a naming rule can report each name once per scope.
+
+    Args:
+        node: AST node with parent links attached by the parser.
+
+    Returns:
+        Nearest enclosing function or class; None for module-level code.
+    """
+    scopes = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
+    return next((ancestor for ancestor in reversed(parent_chain(node)) if isinstance(ancestor, scopes)), None)
+
+
 def parent_chain(node: ast.AST) -> list[ast.AST]:
     """Return ancestors in outermost-to-immediate-parent order, excluding the supplied node.
 

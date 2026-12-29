@@ -52,16 +52,17 @@ def test_high_density_emits():
 
 
 def test_only_comment_markers_count() -> None:
-    """Distinguish a real reminder from the same word in a string or identifier.
+    """Distinguish a real reminder from the same word in a string or identifier, and leave one or two reminders alone.
 
     Returns:
-        None. Adding a trailing comment changes the count from zero to one.
+        None. Checks that the first finding appears with the third comment.
     """
-    source = 'TODO = "# TODO: sample text"\nlabel = TODO'
+    source = 'TODO = "# TODO: sample text"\nlabel = TODO  # TODO: localise the label\n'
     rule = TodoDensityRule()
     assert rule.analyse(make_unit(source), default_ctx()) == []
-    findings = rule.analyse(make_unit(source + "  # TODO: localise the label\n"), default_ctx())
-    assert [item.metadata["markers"] for item in findings] == [1]
+    assert rule.analyse(make_unit(source + "# TODO: cache it\n"), default_ctx()) == []
+    findings = rule.analyse(make_unit(source + "# TODO: cache it\n# FIXME: drop the global\n"), default_ctx())
+    assert [item.metadata["markers"] for item in findings] == [3]
 
 
 def test_rule_defining_docs_file_is_exempt():

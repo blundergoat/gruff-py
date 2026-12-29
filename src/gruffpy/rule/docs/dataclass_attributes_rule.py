@@ -11,16 +11,18 @@ from gruffpy.finding.rule_tier import RuleTier
 from gruffpy.finding.severity import Severity
 from gruffpy.parser.analysis_unit import AnalysisUnit
 from gruffpy.parser.node_index import walk_nodes
-from gruffpy.rule._python_dynamism import has_dataclass_decorator
+from gruffpy.rule._python_dynamism import _decorator_name, has_dataclass_decorator
 from gruffpy.rule.context import RuleContext
 from gruffpy.rule.definition import RuleDefinition
 from gruffpy.rule.docs._docstring_parser import extract_docstring
-from gruffpy.rule.docs._helpers import is_public
+from gruffpy.rule.docs._helpers import is_nested_in_function, is_public, is_test_file
 from gruffpy.rule.rule import Rule
 from gruffpy.rule.size._lines import parent_chain, qualified_symbol
+from gruffpy.source.comment_scanner import is_tool_comment, scan_comments
 
 _FIELD_PATTERN = re.compile(r"^\s*([A-Za-z_][A-Za-z0-9_]*)\s*(?::|\(|-|$)")
-_SPHINX_FIELD_PATTERN = re.compile(r":(?:ivar|cvar)\s+([A-Za-z_][A-Za-z0-9_]*)\s*:")
+_SPHINX_FIELD_PATTERN = re.compile(r":(?:ivar|cvar|var|param)\s+(?:[^\s:][^:\n]*\s)?([A-Za-z_][A-Za-z0-9_]*)\s*:")
+_ATTRS_FIELD_CALLS = frozenset({"attrib", "field", "ib"})
 _BULLET_FIELD_PATTERN = re.compile(r"^\s*[-*]\s+`?([A-Za-z_][A-Za-z0-9_]*)`?\s*(?::|-)")
 
 
@@ -76,13 +78,22 @@ class DataclassAttributesRule(Rule):
         )
         allow_bullets = bool(settings.options.get("allow_bullets", definition.default_options["allow_bullets"]))
         findings: list[Finding] = []
+        notes: dict[int, bool] | None = None
         for node in walk_nodes(unit.tree):
             if not isinstance(node, ast.ClassDef) or not is_public(node.name) or not has_dataclass_decorator(node):
+                continue
+            # The missing-class-docstring rule skips these too, because the test around them shows what they hold.
+            if is_test_file(unit.file.display_path) and is_nested_in_function(node):
                 continue
             fields, attribute_docs = _dataclass_fields(node)
             if len(fields) < min_fields:
                 continue
-            covered = attribute_docs.union(_documented_fields(extract_docstring(node), fields=fields, allow_bullets=allow_bullets))
+            docstring = extract_docstring(node)
+            covered = attribute_docs.union(_documented_fields(docstring, fields=fields, allow_bullets=allow_bullets))
+            covered = covered or _fields_in_prose(docstring or "", fields)
+            if not covered:
+                notes = _field_notes(unit.source) if notes is None else notes
+                covered = _commented_fields(node, fields, notes)
             if covered and (not require_all_fields or covered.issuperset(fields)):
                 continue
             findings.append(
@@ -113,9 +124,10 @@ def _positive_int(value: Any, *, fallback: int) -> int:
 
 
 def _dataclass_fields(node: ast.ClassDef) -> tuple[tuple[str, ...], set[str]]:
-    """Collect the public names a class body assigns directly, skipping annotations whose leaf name is ClassVar.
+    """Collect the public fields a class body declares directly, skipping annotations whose leaf name is ClassVar.
 
-    Include bare-name annotated assignments and single-target plain assignments, retaining only names accepted by is_public.
+    Include annotated names and attrs fields such as ``port = attr.ib()``, retaining only names accepted by is_public.
+    Any other plain assignment is an ordinary class attribute, which the generated ``__init__`` does not take.
     An adjacent nonblank string literal documents the preceding field under PEP 257.
 
     Args:
@@ -132,10 +144,12 @@ def _dataclass_fields(node: ast.ClassDef) -> tuple[tuple[str, ...], set[str]]:
         if isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name):
             field_name = stmt.target.id
             annotation = stmt.annotation
-        elif isinstance(stmt, ast.Assign) and len(stmt.targets) == 1:
-            target = stmt.targets[0]
-            if isinstance(target, ast.Name):
-                field_name = target.id
+        elif (
+            isinstance(stmt, ast.Assign)
+            and isinstance(stmt.targets[0], ast.Name)
+            and _decorator_name(stmt.value).split(".")[-1] in _ATTRS_FIELD_CALLS
+        ):
+            field_name = stmt.targets[0].id
         if field_name is None or not is_public(field_name):
             continue
         if annotation is not None and _annotation_leaf(annotation) == "ClassVar":
@@ -151,6 +165,54 @@ def _dataclass_fields(node: ast.ClassDef) -> tuple[tuple[str, ...], set[str]]:
             ):
                 documented.add(field_name)
     return tuple(fields), documented
+
+
+def _fields_in_prose(docstring: str, fields: tuple[str, ...]) -> set[str]:
+    """Find fields that the text itself explains, as an ``Args:`` entry, a plain ``name: text`` line or a name in backticks.
+
+    Args:
+        docstring: Text of the class docstring.
+        fields: Public field names that count.
+
+    Returns:
+        Names found this way when they are at least half of the fields, because one mention says little about the payload. Empty otherwise.
+    """
+    found = {name for name in fields if re.search(rf"`{name}`|^[ \t]*{name}[ \t]*(?:\([^()]*\)[ \t]*)?:\s+\S", docstring, re.MULTILINE)}
+    return found if len(found) * 2 >= len(fields) else set()
+
+
+def _field_notes(source: str) -> dict[int, bool]:
+    """Read the comments of a file once, for all of its classes.
+
+    Args:
+        source: Text of the file.
+
+    Returns:
+        Lines with a comment that is not for a tool, and whether the comment has the line to itself.
+    """
+    lines = source.split("\n")
+    return {comment.line: lines[comment.line - 1].lstrip().startswith("#") for comment in scan_comments(source) if not is_tool_comment(comment.body)}
+
+
+def _commented_fields(node: ast.ClassDef, fields: tuple[str, ...], notes: dict[int, bool]) -> set[str]:
+    """Find fields explained by a comment on their own line or directly above it.
+
+    Args:
+        node: Class whose annotated fields are checked.
+        fields: Public field names that count.
+        notes: Comment lines of the file, as _field_notes returns them.
+
+    Returns:
+        Names with such a comment when at least half of the fields have one, because a stray comment says little about the payload.
+        Empty otherwise. Tool comments such as ``# noqa`` do not count.
+    """
+    found: set[str] = set()
+    for statement in node.body:
+        if not isinstance(statement, ast.AnnAssign) or not isinstance(statement.target, ast.Name) or statement.target.id not in fields:
+            continue
+        if statement.end_lineno in notes or notes.get(statement.lineno - 1):
+            found.add(statement.target.id)
+    return found if len(found) * 2 >= len(fields) else set()
 
 
 def _annotation_leaf(annotation: ast.AST) -> str:

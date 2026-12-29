@@ -21,19 +21,21 @@ def _write(path: Path, text: str = "") -> None:
     path.write_text(text, encoding="utf-8")
 
 
-def test_a_line_git_cannot_use_is_skipped_and_the_rest_apply(tmp_path: Path) -> None:
-    """Skip a lone ``!`` and a trailing-backslash line, as git does, and still apply the file's other patterns.
+@pytest.mark.parametrize("ignore_file", ["!\n*.bin\n\\\n", "[z-a]w\n*.bin\n[a-\\d]x\n"], ids=["matches-nothing", "reversed-range"])
+def test_a_line_pathspec_cannot_compile_is_skipped_and_the_rest_apply(ignore_file: str, tmp_path: Path) -> None:
+    """Skip each line pathspec cannot compile and still apply the file's other patterns.
 
-    git check-ignore ignores ``a.bin`` and keeps ``a.py`` for this exact file; before, pathspec raised on the first line
-    and the scan ended with a traceback.
+    git check-ignore ignores ``a.bin`` and keeps ``a.py`` for both files; before, the first line of each ended the scan
+    with a traceback.
 
     Args:
+        ignore_file: Text of a .gitignore whose only usable pattern stands between two that do not compile.
         tmp_path: Root holding the .gitignore, one ignored binary and one module.
 
     Returns:
         None. Asserts that the matcher loads the file and agrees with git on both paths.
     """
-    _write(tmp_path / ".gitignore", "!\n*.bin\n\\\n")
+    _write(tmp_path / ".gitignore", ignore_file)
     _write(tmp_path / "a.bin")
     _write(tmp_path / "a.py")
 

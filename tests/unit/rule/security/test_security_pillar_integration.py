@@ -14,13 +14,13 @@ import socket
 import ssl
 import subprocess
 import tempfile
-import xml.etree.ElementTree as ET
 import yaml
 
 from contextlib import suppress
 from django.utils.safestring import mark_safe
 from flask import Flask, request
 from flask_cors import CORS
+from lxml import etree
 
 
 SECRET_KEY = "do-not-ship-this"
@@ -43,7 +43,7 @@ def echo():
     token = random.randint(0, 99999999)
     requests.get(request.args["url"], verify=False)
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLSv1)
-    tree = ET.parse(request.args["doc"])
+    tree = etree.parse(request.args["doc"])
     env = jinja2.Environment(loader=loader)
     rendered = mark_safe(request.args["html"])
     client = paramiko.SSHClient()

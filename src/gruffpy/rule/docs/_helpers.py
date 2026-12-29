@@ -102,6 +102,26 @@ def returns_value(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
     return False
 
 
+def never_returns(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
+    """Recognize a function that can only end by raising or exiting.
+
+    Args:
+        fn: Function node whose return annotation and own body are inspected.
+
+    Returns:
+        True for a ``NoReturn`` or ``Never`` annotation, bare, qualified or quoted.
+        True also for an unannotated body that ends in ``raise`` and has no ``return`` or ``yield``.
+    """
+    annotation = fn.returns
+    if annotation is None:
+        return isinstance(fn.body[-1], ast.Raise) and not any(isinstance(node, ast.Return | ast.Yield | ast.YieldFrom) for node in own_body_nodes(fn))
+    if isinstance(annotation, ast.Constant):
+        return annotation.value in {"NoReturn", "Never"}
+    if isinstance(annotation, ast.Attribute):
+        return annotation.attr in {"NoReturn", "Never"}
+    return isinstance(annotation, ast.Name) and annotation.id in {"NoReturn", "Never"}
+
+
 def quoted_names(names: list[str]) -> str:
     """Return names as a quoted English list, such as 'x', 'y' and 'z'.
 
@@ -173,6 +193,18 @@ def is_test_file(display_path: str) -> bool:
     return (name.startswith("test_") or name.endswith("_test.py")) and name.endswith(".py")
 
 
+def is_nested_in_function(node: ast.ClassDef) -> bool:
+    """Return whether a class definition is nested inside any function or method.
+
+    Args:
+        node: Class definition whose attached parent chain is inspected.
+
+    Returns:
+        True when an enclosing FunctionDef or AsyncFunctionDef exists in the parent chain; False otherwise.
+    """
+    return any(isinstance(parent, ast.FunctionDef | ast.AsyncFunctionDef) for parent in parent_chain(node))
+
+
 def is_property_setter_or_deleter(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
     """Identify functions the documentation rules treat as property setters or deleters by their decorator spelling.
 
@@ -218,6 +250,49 @@ def signature_param_names(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> list[st
     return names
 
 
+def annotated_doc_parameters(node: ast.FunctionDef | ast.AsyncFunctionDef) -> set[str]:
+    """Find parameters documented in the signature, as in ``name: Annotated[str, Doc("Who to greet.")]``.
+
+    Args:
+        node: Function whose parameter annotations are read.
+
+    Returns:
+        Names whose annotation carries a ``Doc`` call with literal text; empty when none do.
+    """
+    arguments = [*node.args.posonlyargs, *node.args.args, *node.args.kwonlyargs]
+    arguments += [argument for argument in (node.args.vararg, node.args.kwarg) if argument]
+    return {argument.arg for argument in arguments if any(_is_doc_text(item) for item in _annotated_metadata(argument.annotation))}
+
+
+def _annotated_metadata(annotation: ast.expr | None) -> list[ast.expr]:
+    """List what follows the type inside ``Annotated[...]``.
+
+    Args:
+        annotation: Parameter annotation, or None when the parameter has none.
+
+    Returns:
+        Metadata expressions in source order; empty for any other annotation.
+    """
+    if not isinstance(annotation, ast.Subscript) or not isinstance(annotation.slice, ast.Tuple):
+        return []
+    return annotation.slice.elts[1:] if _decorator_name(annotation.value).split(".")[-1] == "Annotated" else []
+
+
+def _is_doc_text(item: ast.expr) -> bool:
+    """Recognise a ``Doc("...")`` call that holds non-blank literal text.
+
+    Args:
+        item: One metadata expression from an ``Annotated`` annotation.
+
+    Returns:
+        True when the call documents the parameter.
+    """
+    if not isinstance(item, ast.Call) or _decorator_name(item).split(".")[-1] != "Doc" or not item.args:
+        return False
+    text = item.args[0]
+    return isinstance(text, ast.Constant) and isinstance(text.value, str) and bool(text.value.strip())
+
+
 def has_none_only_return(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
     """Return whether a function's return annotation is exactly None.
 
@@ -260,14 +335,32 @@ def has_raise_in_body(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
         fn: Function node whose body should be inspected; later changes to its body do not refresh the stored answer.
 
     Returns:
-        True for an escaping raise or an uncertain match. False when every explicit raise is handled locally or there are none.
+        True for an escaping raise or an uncertain match.
+        False when every explicit raise is handled locally, when there are none, or when the method only leaves its work to subclasses.
     """
     cached = getattr(fn, _RAISE_CACHE_ATTR, None)
     if isinstance(cached, bool):
         return cached
-    raises = _own_scope_raises(fn)
+    raises = not is_left_to_subclasses(fn) and _own_scope_raises(fn)
     setattr(fn, _RAISE_CACHE_ATTR, raises)
     return raises
+
+
+def is_left_to_subclasses(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
+    """Recognize a method that only raises ``NotImplementedError``, because callers use the subclass method that replaces it.
+
+    Args:
+        fn: Function node with parent links attached.
+
+    Returns:
+        True when that ``raise`` is the whole body after any docstring. False for a plain function, which no subclass can replace.
+    """
+    if not isinstance(getattr(fn, "parent", None), ast.ClassDef):
+        return False
+    statements = fn.body if ast.get_docstring(fn) is None else fn.body[1:]
+    if len(statements) != 1 or not isinstance(statements[0], ast.Raise) or statements[0].exc is None:
+        return False
+    return _decorator_name(statements[0].exc) == "NotImplementedError"
 
 
 def _own_scope_raises(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:

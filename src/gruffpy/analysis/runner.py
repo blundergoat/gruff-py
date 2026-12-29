@@ -5,13 +5,15 @@ Reporters use the completed result without applying configuration or suppression
 """
 
 import ast
-from collections.abc import Callable, Mapping
+from collections import Counter
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 
 from gruffpy.analysis.analysis_run_request import AnalysisRunRequest
 from gruffpy.analysis.baseline import (
     BaselineCollision,
+    BaselineEntry,
     BaselineError,
     BaselineOptions,
     BaselineReport,
@@ -21,7 +23,9 @@ from gruffpy.analysis.baseline import (
     is_unreviewed_baseline_status,
     migrate_baseline,
     require_overwritable_default_path,
+    require_separate_destination,
 )
+from gruffpy.analysis.baseline_coverage import BaselineCoverage
 from gruffpy.analysis.changed_region import (
     CHANGED_REGION_DIAGNOSTIC_TYPE,
     ChangedRegionSet,
@@ -44,6 +48,7 @@ from gruffpy.finding.baseline_identity import (
     declaration_position_from_spans,
     declaration_spans,
     finding_identities,
+    has_baseline_identity,
 )
 from gruffpy.finding.confidence import Confidence
 from gruffpy.finding.fail_threshold import FailThreshold
@@ -61,6 +66,7 @@ from gruffpy.scoring.score_report import ScoreReport
 from gruffpy.source.discovery import SourceDiscovery, SourceDiscoveryResult, assert_portable_source_files
 from gruffpy.source.source_file import SourceFile
 from gruffpy.suppression.filter import apply_suppressions
+from gruffpy.suppression.generated_file_filter import drop_generated_file_findings
 from gruffpy.suppression.inline_suppression_filter import apply_inline_suppressions
 from gruffpy.suppression.parser import ParsedSuppressions, parse_suppressions
 from gruffpy.suppression.sensitive_exclusion_filter import (
@@ -93,7 +99,6 @@ class _ReportAssembly:
     exit_code: int
     score: ScoreReport
     display_filter: FindingDisplayFilter
-    hidden_by_display_filter: int
     partial_context_caveat: str | None
     baseline_report: BaselineReport | None
     changed: ChangedRegionSet
@@ -101,6 +106,7 @@ class _ReportAssembly:
     config_warnings: tuple[str, ...]
     suppressions: tuple[SuppressionSummary, ...]
     suppressed_findings: tuple[SuppressedFinding, ...]
+    size_namesakes: dict[str, int]
 
 
 def _evaluated_file_count(units: list[AnalysisUnit]) -> int:
@@ -139,7 +145,7 @@ def run_analysis(request: AnalysisRunRequest) -> AnalysisReport:
     # Explicit outer rules still use the nested project's own project-relative exclusions, including during Git replay.
     if request.launch_exclusions and request.launch_exclusions.nested_patterns is not None:
         config = config.with_ignored_path_patterns(request.launch_exclusions.nested_patterns)
-    project_selection = config.rule_selection
+    project_config = config
     config, fail_threshold = _resolve_threshold_and_exclusions(request, config, registry)
     profile_pillars = _active_security_pillars(config, registry) if request.security_profile else None
     config = _apply_deep_scan_budget_override(config, request.deep_scan_budget)
@@ -164,22 +170,18 @@ def run_analysis(request: AnalysisRunRequest) -> AnalysisReport:
         reference_trees=reference_trees or (),
     )
     # A rule that never ran cannot confirm a fix. Limit stale baseline checks while preserving file coverage for project-wide rules.
-    baseline_scope = scan_scope if config.rule_selection == project_selection else "partial-scope"
+    baseline_scope = scan_scope if config.rule_selection == project_config.rule_selection else "partial-scope"
     baseline_report, baseline_statuses = _handle_baseline(
         project_root=request.project_root,
         findings=findings,
         diagnostics=diagnostics,
-        options=request.baseline if request.baseline is not None else BaselineOptions(),
+        options=request.baseline or BaselineOptions(),
+        coverage=_write_coverage(request, config, project_config, registry, discovery_result, diagnostics, scan_scope),
         scan_scope=baseline_scope,
         declaration_position=declaration_position,
         changed=changed,
     )
-    changed_filter_result = filter_findings_for_changed_regions(
-        findings,
-        units,
-        changed,
-        request.changed_scope,
-    )
+    changed_filter_result = filter_findings_for_changed_regions(findings, units, changed, request.changed_scope)
     findings = changed_filter_result.findings
     suppressed_findings = _filter_suppressed_findings_for_changed_regions(
         suppressed_findings,
@@ -198,8 +200,12 @@ def run_analysis(request: AnalysisRunRequest) -> AnalysisReport:
         profile_pillars=profile_pillars,
     )
 
+    gate_findings = findings
+    if baseline_report is not None and baseline_report.stale_evaluation == "generated":
+        gate_findings = [item for item in findings if not has_baseline_identity(item)]
+        baseline_statuses = {id(item): "notEligible" for item in gate_findings}
     exit_code = compute_exit_code(
-        findings,
+        gate_findings,
         diagnostics,
         fail_threshold,
         min_confidence=request.min_confidence,
@@ -207,7 +213,6 @@ def run_analysis(request: AnalysisRunRequest) -> AnalysisReport:
     )
     display_filter = request.display_filter.with_configured_floor(config.display_floor)
     display_findings = display_filter.filter_findings(findings)
-    hidden_by_display_filter = len(findings) - len(display_findings)
     partial_context_caveat = _partial_project_context_caveat(registry, config, scan_scope)
 
     return _build_report(
@@ -224,7 +229,6 @@ def run_analysis(request: AnalysisRunRequest) -> AnalysisReport:
             exit_code=exit_code,
             score=score,
             display_filter=display_filter,
-            hidden_by_display_filter=hidden_by_display_filter,
             partial_context_caveat=partial_context_caveat,
             baseline_report=baseline_report,
             changed=changed,
@@ -232,8 +236,26 @@ def run_analysis(request: AnalysisRunRequest) -> AnalysisReport:
             config_warnings=config_warnings,
             suppressions=suppressions,
             suppressed_findings=suppressed_findings,
+            size_namesakes=_size_namesakes(findings, declaration_position),
         )
     )
+
+
+def _size_namesakes(findings: list[Finding], declaration_position: DeclarationPositionResolver) -> dict[str, int]:
+    """Count the functions that share each oversized function's name, so the hook compares lengths only when both versions hold as many.
+
+    Args:
+        findings: Findings with their baseline identities assigned.
+        declaration_position: Lists every declaration of a name in a file, including those with no finding.
+
+    Returns:
+        Counts keyed by baseline identity. A finding without an identity adds nothing.
+    """
+    return {
+        finding.baseline_identity: len(declaration_position.same_named_positions(finding))
+        for finding in findings
+        if finding.rule_id == "size.function-length" and finding.baseline_identity is not None
+    }
 
 
 def _collect_unsuppressed_findings(
@@ -271,6 +293,7 @@ def _collect_unsuppressed_findings(
         config=config,
         scan_scope=scan_scope,
         reference_trees=reference_trees,
+        has_unparsed_files=_has_unparsed_files(units),
     )
     suppressions_by_file = _parse_suppressions(units, registry)
     diagnostics.extend(_suppression_diagnostics(suppressions_by_file))
@@ -319,7 +342,7 @@ def _build_report(assembly: _ReportAssembly) -> AnalysisReport:
         score=assembly.score,
         # The effective filter, so a configured minimumSeverity floor is reported exactly as the flag is.
         filters=assembly.display_filter,
-        hidden_by_display_filter=assembly.hidden_by_display_filter,
+        hidden_by_display_filter=len(assembly.summary_findings) - len(assembly.display_findings),
         partial_context_caveat=assembly.partial_context_caveat,
         extensions=ReportExtensions(
             baseline=assembly.baseline_report,
@@ -340,6 +363,7 @@ def _build_report(assembly: _ReportAssembly) -> AnalysisReport:
             include_ignored=assembly.request.include_ignored,
             summary_findings=tuple(assembly.summary_findings),
             scanned_paths=assembly.scanned_paths,
+            size_namesakes=assembly.size_namesakes,
         ),
     )
 
@@ -654,9 +678,10 @@ def _collect_findings(
         suppressions_by_file: Parsed suppression directives keyed by display path; a file absent from it has no directives applied.
 
     Returns:
-        Findings that survive the directives, sorted by file path, line (a finding without a line sorts as line 0), rule id and message.
+        Findings that survive the directives and the generated-file check, sorted by file path, line (a finding without a line sorts as
+        line 0), rule id and message.
     """
-    findings = registry.analyse(units, context)
+    findings = drop_generated_file_findings(registry.analyse(units, context), units)
     findings = apply_suppressions(findings, suppressions_by_file)
     # Findings without a source line sort at the file start so repeated CLI runs remain stable.
     findings.sort(key=lambda f: (f.file_path, f.line if f.line is not None else 0, f.rule_id, f.message))
@@ -676,7 +701,15 @@ def _with_baseline_identities(findings: list[Finding], declaration_position: Dec
     """
     identities = finding_identities(findings, declaration_position)
     return [
-        finding if named is None else replace(finding, baseline_identity=named.identity, baseline_subject=named.subject)
+        finding
+        if named is None
+        else replace(
+            finding,
+            baseline_identity=named.identity,
+            baseline_subject=named.subject,
+            declaration_count=named.declaration_count,
+            has_moved_ordinal=named.has_moved_ordinal,
+        )
         for finding, named in zip(findings, identities, strict=True)
     ]
 
@@ -715,6 +748,78 @@ def _filter_suppressed_findings_for_changed_regions(
     return tuple(entry for entry in suppressed_findings if id(entry.finding) in kept_ids)
 
 
+def _write_coverage(
+    request: AnalysisRunRequest,
+    config: AnalysisConfig,
+    project_config: AnalysisConfig,
+    registry: RuleRegistry,
+    discovery: SourceDiscoveryResult,
+    diagnostics: list[RunDiagnostic],
+    scan_scope: str,
+) -> BaselineCoverage | None:
+    """Keep coverage information only for writes that can replace previous reviews.
+
+    Args:
+        request: Targets, baseline options and configuration overrides.
+        config: Selected settings used by this run.
+        project_config: Settings before CLI selectors.
+        registry: Rules available to this tool.
+        discovery: Scanned and ignored inputs.
+        diagnostics: Includes per-file deep scan limits.
+        scan_scope: Whether project-wide rules received complete source context.
+
+    Returns:
+        A replacement check or None if this command does not need one.
+    """
+    options = request.baseline or BaselineOptions()
+    if options.generate_path is not None and not options.force_overwrite:
+        return BaselineCoverage(
+            root=request.project_root,
+            destination=options.generate_path,
+            scanned=frozenset(file.display_path for file in discovery.files),
+            limited=frozenset(d.file_path or d.path or "" for d in diagnostics if d.type == "bounded-deep-scan"),
+            ignored=discovery.ignored_paths,
+            active=frozenset(rule.definition().id for rule in registry.enabled_rules(config)),
+            configured=frozenset(rule.definition().id for rule in registry.enabled_rules(project_config)),
+            full_project=scan_scope == "full-project",
+            normal_counts=(lambda: _normal_review_counts(request)) if request.no_config or request.config_path else None,
+        )
+    return None
+
+
+def _normal_review_counts(request: AnalysisRunRequest) -> tuple[dict[str, int], frozenset[str]]:
+    """Check whether the usual project thresholds still report a disappearing review.
+
+    Args:
+        request: Original scan targets. Disable baseline operations and remove invocation filters.
+
+    Returns:
+        Counts per ordinary identity and paths the ordinary run could not check deeply.
+
+    Raises:
+        BaselineError: If project settings could not be checked.
+    """
+    ordinary = run_analysis(
+        replace(
+            request,
+            config_path=None,
+            no_config=False,
+            security_profile=False,
+            execution_include_rules=(),
+            execution_exclude_rules=(),
+            execution_include_pillars=(),
+            execution_exclude_pillars=(),
+            baseline=BaselineOptions(disabled=True),
+            fail_on_new=False,
+        )
+    )
+    if ordinary.exit_code == 2:
+        raise BaselineError("Cannot verify reviews with the project configuration.")
+    counts = Counter(item.baseline_identity for item in ordinary.machine_context.summary_findings or () if item.baseline_identity)
+    limited = frozenset(d.file_path or d.path or "" for d in ordinary.diagnostics if d.type == "bounded-deep-scan")
+    return counts, limited
+
+
 def _handle_baseline(
     *,
     project_root: Path,
@@ -724,6 +829,7 @@ def _handle_baseline(
     scan_scope: str,
     declaration_position: DeclarationPositionResolver,
     changed: ChangedRegionSet | None = None,
+    coverage: BaselineCoverage | None = None,
 ) -> tuple[BaselineReport | None, dict[int, str]]:
     """Apply, generate or migrate the baseline requested for this scan.
     Use this before scoring, with declaration positions that keep same-named findings distinct and diagnostics that prevent unsafe writes.
@@ -733,6 +839,7 @@ def _handle_baseline(
         findings: This run's named findings; replaced in place with the surviving findings when a baseline is applied.
         diagnostics: Run diagnostics; option conflicts, baseline errors and identity collisions are appended in place.
         options: The user's baseline flags; conflicts are refused, generation precedes disabling, and disabled skips application.
+        coverage: Guard for unchecked reviews when replacing an existing file.
         scan_scope: Coverage of both files and rules. A partial scan can match reviews but cannot mark missing findings as resolved.
         declaration_position: Specifies which declaration a finding belongs to when matching or generating baseline identities.
         changed: Optional changed-region set; when active, unchanged occurrences spend reviewed counts before changed ones.
@@ -757,6 +864,7 @@ def _handle_baseline(
             path=options.generate_path,
             migrate_path=options.migrate_path,
             force_overwrite=options.force_overwrite,
+            coverage=coverage,
             declaration_position=declaration_position,
         )
         return generated, {}
@@ -846,9 +954,19 @@ def _resolve_scan_scope(
         return "partial-scope"
     scope = _scan_scope(request.paths, request.project_root)
     # A syntax error or a budget limit can leave Python source out of cross-file checks.
-    if any(unit.file.is_python() and unit.tree is None for unit in units):
-        return "partial-scope"
-    return scope
+    return "partial-scope" if _has_unparsed_files(units) else scope
+
+
+def _has_unparsed_files(units: list[AnalysisUnit]) -> bool:
+    """Find Python files that a syntax error or a budget limit left without a syntax tree.
+
+    Args:
+        units: Selected sources.
+
+    Returns:
+        True when at least one Python file has no tree.
+    """
+    return any(unit.file.is_python() and unit.tree is None for unit in units)
 
 
 def _scan_scope(paths: tuple[str, ...], project_root: Path) -> str:
@@ -922,6 +1040,7 @@ def _generate_baseline_safely(
     migrate_path: Path | None,
     force_overwrite: bool,
     declaration_position: Callable[[Finding], int],
+    coverage: BaselineCoverage | None = None,
 ) -> BaselineReport | None:
     """Write the requested baseline, from this run alone or carried across from a 0.5 file, reporting failures in-band.
 
@@ -934,12 +1053,15 @@ def _generate_baseline_safely(
         force_overwrite: When true, writing may replace a file at the shared default path that this version would not read, such as a 0.5 baseline;
             otherwise that write is refused.
         declaration_position: Resolver giving the declaration position each finding is named by.
+        coverage: Checks lost occurrences before the atomic write.
 
     Returns:
         Report for the written baseline; None when the destination cannot be overwritten or writing or migration failed, with the reason in
         diagnostics.
     """
     try:
+        # Version 0.8 reads only v3, so not even --force may replace this port's own v3 file.
+        require_separate_destination(project_root, path)
         # A generate at the shared default path never destroys a 0.5 baseline by accident; --force is the way to mean it.
         require_overwritable_default_path(project_root, path, force_overwrite)
         # A migration re-identifies the 0.5 reviews from this scan and writes them beside the original, which is untouched.
@@ -950,8 +1072,15 @@ def _generate_baseline_safely(
                 output_path=path,
                 findings=findings,
                 declaration_position=declaration_position,
+                check=coverage.check if coverage else None,
             )
-        return generate_baseline(project_root=project_root, path=path, findings=findings, declaration_position=declaration_position)
+        return generate_baseline(
+            project_root=project_root,
+            path=path,
+            findings=findings,
+            declaration_position=declaration_position,
+            check=coverage.check if coverage else None,
+        )
     # For example, an unwritable path, or a migration output that is its own input, explains itself without a traceback.
     except BaselineError as exc:
         diagnostics.append(RunDiagnostic(type="baseline-error", message=str(exc), path=str(path)))
@@ -1003,6 +1132,7 @@ def _apply_baseline_if_present(
     except BaselineError as exc:
         diagnostics.append(RunDiagnostic(type="baseline-error", message=str(exc), path=str(selected_path)))
         return None, {}
+    diagnostics.extend(review_diagnostics(result.uncertain, is_anything_visible=bool(result.findings)))
     diagnostics.extend(collision_diagnostics(result.collisions))
     findings[:] = result.findings
     return result.report, result.statuses
@@ -1032,6 +1162,29 @@ def collision_diagnostics(collisions: tuple[BaselineCollision, ...]) -> list[Run
         )
         for collision in collisions
     ]
+
+
+def review_diagnostics(uncertain: Sequence[BaselineEntry], *, is_anything_visible: bool) -> list[RunDiagnostic]:
+    """Tell the user once that some v3 reviews could not be matched to one declaration.
+
+    Args:
+        uncertain: The affected v3 rows this run or hook has to account for.
+        is_anything_visible: Whether the run still shows a finding, because otherwise there is nothing to review.
+
+    Returns:
+        One baseline-review-required diagnostic that does not invalidate the run; empty when no review is affected.
+    """
+    withheld = sum(entry.count for entry in uncertain)
+    if not withheld:
+        return []
+    message = (
+        f"Cannot confirm declaration ownership for {withheld} Python v3 review(s). Review affected findings or verify the original source and "
+        "settings before saving v4 to a separate path."
+        if is_anything_visible
+        else f"{withheld} Python v3 review(s) match no current finding. There is nothing to review, but Gruff cannot count them as resolved. "
+        "Save v4 to a separate path to clear this notice."
+    )
+    return [RunDiagnostic(type="baseline-review-required", message=message, invalidates_run=False)]
 
 
 def _resolve_baseline_selection(project_root: Path, explicit_path: Path | None) -> tuple[Path | None, str]:

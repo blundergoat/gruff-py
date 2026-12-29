@@ -67,7 +67,7 @@ def iter_test_functions(
         unit: Analysis unit whose tree supplies the function classifications.
 
     Yields:
-        Function and test-related scope pairs, including conftest helpers. An unparsed unit or no matching scopes yields no pairs.
+        Function and test scope pairs. An unparsed unit or no matching scopes yields no pairs.
     """
     for fn, scope in scopes_for_unit(unit).items():
         if scope.kind is not TestScopeKind.NON_TEST:
@@ -208,6 +208,7 @@ def is_mock_factory_call(call: ast.Call) -> bool:
     """Recognize mock-factory call spellings for test-quality analysis.
 
     Matching uses names only; any dotted target with patch before its final component is also accepted.
+    A final ``patch`` needs a mock module or fixture in front, as in ``mocker.patch``, because ``client.patch(...)`` sends an HTTP request.
 
     Args:
         call: Call whose callee spelling supplies the components for mock-factory matching.
@@ -218,12 +219,11 @@ def is_mock_factory_call(call: ast.Call) -> bool:
     target = _dotted_name(call.func)
     if target is None:
         return False
-    leaf = target.split(".")[-1]
-    if leaf in _MOCK_FACTORY_LEAVES:
-        return True
-    # A patch component can precede object or dict instead of being the target's final component.
     parts = target.split(".")
-    return any(part == "patch" for part in parts[:-1])
+    if parts[-1] == "patch" and len(parts) > 1:
+        return parts[-2].endswith(("mock", "mocker"))
+    # A patch component can precede object or dict instead of being the target's final component.
+    return parts[-1] in _MOCK_FACTORY_LEAVES or "patch" in parts[:-1]
 
 
 def find_mock_bindings(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> dict[str, ast.AST]:
@@ -336,7 +336,7 @@ def _compute_scopes(tree: ast.AST, file_is_conftest: bool) -> ScopeMap:
 
     Args:
         tree: AST root to walk for function declarations and enclosing classes.
-        file_is_conftest: Whether every encountered function receives the conftest classification.
+        file_is_conftest: Whether the file is a conftest.py, which holds no tests.
 
     Returns:
         A new map keyed by encountered function nodes; functions nested inside function bodies are not visited.
@@ -357,7 +357,7 @@ def _walk(
     Args:
         node: Current AST node whose declaration or children are inspected.
         parent_class: Active enclosing class, or None when no class has been entered.
-        file_is_conftest: Whether conftest classification overrides function and class naming conventions.
+        file_is_conftest: Whether the file is a conftest.py, which holds no tests.
         scope_map: Caller-owned mapping populated with encountered function nodes and their classifications.
 
     Returns:
@@ -390,14 +390,15 @@ def _classify_function(
     Args:
         fn: Function declaration whose name and async form are inspected.
         parent_class: Enclosing class to classify by its base/name spellings, or None for a bare function.
-        file_is_conftest: Whether the conftest classification takes precedence over all naming checks.
+        file_is_conftest: Whether the file is a conftest.py, which holds no tests.
 
     Returns:
         The selected test or non-test classification, with async status and the applicable enclosing class name.
     """
     is_async = isinstance(fn, ast.AsyncFunctionDef)
     if file_is_conftest:
-        return TestScope(kind=TestScopeKind.CONFTEST, is_async=is_async, parent_class_name=None)
+        # pytest loads fixtures and hooks from conftest.py and never collects a test there, whatever a function is called.
+        return TestScope(kind=TestScopeKind.NON_TEST, is_async=is_async)
     if parent_class is None:
         return _bare_function_scope(fn, is_async)
     parent_name = parent_class.name

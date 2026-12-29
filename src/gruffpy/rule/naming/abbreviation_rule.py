@@ -16,6 +16,7 @@ from gruffpy.parser.analysis_unit import AnalysisUnit
 from gruffpy.parser.node_index import walk_nodes
 from gruffpy.rule.context import RuleContext
 from gruffpy.rule.definition import RuleDefinition
+from gruffpy.rule.docs._helpers import is_test_file
 from gruffpy.rule.naming._identifier_tokenizer import lower_tokens
 from gruffpy.rule.rule import Rule
 
@@ -80,7 +81,7 @@ class AbbreviationRule(Rule):
         """
         if unit.tree is None:
             return []
-        if _is_test_file(unit.file.display_path):
+        if is_test_file(unit.file.display_path):
             return []
         definition = self.definition()
         accepted = {abbr.lower() for abbr in context.config.accepted_abbreviations}
@@ -254,19 +255,3 @@ def _is_dunder(name: str) -> bool:
         True when the name starts and ends with double underscores and has more than four characters; otherwise False.
     """
     return name.startswith("__") and name.endswith("__") and len(name) > 4
-
-
-def _is_test_file(display_path: str) -> bool:
-    """Apply the abbreviation rule's test-directory and root-test-file exemption.
-
-    Args:
-        display_path: Display path whose slashes and case are normalized before matching.
-
-    Returns:
-        True for a test or tests parent directory, or a root-level filename starting test_ and ending .py; otherwise False.
-    """
-    normalized = display_path.replace("\\", "/").lower()
-    name = normalized.rsplit("/", 1)[-1]
-    if any(part in {"test", "tests"} for part in normalized.split("/")[:-1]):
-        return True
-    return "/" not in normalized and name.startswith("test_") and name.endswith(".py")

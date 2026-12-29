@@ -1,9 +1,16 @@
 """Tests for ``security.github-actions-unpinned-action``."""
 
+import os
+import threading
+from pathlib import Path
+
+import pytest
+
 from gruffpy.config.analysis_config import AnalysisConfig
 from gruffpy.parser.analysis_unit import AnalysisUnit
 from gruffpy.rule.context import RuleContext
 from gruffpy.rule.registry import RuleRegistry
+from gruffpy.rule.security._github_actions_helper import repository_owner
 from gruffpy.rule.security.github_actions_unpinned_action_rule import (
     GithubActionsUnpinnedActionRule,
 )
@@ -80,6 +87,60 @@ def test_first_party_actions_org_skipped():
     assert GithubActionsUnpinnedActionRule().analyse(_unit(src), _ctx()) == []
 
 
+@pytest.mark.parametrize(
+    ("pyproject", "third_party"),
+    [
+        ('[project.urls]\n"Source Code" = "https://github.com/acme/tool"\n', ["acme-tools/setup"]),
+        ('[project.urls]\nHomepage = "https://github.com/acme/tool.git"\n', ["acme-tools/setup"]),
+        ('[project.urls]\nChangelog = "https://github.com/acme/tool/releases"\n', ["Acme/shared", "acme-tools/setup"]),
+        ('[project.urls]\nSource = "https://gitlab.com/acme/tool"\n', ["Acme/shared", "acme-tools/setup"]),
+        ('project = "tool"\n', ["Acme/shared", "acme-tools/setup"]),
+        ("[project\n", ["Acme/shared", "acme-tools/setup"]),
+        ("project = " + "[" * 100_000, ["Acme/shared", "acme-tools/setup"]),
+    ],
+    ids=["source-code", "homepage", "other-label", "other-host", "no-project-table", "invalid-toml", "deep-toml"],
+)
+def test_actions_of_the_projects_own_owner_skipped(tmp_path: Path, pyproject: str, third_party: list[str]):
+    """Treat actions of the GitHub owner that ``pyproject.toml`` names as first-party, in any letter case.
+
+    The project lies in a folder of the scan root, as when a developer scans several projects at once.
+
+    Args:
+        tmp_path: Scan root that holds the project's folder.
+        pyproject: Content of that file.
+        third_party: Actions that must still be reported.
+
+    Returns:
+        None after the assertion passes.
+    """
+    (tmp_path / "tool").mkdir()
+    (tmp_path / "tool/pyproject.toml").write_text(pyproject, encoding="utf-8")
+    context = RuleContext(project_root=str(tmp_path), config=AnalysisConfig.from_registry(RuleRegistry.defaults()))
+    src = "      - uses: Acme/shared@main\n      - uses: acme-tools/setup@main\n"
+    findings = GithubActionsUnpinnedActionRule().analyse(_unit(src, f"tool/{_WORKFLOW_PATH}"), context)
+    assert [finding.metadata["action"] for finding in findings] == third_party
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="this system has no named pipes")
+def test_manifest_that_is_a_pipe_does_not_block_the_scan(tmp_path: Path):
+    """Leave a pipe alone, because reading it waits for a writer that may never come.
+
+    Git can store a link to a pipe or a device under this name, so a pull request could otherwise stop the scan.
+
+    Args:
+        tmp_path: Scan root whose ``pyproject.toml`` is a pipe.
+
+    Returns:
+        None after the assertion passes.
+    """
+    os.mkfifo(tmp_path / "pyproject.toml")
+    # A thread that may be left behind keeps a blocked read out of the test run.
+    reader = threading.Thread(target=repository_owner, args=(str(tmp_path), _WORKFLOW_PATH), daemon=True)
+    reader.start()
+    reader.join(timeout=5)
+    assert not reader.is_alive()
+
+
 def test_local_action_skipped():
     """Report nothing for a local action path.
 
@@ -133,3 +194,24 @@ def test_fires_via_registry_text_seam():
     src = "      - uses: some-org/deploy@main\n"
     findings = RuleRegistry.defaults().analyse([_unit(src)], _ctx())
     assert "security.github-actions-unpinned-action" in {f.rule_id for f in findings}
+
+
+@pytest.mark.parametrize(
+    ("source", "reported"),
+    [
+        pytest.param("      - uses: some-org/tool@ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12\n", 0, id="sha-1"),
+        pytest.param("      - uses: some-org/tool@ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12\n", 0, id="sha-256"),
+        pytest.param("      - uses: some-org/tool@ab12ab1\n", 1, id="short"),
+    ],
+)
+def test_full_length_commit_ids_count_as_pinned(source, reported):
+    """Accept a full commit id of either length git uses, and report a shortened one.
+
+    Args:
+        source: Code to scan; the cases cover SHA-1, SHA-256 and shortened commit ids.
+        reported: Number of findings expected.
+
+    Returns:
+        None; assertion failures report mismatches to the test runner.
+    """
+    assert len(GithubActionsUnpinnedActionRule().analyse(_unit(source), _ctx())) == reported

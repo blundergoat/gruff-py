@@ -1,5 +1,7 @@
 """Tests for ``security.github-actions-remote-shell``."""
 
+import pytest
+
 from gruffpy.rule.security.github_actions_remote_shell_rule import (
     GithubActionsRemoteShellRule,
 )
@@ -48,3 +50,34 @@ def test_non_workflow_path_skipped():
     """
     src = "      - run: curl https://example.com/i.sh | bash\n"
     assert GithubActionsRemoteShellRule().analyse(make_text_unit(src, "scripts/setup.yml"), default_ctx()) == []
+
+
+@pytest.mark.parametrize(
+    ("source", "reported"),
+    [
+        pytest.param("    - run: curl -fsSL https://example.com/setup.sh | sudo -E bash -\n", 1, id="sudo-with-options"),
+        pytest.param(
+            "    - run: |\n        curl -fsSL \\\n          https://example.com/setup.sh \\\n          | sh\n",
+            1,
+            id="continued-line",
+        ),
+        pytest.param("    - run: bash <(curl -fsSL https://example.com/setup.sh) --yes\n", 1, id="process-substitution"),
+        pytest.param(
+            "    - run: |\n        curl -o setup.sh https://example.com/setup.sh\n        cat setup.sh | sh\n",
+            0,
+            id="next-command-is-a-shell",
+        ),
+        pytest.param("    - run: curl -s https://example.com/data.json | jq .version\n", 0, id="other-program"),
+    ],
+)
+def test_ways_to_run_a_downloaded_script(source, reported):
+    """Report each way to hand a download straight to a shell.
+
+    Args:
+        source: Code to scan; the cases cover sudo options, continued lines, process substitution and other uses of a pipe.
+        reported: Number of findings expected.
+
+    Returns:
+        None; assertion failures report mismatches to the test runner.
+    """
+    assert len(GithubActionsRemoteShellRule().analyse(make_text_unit(source, _WF), default_ctx())) == reported

@@ -16,6 +16,7 @@ from gruffpy.rule._python_dynamism import (
 )
 from gruffpy.rule.context import RuleContext
 from gruffpy.rule.definition import RuleDefinition
+from gruffpy.rule.docs._helpers import is_test_file
 from gruffpy.rule.rule import Rule
 from gruffpy.rule.size import _band
 from gruffpy.rule.size._band import LIMIT_BAND_KEY, band_advice, banded_severity, limit_band, limit_in_force
@@ -49,6 +50,7 @@ class AttributeCountRule(Rule):
         """Report non-exempt classes whose distinct attribute count exceeds the configured threshold.
 
         Test, known framework-base and dataclass-style classes are skipped; repeated attribute names count once.
+        Constants on the class, which PEP 8 writes in capitals, are a table of values and do not count.
         Assignments on self inside __init__ include tuple and list unpacking.
 
         Args:
@@ -63,12 +65,13 @@ class AttributeCountRule(Rule):
 
         definition = self.definition()
         settings = context.settings_for(definition)
+        in_test_file = is_test_file(unit.file.display_path)
 
         findings: list[Finding] = []
         for node in walk_nodes(unit.tree):
             if not isinstance(node, ast.ClassDef):
                 continue
-            if _is_exempt_from_attribute_count(node):
+            if _is_exempt_from_attribute_count(node, in_test_file=in_test_file):
                 continue
 
             attrs = _collect_attributes(node)
@@ -108,8 +111,12 @@ class AttributeCountRule(Rule):
         return findings
 
 
-def _is_exempt_from_attribute_count(cls: ast.ClassDef) -> bool:
+def _is_exempt_from_attribute_count(cls: ast.ClassDef, *, in_test_file: bool) -> bool:
     """Report whether the attribute-count rule skips this class as a test class, framework-base subclass or dataclass.
+
+    Args:
+        cls: Class to judge.
+        in_test_file: Whether the class sits in a test file, where any class with a ``test*`` method is a test class.
 
     Returns:
         True when the class is a unittest or pytest test class, extends a framework base such as Protocol, ABC, TypedDict, NamedTuple, an Enum type or
@@ -120,18 +127,18 @@ def _is_exempt_from_attribute_count(cls: ast.ClassDef) -> bool:
     # enumerate their fields by design; counting them against an
     # "unfocused class" threshold misses the intent. Test classes likewise
     # carry per-case fixture attributes that aren't behavioural state.
-    return is_test_class(cls) or has_framework_base(cls) or has_dataclass_decorator(cls)
+    return is_test_class(cls, in_test_file=in_test_file) or has_framework_base(cls) or has_dataclass_decorator(cls)
 
 
 def _collect_attributes(cls: ast.ClassDef) -> set[str]:
     """Return the deduped attribute-name set for *cls*.
 
-    Combines class-body annotated/assigned names with the names assigned to
+    Combines class-body annotated/assigned names, constants aside, with the names assigned to
     ``self.<x>`` inside ``__init__``. Dedupe key is the bare attribute name.
     """
     names: set[str] = set()
     for stmt in cls.body:
-        names.update(_class_body_names(stmt))
+        names.update(name for name in _class_body_names(stmt) if not name.isupper())
         if isinstance(stmt, ast.FunctionDef | ast.AsyncFunctionDef) and stmt.name == "__init__":
             names.update(_init_self_assignments(stmt))
     return names

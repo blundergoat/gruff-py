@@ -37,6 +37,8 @@ class Finding:
             sensitive, or when a direct API caller built it outside the analysis pipeline. Never serialized.
         baseline_subject: The subject that identity hashed, such as ``process#2``; ``None`` whenever
             ``baseline_identity`` is. Never serialized.
+        declaration_count: How many functions and classes are named like this symbol. Never serialized.
+        has_moved_ordinal: Whether a v3 baseline would have numbered this finding differently. Never serialized.
     """
 
     rule_id: str
@@ -55,6 +57,8 @@ class Finding:
     metadata: dict[str, Any] = field(default_factory=dict)
     baseline_identity: str | None = None
     baseline_subject: str | None = None
+    declaration_count: int = 0
+    has_moved_ordinal: bool = False
 
     def fingerprint(self) -> str:
         """Compute the line-precise 16-character identifier serialized with finding reports.

@@ -4,12 +4,17 @@ The reporter keeps the family score/finding block stable while adding Python
 run details that help users distinguish scan context from scoring mode.
 """
 
+import os
 import shlex
+from pathlib import Path
 
+from gruffpy.analysis.baseline import DEFAULT_BASELINE_FILENAME
 from gruffpy.analysis.report import AnalysisReport
 from gruffpy.analysis.run_diagnostic import RunDiagnostic
 from gruffpy.analysis.suppression_summary import suppression_audit_text
+from gruffpy.finding.baseline_identity import has_baseline_identity
 from gruffpy.finding.finding import Finding
+from gruffpy.reporting.terminal import coverage, examples, failure_footer, scan_status
 from gruffpy.version import TOOL_NAME
 
 
@@ -31,10 +36,25 @@ class TextReporter:
         Returns:
             Trailing-newline-terminated text suitable for stdout.
         """
+        baseline = report.extensions.baseline
+        if baseline is not None and baseline.stale_evaluation == "generated":
+            path = Path(baseline.path)
+            destination = Path(report.machine_context.project_root) / path
+            if path != Path(DEFAULT_BASELINE_FILENAME) and not path.is_absolute():
+                path = Path(os.path.relpath(destination)) if destination.anchor == Path.cwd().anchor else destination
+            lines = [
+                f"Baseline saved to {path} ({baseline.accepted} accepted, {baseline.sensitive_counted} sensitive, {baseline.separator_count} with #)."
+            ]
+            if baseline.path != DEFAULT_BASELINE_FILENAME:
+                lines.append(f"Load this file with --baseline {shlex.quote(str(path))}.")
+            _append_diagnostics(lines, report.diagnostics)
+            lines.extend(f"- [{item.severity.value}] {item.file_path} {item.rule_id}" for item in report.findings if not has_baseline_identity(item))
+            return "\n".join(lines) + "\n"
         counts = report.finding_counts()
         # FAMILY-CONTRACT section 1 keeps the composite and finding tally immediately below the masthead.
-        lines: list[str] = [f"{TOOL_NAME} {report.tool_version} analyse"]
+        lines = [f"{TOOL_NAME} {report.tool_version} analyse"]
         _append_canonical_block(lines, report, counts)
+        lines.extend(coverage(report))
         lines += [
             f"Format: {report.format}",
             f"Fail threshold: {report.fail_on}",
@@ -61,6 +81,7 @@ class TextReporter:
         lines.append("Summary")
         lines.append(f"  Exit code: {report.exit_code}")
         _append_output_volume_hint(lines, report)
+        lines.extend(failure_footer(report))
         return "\n".join(lines) + "\n"
 
 
@@ -78,7 +99,7 @@ def _append_canonical_block(lines: list[str], report: AnalysisReport, counts: di
     Returns:
         None; the supplied output list receives the canonical block in place.
     """
-    composite = None if report.score is None else report.score.composite
+    composite = None if report.score is None or scan_status(report) == "failed" else report.score.composite
     if composite is None:
         lines.append("Composite: n/a (nothing evaluated)")
     else:
@@ -108,7 +129,7 @@ def _append_output_volume_hint(lines: list[str], report: AnalysisReport) -> None
     paths_display = " ".join(shlex.quote(path) for path in report.requested_paths)
     lines.append("")
     lines.append(f"Hint: {finding_count} findings is a lot to read flat. Try:")
-    lines.append(f"  uv run gruff-py summary --group-by=rule {paths_display}".rstrip())
+    lines.append(f"  gruff-py summary --group-by=rule {paths_display}".rstrip())
 
 
 def _append_path_section(lines: list[str], title: str, paths: tuple[str, ...]) -> None:
@@ -328,13 +349,13 @@ def _append_score(lines: list[str], report: AnalysisReport) -> None:
 
 
 def _append_findings(lines: list[str], findings: tuple[Finding, ...]) -> None:
-    """Append the Findings section with one line per finding, or an indented None when the report holds no findings.
+    """Show ordered examples and count further findings per limited rule.
 
     The separator and heading always appear. Each finding uses the shared one-line format and shows a line number when known.
 
     Args:
         lines: Terminal output lines collected for the current analysis journey; receives the section in place.
-        findings: Findings to render in the order given. An empty tuple renders the heading followed by None.
+        findings: Findings to order for display. An empty tuple renders the heading followed by None.
 
     Returns:
         None. Appends the complete Findings section to lines.
@@ -344,9 +365,12 @@ def _append_findings(lines: list[str], findings: tuple[Finding, ...]) -> None:
     if not findings:
         lines.append("  None")
         return
-    for finding in findings:
+    shown, omitted = examples(findings)
+    for finding in shown:
         location = finding.file_path
         if finding.line is not None:
             location = f"{location}:{finding.line}"
         # FAMILY-CONTRACT section 1 specifies the shared row format - [severity] file:line ruleId - message.
         lines.append(f"- [{finding.severity.value}] {location} {finding.rule_id} - {finding.message}")
+    for rule, count in sorted(omitted.items()):
+        lines.append(f"Omitted: {rule} · {count} more. Full list: analyse --format json")

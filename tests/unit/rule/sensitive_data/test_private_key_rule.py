@@ -4,6 +4,8 @@ The rule runs on authored source strings, including incomplete keys and the expl
 These checks keep warning previews redacted while preventing short opaque material from being dismissed.
 """
 
+import time
+
 import pytest
 
 from gruffpy.rule.sensitive_data.private_key_rule import PrivateKeyRule
@@ -48,6 +50,25 @@ def test_ec_header_emits():
     assert len(findings) == 1
 
 
+@pytest.mark.parametrize("line", ["{header}\n", "KEY = '{header}'\n"], ids=["bare-headers", "assignments"])
+def test_many_headers_without_a_footer_finish_quickly(line: str):
+    """Check that a file with many headers does not hang the scan, as it did when every header started a new search of the whole file.
+
+    Args:
+        line: One line of the file, filled with a private-key header.
+
+    Returns:
+        None after verifying that every header is reported within two seconds.
+    """
+    unit = make_unit(line.format(header="-----BEGIN " + "PRIVATE KEY-----") * 600)
+
+    started = time.monotonic()
+    findings = PrivateKeyRule().analyse(unit, default_ctx())
+
+    assert len(findings) == 600
+    assert time.monotonic() - started < 2
+
+
 def test_public_key_not_flagged():
     """A public-key block produces no private-key findings.
 
@@ -56,6 +77,25 @@ def test_public_key_not_flagged():
     """
     source_text = "-----BEGIN PUBLIC KEY-----\nMIIBIj...\n-----END PUBLIC KEY-----\n"
     assert PrivateKeyRule().analyse(make_unit(source_text), default_ctx()) == []
+
+
+@pytest.mark.parametrize(
+    ("label", "expected_warnings"),
+    [("PRIVATE KEY", 1), ("ENCRYPTED PRIVATE KEY", 1), ("PGP PRIVATE KEY BLOCK", 1), ("PGP PUBLIC KEY BLOCK", 0)],
+)
+def test_every_kind_of_private_key_is_reported(label: str, expected_warnings: int):
+    """Check labels that a plain PEM header does not cover. A public key is no secret.
+
+    Args:
+        label: Label between the dashes of both markers.
+        expected_warnings: One for a private key; zero for the public one.
+
+    Returns:
+        None after verifying the warning count.
+    """
+    source_text = f"-----BEGIN {label}-----\n\nlQOYBGabcdefgh\n-----END {label}-----\n"
+
+    assert len(PrivateKeyRule().analyse(make_unit(source_text), default_ctx())) == expected_warnings
 
 
 def test_placeholder_private_key_block_skipped():
@@ -142,6 +182,69 @@ def test_placeholder_requires_matching_unbroken_private_key_armour(source_templa
 
     Returns:
         None after verifying the malformed example's warning count.
+    """
+    header = "-----BEGIN " + "PRIVATE KEY-----"
+    footer = "-----END " + "PRIVATE KEY-----"
+    rsa_footer = "-----END RSA " + "PRIVATE KEY-----"
+    source_text = source_template.format(header=header, footer=footer, rsa_footer=rsa_footer)
+
+    assert len(PrivateKeyRule().analyse(make_unit(source_text), default_ctx())) == expected_warnings
+
+
+@pytest.mark.parametrize(
+    ("source_template", "expected_warnings"),
+    [
+        ("# key: |\n#   {header}\n#   ...\n#   {footer}\n", 0),
+        ("key = '{header}\\n........\\n{footer}'\n", 0),
+        ("{header}\n****************\n{footer}\n", 0),
+        ("{header}\nXXXXXXXXXXXXXXXX\n{footer}\n", 0),
+        ("{header}\n..\n{footer}\n", 1),
+        ("{header}\nMIIEvQ...\n{footer}\n", 1),
+        ("{header}\n...\nMIIEvQIBADANBg\n{footer}\n", 1),
+        ("{header}\n{footer}\n", 0),
+        ("key = '{header}\\n{footer}'\n", 0),
+        ("b'{header}\\n\\\n    {footer}'\n", 0),
+        (" * {header}\n *\n * {footer}\n", 0),
+        ("/// {header}\n/// <Private key data here.>\n/// {footer}\n", 0),
+        ("{header}\n<first>\n<second>\n{footer}\n", 1),
+        ("{header}\n<key>MIIEvQIBADANBg</key>\n{footer}\n", 1),
+        ("{header}\n<" + "MIIEvQIB" * 8 + ">\n{footer}\n", 1),
+        ("{header}\n{rsa_footer}\n", 1),
+        ("{header}\n...\n", 1),
+        ("{header}\n...\n{rsa_footer}\n", 1),
+        ("A key starts with {header}\n{header}\n...\n{footer}\n", 1),
+    ],
+    ids=[
+        "dots-in-comment",
+        "dots-with-escaped-line-breaks",
+        "asterisks",
+        "capital-x",
+        "two-dots",
+        "shortened-key",
+        "key-text-after-mask",
+        "empty-body",
+        "empty-body-with-escaped-line-break",
+        "empty-body-after-line-continuation",
+        "empty-body-in-doc-comment",
+        "placeholder-in-angle-brackets",
+        "two-placeholders",
+        "key-text-between-tags",
+        "key-text-in-angle-brackets",
+        "empty-body-with-other-closing-marker",
+        "no-closing-marker",
+        "other-closing-marker",
+        "bare-header-before-mask",
+    ],
+)
+def test_only_a_block_without_a_key_is_silent(source_template: str, expected_warnings: int):
+    """Check FAMILY-CONTRACT.md section 5 in the forms that real files use: a mask, nothing at all, or a placeholder in angle brackets.
+
+    Args:
+        source_template: Text around the markers of a private key.
+        expected_warnings: Zero for a block without a key; one for anything else.
+
+    Returns:
+        None after verifying the warning count.
     """
     header = "-----BEGIN " + "PRIVATE KEY-----"
     footer = "-----END " + "PRIVATE KEY-----"

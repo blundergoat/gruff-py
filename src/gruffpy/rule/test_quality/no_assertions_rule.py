@@ -33,7 +33,7 @@ from gruffpy.rule.test_quality._test_quality_node_helper import (
     is_pytest_fixture_decorator,
     test_functions,
 )
-from gruffpy.rule.test_quality._test_quality_scope import TestScope, TestScopeKind
+from gruffpy.rule.test_quality._test_quality_scope import TestScopeKind
 
 _PYTEST_ASSERTION_HELPERS: frozenset[str] = frozenset({"raises", "warns", "deprecated_call", "approx", "fail"})
 # Pytest collects these files unless the project configures its own ``python_files`` globs.
@@ -111,20 +111,13 @@ class NoAssertionsRule(Rule):
         # Without an AST, an empty result means the file was never checked for assertions.
         if unit.tree is None:
             return []
-        collection = _collection_for_unit(unit, context)
-        # Keep test-like helpers out of the report when neither runner's discovery convention admits their file.
-        if not (collection.by_pytest or collection.by_unittest):
+        collected = list(collected_test_functions(unit, context))
+        if not collected:
             return []
         definition = self.definition()
         imported_pytest_assertions = _imported_pytest_assertion_callees(unit.tree)
-        task_runner_decorators = _imported_task_runner_decorators(unit.tree)
         findings: list[Finding] = []
-        for fn, scope in test_functions(unit):
-            if not collection.is_collected(scope.kind):
-                continue
-            # Fixtures, conftest helpers, and task-runner sessions support tests but are not test cases.
-            if _is_no_assertions_support_function(fn, scope, task_runner_decorators):
-                continue
+        for fn in collected:
             # Recognized assertion syntax satisfies this rule even when its execution cannot be established.
             if _has_any_assertion(fn, imported_pytest_assertions):
                 continue
@@ -380,6 +373,27 @@ def _walk_test_body_deeply(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> Iterat
         yield from ast.walk(statement)
 
 
+def collected_test_functions(unit: AnalysisUnit, context: RuleContext) -> Iterator[ast.FunctionDef | ast.AsyncFunctionDef]:
+    """Yield runner-collected tests, excluding fixtures and task-runner sessions.
+
+    Args:
+        unit: Parsed file whose name and test scopes determine discovery.
+        context: Project root and runner configuration.
+
+    Yields:
+        Eligible pytest functions and unittest methods.
+    """
+    if unit.tree is None:
+        return
+    collection = _collection_for_unit(unit, context)
+    if not (collection.by_pytest or collection.by_unittest):
+        return
+    decorators = _imported_task_runner_decorators(unit.tree)
+    for fn, scope in test_functions(unit):
+        if collection.is_collected(scope.kind) and not _is_no_assertions_support_function(fn, decorators):
+            yield fn
+
+
 def _collection_for_unit(unit: AnalysisUnit, context: RuleContext) -> _Collection:
     """Estimate file eligibility from discovery names and the package-location heuristic.
 
@@ -470,21 +484,16 @@ def _imported_task_runner_decorators(tree: ast.AST) -> frozenset[str]:
 
 def _is_no_assertions_support_function(
     fn: ast.FunctionDef | ast.AsyncFunctionDef,
-    scope: TestScope,
     task_runner_decorators: frozenset[str],
 ) -> bool:
     """Identify candidate functions to skip when checking for missing assertions.
 
     Args:
         fn: Candidate whose decorators are checked for an exemption.
-        scope: Classification used to exempt conftest functions.
         task_runner_decorators: Accepted spellings for nox.session and invoke.task, including recognized import aliases.
 
     Returns:
-        True for conftest functions or candidates with a recognized fixture or task-runner decorator.
+        True for candidates with a recognized fixture or task-runner decorator.
     """
-    # Treat conftest functions as support code even when their names resemble test cases.
-    if scope.kind is TestScopeKind.CONFTEST:
-        return True
     # A recognized decorator exempts even a function whose name begins with test_.
     return any(is_pytest_fixture_decorator(decorator) or _decorator_name(decorator) in task_runner_decorators for decorator in fn.decorator_list)

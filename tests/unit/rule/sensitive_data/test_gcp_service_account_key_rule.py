@@ -4,6 +4,8 @@ The suite covers registry routing, real and placeholder key material, source loc
 fixed preview users receive without private-key or key-ID fragments.
 """
 
+import time
+
 from gruffpy.rule.registry import RuleRegistry
 from gruffpy.rule.sensitive_data.gcp_service_account_key_rule import GcpServiceAccountKeyRule
 from tests.unit.rule.sensitive_data._helpers import default_ctx, make_unit
@@ -111,3 +113,18 @@ def _assert_gcp_raw_values_redacted(*rendered_values: str) -> None:
     """
     for raw_value in (_PRIVATE_KEY_VALUE, _PRIVATE_KEY_ID):
         assert all(raw_value not in rendered for rendered in rendered_values)
+
+
+def test_many_headers_without_a_footer_finish_quickly():
+    """Check that many headers without a closing marker don't make the search for one key block start again at each header.
+
+    Returns:
+        None after verifying that the file has no complete key and is done within two seconds.
+    """
+    source_text = '{"type": "service_account"}\n' + ("-----BEGIN " + "PRIVATE KEY-----\n") * 10_000
+
+    started = time.monotonic()
+    findings = GcpServiceAccountKeyRule().analyse(make_unit(source_text), default_ctx())
+
+    assert findings == []
+    assert time.monotonic() - started < 2

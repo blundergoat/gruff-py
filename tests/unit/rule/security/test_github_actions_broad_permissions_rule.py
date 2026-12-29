@@ -1,5 +1,7 @@
 """Tests for ``security.github-actions-broad-permissions``."""
 
+import pytest
+
 from gruffpy.rule.security.github_actions_broad_permissions_rule import (
     GithubActionsBroadPermissionsRule,
 )
@@ -38,3 +40,24 @@ def test_non_workflow_path_skipped():
     """
     src = "permissions: write-all\n"
     assert GithubActionsBroadPermissionsRule().analyse(make_text_unit(src, "k8s/role.yaml"), default_ctx()) == []
+
+
+@pytest.mark.parametrize(
+    ("source", "reported"),
+    [
+        pytest.param('permissions: "write-all"\n', 1, id="double-quotes"),
+        pytest.param("permissions: 'write-all'\n", 1, id="single-quotes"),
+        pytest.param("permissions: read-all\n", 0, id="read-all"),
+    ],
+)
+def test_quoted_permission_value(source, reported):
+    """Report write-all however the value is quoted.
+
+    Args:
+        source: Code to scan; the cases cover both quote styles and a narrower value.
+        reported: Number of findings expected.
+
+    Returns:
+        None; assertion failures report mismatches to the test runner.
+    """
+    assert len(GithubActionsBroadPermissionsRule().analyse(make_text_unit(source, _WF), default_ctx())) == reported

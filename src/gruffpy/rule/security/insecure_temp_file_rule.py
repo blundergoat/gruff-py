@@ -22,14 +22,12 @@ from gruffpy.finding.pillar import Pillar
 from gruffpy.finding.rule_tier import RuleTier
 from gruffpy.finding.severity import Severity
 from gruffpy.parser.analysis_unit import AnalysisUnit
-from gruffpy.parser.node_index import walk_nodes
 from gruffpy.rule.context import RuleContext
 from gruffpy.rule.definition import RuleDefinition
 from gruffpy.rule.rule import Rule
 from gruffpy.rule.security._security_metadata import finding_security_metadata
-from gruffpy.rule.security._security_node_helper import call_target_name
+from gruffpy.rule.security._security_node_helper import call_target_name, qualified_call_name, scopes_with_imports
 
-_MKTEMP_TARGETS: frozenset[str] = frozenset({"tempfile.mktemp", "mktemp"})
 _TMP_PREFIXES: tuple[str, ...] = ("/tmp/", "/var/tmp/")
 _FILE_API_LEAVES: frozenset[str] = frozenset({"open", "copyfile", "copy", "copy2", "move", "remove", "unlink", "rename"})
 _PATH_CONSTRUCTORS: frozenset[str] = frozenset({"Path", "PurePath", "PosixPath", "PurePosixPath"})
@@ -71,7 +69,7 @@ class InsecureTempFileRule(Rule):
         )
 
     def analyse(self, unit: AnalysisUnit, context: RuleContext) -> list[Finding]:
-        """Flag calls spelled tempfile.mktemp or mktemp.
+        """Flag calls to tempfile.mktemp, under whatever name it was imported.
 
         Also flag supported file and path calls with positional string literals starting with /tmp/ or /var/tmp/.
 
@@ -86,12 +84,13 @@ class InsecureTempFileRule(Rule):
             return []
         definition = self.definition()
         findings: list[Finding] = []
-        for node in walk_nodes(unit.tree):
-            if not isinstance(node, ast.Call):
-                continue
-            finding = _finding_for_call(unit, definition, node)
-            if finding is not None:
-                findings.append(finding)
+        for _, nodes, aliases in scopes_with_imports(unit.tree):
+            for node in nodes:
+                if not isinstance(node, ast.Call):
+                    continue
+                finding = _finding_for_call(unit, definition, node, qualified_call_name(node, aliases))
+                if finding is not None:
+                    findings.append(finding)
         return findings
 
 
@@ -99,6 +98,7 @@ def _finding_for_call(
     unit: AnalysisUnit,
     definition: RuleDefinition,
     call: ast.Call,
+    imported_target: str | None,
 ) -> Finding | None:
     """Choose a temporary-file finding from the call target and literal arguments.
 
@@ -106,12 +106,13 @@ def _finding_for_call(
         unit: Source unit supplying the finding's file path.
         definition: Rule metadata to attach to a matching call.
         call: Call expression to classify.
+        imported_target: Dotted name of the called function when an import supplies it.
 
     Returns:
         A mktemp or hardcoded-path finding, or None when neither call shape matches.
     """
     target = call_target_name(call)
-    if target in _MKTEMP_TARGETS:
+    if "tempfile.mktemp" in (imported_target, target):
         return _build_mktemp_finding(definition, unit, call)
     leaf = target.split(".")[-1] if target else None
     if leaf in _FILE_API_LEAVES or leaf in _PATH_CONSTRUCTORS:

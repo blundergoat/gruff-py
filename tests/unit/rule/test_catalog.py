@@ -1,5 +1,6 @@
 import ast
 import re
+import time
 from dataclasses import replace
 from pathlib import Path
 
@@ -649,3 +650,38 @@ def test_retired_m02_rules_never_run(rule_id: str, source: str, display_path: st
     findings = registry.analyse([unit], RuleContext(project_root="/", config=config))
     assert rule_id not in {rule.definition().id for rule in registry.all()}
     assert not any(finding.rule_id == rule_id for finding in findings)
+
+
+@pytest.mark.parametrize(
+    ("path", "source"),
+    [
+        ("a.py", "def f():\n" + "    if False:\n        yield 1\n" * 3_000),
+        ("a.py", "".join(f"def f{number}():\n    # Subclasses do this.\n    pass\n" for number in range(3_000))),
+        ("a.py", "".join(f"@dataclass\nclass Row{number}:\n    a1: int  # x\n    b1: int\n    c1: int\n" for number in range(1_500))),
+        ("a.py", "from lxml import etree\nsafe = etree.XMLParser(resolve_entities=False)\n" + "etree.parse(path, safe)\n" * 6_000),
+        (".github/workflows/ci.yml", "jobs:\n  build:\n    steps:\n      - run: " + "curl " * 20_000 + "\n"),
+        (".github/workflows/ci.yml", "on: pull_request_target\njobs:\n  build:\n    steps:\n      - run: " + "git " * 40_000 + "\n"),
+    ],
+    ids=["dead yields", "empty functions", "dataclasses", "XML calls", "downloads", "git commands"],
+)
+def test_no_rule_reads_a_file_again_for_each_match(path: str, source: str) -> None:
+    """Scan a file that repeats one construct thousands of times with every rule, without the time growing with its square.
+
+    Args:
+        path: Path that decides which rules read the file.
+        source: Text of 60 to 160 KB.
+
+    Returns:
+        None. Fails when a scan that takes about a second needs more than eight.
+    """
+    is_python = path.endswith(".py")
+    file = SourceFile(absolute_path=f"/{path}", display_path=path, type="python" if is_python else "text")
+    tree = ast.parse(source) if is_python else None
+    for parent in ast.walk(tree) if tree else ():
+        for child in ast.iter_child_nodes(parent):
+            child.parent = parent  # type: ignore[attr-defined]  # The rules use this extra AST attribute to find enclosing nodes.
+    registry = RuleRegistry.defaults()
+    context = RuleContext(project_root="/tmp/no-such-root", config=AnalysisConfig.from_registry(registry), scan_scope="full-project")
+    started = time.monotonic()
+    registry.analyse([AnalysisUnit(file=file, source=source, tree=tree)], context)
+    assert time.monotonic() - started < 8

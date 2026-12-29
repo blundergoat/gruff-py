@@ -13,17 +13,18 @@ import re
 import subprocess
 import tempfile
 from collections import Counter
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from gruffpy.analysis.analysis_run_request import AnalysisRunRequest
-from gruffpy.analysis.baseline import BaselineOptions
-from gruffpy.analysis.changed_region import ChangedRegionSet, working_tree_changes
+from gruffpy.analysis.baseline import BaselineApplyResult, BaselineOptions, reviews_of
+from gruffpy.analysis.changed_region import ChangedRegionSet, conflicted_files, working_tree_changes
 from gruffpy.analysis.machine_contract import diagnostic_file_path, project_relative_path
 from gruffpy.analysis.report import AnalysisReport
 from gruffpy.analysis.run_diagnostic import RunDiagnostic
-from gruffpy.analysis.runner import run_analysis
+from gruffpy.analysis.runner import review_diagnostics, run_analysis
 from gruffpy.analysis.suppression_summary import SuppressionSummary
 from gruffpy.command.check_ignore_verdict import launch_exclusions
 from gruffpy.command.init_config import existing_config_source
@@ -38,8 +39,6 @@ from gruffpy.rule.catalog import documentation_for_rule
 from gruffpy.version import TOOL_NAME, VERSION
 
 HOOK_CONTRACT_VERSION = "gruff.hook.v2"
-
-BASELINE_SCHEMA_VERSION = "gruff.baseline.v3"
 
 _ASCII_DIGITS = re.compile(r"[0-9]+")
 
@@ -167,7 +166,7 @@ def fatal_payload(diagnostic_type: str, message: str) -> dict[str, Any]:
     return {
         "contractVersion": HOOK_CONTRACT_VERSION,
         "analyzer": {"name": TOOL_NAME, "version": VERSION},
-        "run": _run_payload(mode="full", scope="file", paths=(), analysed_files=0, baseline_path=None, project_root="."),
+        "run": _run_payload(mode="full", scope="file", paths=(), analysed_files=0, baseline_path=None, baseline_schema=None, project_root="."),
         "findings": [],
         "suppressed": {"count": 0},
         "suppressions": [],
@@ -193,6 +192,7 @@ def _run_payload(
     paths: tuple[str, ...],
     analysed_files: int,
     baseline_path: str | None,
+    baseline_schema: str | None,
     project_root: str,
 ) -> dict[str, Any]:
     """Describe the scope and comparison used to reach a hook verdict.
@@ -204,6 +204,7 @@ def _run_payload(
         paths: The operands as the caller gave them.
         analysed_files: How many files were actually analysed; zero is reported, never hidden.
         baseline_path: Baseline that classified the run, or None when no baseline was applied.
+        baseline_schema: Format of that baseline; ignored when no baseline was applied.
         project_root: Root used to publish an applied baseline's location when it lies within the project.
 
     Returns:
@@ -216,7 +217,7 @@ def _run_payload(
         "analysedFiles": analysed_files,
         "baseline": {
             "applied": baseline_path is not None,
-            "schemaVersion": BASELINE_SCHEMA_VERSION if baseline_path is not None else None,
+            "schemaVersion": baseline_schema if baseline_path is not None else None,
             "path": project_relative_path(baseline_path, project_root) if baseline_path is not None else None,
         },
     }
@@ -228,10 +229,10 @@ def hook_payload(
     paths: tuple[str, ...],
     changed_regions: ChangedRegionSet | None = None,
     base_stable_identities: Counter[str] | None = None,
-    base_sizes: dict[str, Finding | None] | None = None,
+    base_sizes: dict[tuple[str, int], Finding | None] | None = None,
     mode: str = "full",
     baseline_path: str | None = None,
-    baseline_statuses: dict[int, str] | None = None,
+    applied_baseline: BaselineApplyResult | None = None,
     suppressions: tuple[SuppressionSummary, ...] = (),
 ) -> dict[str, Any]:
     """Translate a completed analysis into the agent's `gruff.hook.v2` response.
@@ -242,12 +243,12 @@ def hook_payload(
             before the v3 machine adapter projects it.
         paths: Requested hook path arguments for the run summary.
         changed_regions: Explicit ranges or the Git or stdin patch scope, shared with baseline matching.
-        base_sizes: Prior function lengths by declaration identity, only for a requested crossing comparison.
+        base_sizes: Prior function lengths by declaration identity and namesake count, only for a requested crossing comparison.
         base_stable_identities: Git base occurrence counts. None disables identity filtering.
             An empty counter still establishes a prior base for attributing file and project findings to the edit.
         mode: Which region selector chose the work, for the run audit block.
         baseline_path: Path to the applied baseline as supplied by the caller. None means no baseline was applied.
-        baseline_statuses: Status keyed by id(finding). None or a missing entry publishes a null baselineStatus.
+        applied_baseline: What that baseline made of the findings. None or a finding without a status publishes a null baselineStatus.
         suppressions: Configured, built-in, inline and duplicate audit rows for the hook; include zero-match configured exclusions.
 
     Returns:
@@ -259,6 +260,7 @@ def hook_payload(
         changed_regions=changed_regions,
         base_stable_identities=base_stable_identities,
         base_sizes=base_sizes,
+        size_namesakes=report.machine_context.size_namesakes,
         # An applied baseline is a prior base too: it is what lets a whole-file finding be attributed to this edit.
         has_prior_base=base_stable_identities is not None or baseline_path is not None,
     )
@@ -272,7 +274,10 @@ def hook_payload(
         ),
     )
     identities = finding_identities(findings)
-    statuses = baseline_statuses or {}
+    statuses = applied_baseline.statuses if applied_baseline else {}
+    # A notice about a finding the hook does not publish would block an unrelated edit under --fail-on-diagnostics.
+    uncertain = applied_baseline.uncertain if applied_baseline else ()
+    notice = review_diagnostics(reviews_of(uncertain, findings, identities), is_anything_visible=True)
     return {
         "contractVersion": HOOK_CONTRACT_VERSION,
         "analyzer": {"name": TOOL_NAME, "version": report.tool_version},
@@ -282,13 +287,14 @@ def hook_payload(
             paths=paths,
             analysed_files=report.files_parsed,
             baseline_path=baseline_path,
+            baseline_schema=applied_baseline.schema_version if applied_baseline else None,
             project_root=report.machine_context.project_root,
         ),
         "findings": [_finding_payload(finding, identities[index], statuses.get(id(finding))) for index, finding in enumerate(findings)],
         "suppressed": {"count": filtered.suppressed_count},
         "suppressions": [_suppression_payload(summary) for summary in suppressions],
         "ignored": {"paths": [detail.to_dict() for detail in report.ignored_path_details]},
-        "diagnostics": [_diagnostic_payload(diagnostic, report.machine_context.project_root) for diagnostic in report.diagnostics],
+        "diagnostics": [_diagnostic_payload(diagnostic, report.machine_context.project_root) for diagnostic in (*report.diagnostics, *notice)],
         "config": {"schemaOk": True, "error": None},
     }
 
@@ -339,7 +345,8 @@ def _filter_findings_for_hook(
     *,
     changed_regions: ChangedRegionSet | None = None,
     base_stable_identities: Counter[str] | None = None,
-    base_sizes: dict[str, Finding | None] | None = None,
+    base_sizes: dict[tuple[str, int], Finding | None] | None = None,
+    size_namesakes: Mapping[str, int] | None = None,
     has_prior_base: bool = False,
 ) -> _HookFilterResult:
     """Apply hook changed-region and new-only semantics to full-scan findings.
@@ -350,6 +357,7 @@ def _filter_findings_for_hook(
             With base_sizes it only shows which size crossings belong to the edit.
         base_stable_identities: Prior occurrence counts. None disables identity-based filtering.
         base_sizes: Prior sizes by declaration. None disables crossing checks and an empty dict means there are no sizes to compare.
+        size_namesakes: How many functions now share each oversized function's name, by baseline identity. None compares no sizes.
         has_prior_base: Whether a Git comparison or applied baseline can attribute file and project findings to the edit.
 
     Returns:
@@ -363,7 +371,7 @@ def _filter_findings_for_hook(
     if base_sizes is not None:
         crossing_ids = {
             id(row)
-            for key, row in _function_sizes(findings).items()
+            for key, row in _function_sizes(findings, size_namesakes or {}).items()
             if row is not None and _crosses_size_band(base_sizes.get(key), row) and _is_finding_intersecting_changed_region(row, changed)
         }
         # An edit can cause a new finding on a line it did not touch. Ordinary findings must match the same request without the option.
@@ -382,7 +390,9 @@ def _filter_findings_for_hook(
             if scope in {"file", "project"}:
                 # Line ranges alone cannot attribute file or project findings to this edit, so both need a prior base.
                 # They are also dropped when a Git base occurrence covers them or their file is not among the changed files.
-                if not has_prior_base or index in covered or not changed.is_file_changed(finding.file_path):
+                # A file that a piped patch adds or renames had no whole-file finding under that name before, so it needs no base.
+                is_attributable = has_prior_base or (scope == "file" and finding.file_path in changed.introduced_files)
+                if not is_attributable or index in covered or not changed.is_file_changed(finding.file_path):
                     suppressed_count += 1
                     continue
             elif not _is_finding_intersecting_changed_region(finding, changed):
@@ -494,19 +504,25 @@ def _hook_stable_identity(finding: Finding, scope: str | None = None) -> str:
     return _stable_hash(payload)
 
 
-def _function_sizes(findings: tuple[Finding, ...]) -> dict[str, Finding | None]:
+def _function_sizes(findings: tuple[Finding, ...], namesakes: Mapping[str, int]) -> dict[tuple[str, int], Finding | None]:
     """Index function lengths before the hook hides existing findings.
+
+    An identity gives a function's place among those with its name, which means the same thing in two versions only when both hold as many.
+    Keeping the count in the key means a function added or removed under that name leaves nothing to compare.
 
     Args:
         findings: Complete findings before filtering.
+        namesakes: How many functions share each oversized function's name, by baseline identity.
 
     Returns:
-        One size finding per declaration identity. A repeated identity stays mapped to None so the hook cannot pair duplicates by guesswork.
+        One size finding per declaration identity and namesake count. A repeated key maps to None so the hook cannot pair duplicates by guesswork.
+        A function whose namesakes could not be counted is left out.
     """
-    sizes: dict[str, Finding | None] = {}
+    sizes: dict[tuple[str, int], Finding | None] = {}
     for row, identity in zip(findings, finding_identities(findings), strict=True):
-        if row.rule_id == "size.function-length" and row.symbol and identity is not None:
-            sizes[identity.identity] = None if identity.identity in sizes else row
+        if row.rule_id == "size.function-length" and row.symbol and identity is not None and namesakes.get(identity.identity):
+            key = (identity.identity, namesakes[identity.identity])
+            sizes[key] = None if key in sizes else row
     return sizes
 
 
@@ -589,7 +605,7 @@ def stable_identities_from_git_base(
     deep_scan_budget: str = "",
     execution_exclude_rules: tuple[str, ...] = (),
     source_file_scope: frozenset[str] | None = None,
-    base_sizes: dict[str, Finding | None] | None = None,
+    base_sizes: dict[tuple[str, int], Finding | None] | None = None,
 ) -> Counter[str]:
     """Count comparable findings before the edit so the hook can identify new ones.
 
@@ -608,7 +624,7 @@ def stable_identities_from_git_base(
         execution_exclude_rules: The same invocation rule exclusions used for the working tree.
         source_file_scope: Project-relative files accepted by live discovery. None discovers files from paths in the base.
             An empty set skips the base scan because no files were accepted.
-        base_sizes: Optional output map of prior size findings by declaration identity. A duplicate identity maps to None.
+        base_sizes: Optional output map of prior size findings by declaration identity and namesake count. A duplicate key maps to None.
 
     Returns:
         Counts by hook stable identity. The counter is empty for staged files before the first commit or when there are no prior findings.
@@ -648,7 +664,8 @@ def stable_identities_from_git_base(
         base_config_path = config_path
         # Prefer the working-tree config when no explicit file was supplied so the comparison uses the same rules.
         if not no_config and base_config_path is None:
-            base_config_path = existing_config_source(project_root)
+            found = existing_config_source(project_root)
+            base_config_path = found if found is not None and found.is_file() else None
         report = run_analysis(
             AnalysisRunRequest(
                 paths=base_paths,
@@ -684,7 +701,7 @@ def stable_identities_from_git_base(
         findings = report.machine_context.summary_findings
         rows = report.findings if findings is None else findings
         if base_sizes is not None:
-            base_sizes.update(_function_sizes(rows))
+            base_sizes.update(_function_sizes(rows, report.machine_context.size_namesakes))
         return Counter(_hook_stable_identity(finding, _scope_for_finding(finding)) for finding in rows)
 
 
@@ -936,7 +953,7 @@ def _materialize_git_base(
     Args:
         project_root: Repository from which Git resolves the base ref and reads file blobs.
         target_root: Directory receiving the selected relative paths and their blob bytes.
-        base_ref: Git tree or commit ref whose files are materialised; an empty ref reads the index.
+        base_ref: Git tree or commit ref whose files are materialised; an empty ref reads the index, or HEAD for a file in a merge conflict.
         paths: Git pathspecs selecting files; empty selects the whole tree.
         exact_files: Limit a scoped comparison to named files, even when Git interprets a name as a pattern or directory.
 
@@ -953,13 +970,19 @@ def _materialize_git_base(
     if exact_files:
         selected = set(paths)
         tree_paths = [path for path in tree_paths if path in selected]
+    # During a merge the index holds no single version of a conflicted file, so compare that file with the last commit when it is there.
+    conflicted = set() if base_ref else set(conflicted_files(project_root))
+    if conflicted:
+        committed = set(_git_paths(project_root, ["ls-tree", "-r", "--name-only", "-z", "HEAD", "--", *sorted(conflicted)]))
+        tree_paths = [path for path in dict.fromkeys(tree_paths) if path not in conflicted or path in committed]
     materialized_paths: list[str] = []
     # Materialise each tracked base file into the temporary directory, rejecting any path that could escape target_root.
     for relative_path in tree_paths:
         if relative_path.startswith("/") or ".." in Path(relative_path).parts:
             continue
         # The ./ prefix resolves the path from project_root like the listing; with an empty base_ref, :./path reads the index copy.
-        blob = _git_bytes(project_root, ["show", f"{base_ref}:./{relative_path}"])
+        version = "HEAD" if relative_path in conflicted else base_ref
+        blob = _git_bytes(project_root, ["show", f"{version}:./{relative_path}"])
         target = target_root / relative_path
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(blob)

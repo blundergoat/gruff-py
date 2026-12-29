@@ -14,6 +14,7 @@ from collections import Counter
 from typing import Any, cast
 
 from gruffpy.analysis.report import AnalysisReport
+from gruffpy.reporting.terminal import coverage, failure_footer, scan_status
 from gruffpy.reporting.text_reporter import append_sensitive_exclusions
 from gruffpy.version import TOOL_NAME
 
@@ -113,11 +114,12 @@ def summary_text(
     paths_display = ", ".join(summary["paths"]) if summary["paths"] else "(none)"
     # FAMILY-CONTRACT section 1 fixes the masthead and two-line composite block above the scan details.
     # The grade stays in the same position in summary and analyse so readers can find it in either view.
-    composite = None if report.score is None else report.score.composite
+    composite = None if report.score is None or scan_status(report) == "failed" else report.score.composite
     lines = [
         f"{TOOL_NAME} {report.tool_version} summary",
         ("Composite: n/a (nothing evaluated)" if composite is None else f"Composite: {composite.letter} ({composite.score:.2f} / 100)"),
         f"Findings: {counts['total']} total · {counts['error']} error · {counts['warning']} warning · {counts['advisory']} advisory",
+        *coverage(report),
         f"Path: {paths_display}",
         (
             f"Files: {summary['filesDiscovered']} discovered, {summary['filesParsed']} parsed, "
@@ -150,7 +152,12 @@ def summary_text(
             suffix = "" if location is None else f" {location}"
             lines.append(f"  [{diagnostic.type.upper()}]{suffix} {diagnostic.message}")
     append_sensitive_exclusions(lines, report)
-    _append_summary_hints(lines, summary)
+    if report.extensions.baseline is None:
+        _append_summary_hints(lines, summary)
+    else:
+        baseline = report.extensions.baseline
+        lines.append(f"Baseline: {baseline.source} {baseline.path}")
+    lines.extend(failure_footer(report))
     return "\n".join(lines) + "\n"
 
 

@@ -23,10 +23,8 @@ from gruffpy.rule.sensitive_data._secret_scanner_helper import (
 
 _TYPE_PATTERN = compile_pattern(r'"type"\s*:\s*"service_account"')
 _PRIVATE_KEY_FIELD_RE = re.compile(r'"private_key"\s*:\s*"((?:\\.|[^"\\])*)"')
-_PEM_BLOCK_RE = re.compile(
-    r"-----BEGIN[^-]*PRIVATE KEY-----.*?-----END[^-]*PRIVATE KEY-----",
-    re.DOTALL,
-)
+_PEM_HEADER_RE = re.compile(r"-----BEGIN[^-]*PRIVATE KEY-----")
+_PEM_FOOTER_RE = re.compile(r"-----END[^-]*PRIVATE KEY-----")
 _PEM_ARMOR_RE = re.compile(r"-----[^-]*-----")
 _MIN_REAL_KEY_BODY_LEN = 100
 
@@ -117,8 +115,7 @@ def _private_key_value(source: str) -> str | None:
     # A nonempty quoted field keeps other PEM text out of classification. An empty field lets the caller try PEM text separately.
     if match is not None:
         return match.group(1)
-    pem_match = _PEM_BLOCK_RE.search(source)
-    return None if pem_match is None else pem_match.group(0)
+    return _pem_block(source)
 
 
 def _looks_like_placeholder_key(private_key_value: str | None, source: str) -> bool:
@@ -150,5 +147,7 @@ def _pem_block(source: str) -> str | None:
     Returns:
         The first span including both markers, or None when no opening marker has a later closing marker. The marker labels may differ.
     """
-    match = _PEM_BLOCK_RE.search(source)
-    return None if match is None else match.group(0)
+    header = _PEM_HEADER_RE.search(source)
+    # A footer that does not follow the first header follows no later one either, so one search is enough.
+    footer = None if header is None else _PEM_FOOTER_RE.search(source, header.end())
+    return None if header is None or footer is None else source[header.start() : footer.end()]

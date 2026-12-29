@@ -117,3 +117,26 @@ def test_augmented_assignment_reads_mock(body: str) -> None:
     """
     source = "from unittest.mock import MagicMock\ndef test_callback():\n    m = MagicMock()\n" + body
     assert UnusedMockRule().analyse(make_unit(source), default_ctx()) == []
+
+
+@pytest.mark.parametrize(
+    ("call", "is_mock"),
+    [
+        ("client.patch('/items/1')", False),
+        ("mocker.patch('shop.pay')", True),
+        ("mock.patch('shop.pay')", True),
+        ("m.patch.object(shop, 'pay')", True),
+    ],
+)
+def test_http_patch_request_is_not_a_mock(call: str, is_mock: bool) -> None:
+    """Tell an HTTP PATCH request from a mock patch, which share a method name.
+
+    Args:
+        call: Call whose result the test stores and never reads.
+        is_mock: Whether the call replaces an object.
+
+    Returns:
+        None. Checks that only a real mock is reported as unused.
+    """
+    source = f"def test_payment(client, mocker):\n    stored = {call}\n    assert pay() == 1\n"
+    assert bool(UnusedMockRule().analyse(make_unit(source), default_ctx())) is is_mock

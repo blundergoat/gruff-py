@@ -1,5 +1,6 @@
 """Legacy-shape rewrites and preservation guarantees for `migrate-config`."""
 
+import os
 from pathlib import Path
 
 import pytest
@@ -268,6 +269,21 @@ def test_no_config_anywhere_is_an_error(tmp_path: Path):
     Returns:
         None; migration must raise the missing-config error.
     """
+    with pytest.raises(ConfigError, match="No gruff YAML config found"):
+        migrate_config_file(tmp_path, None)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows has no null device file")
+def test_discovered_config_that_links_to_a_device_counts_as_missing(tmp_path: Path):
+    """Skip a device, because reading one may never end. The null device stands in for an endless one.
+
+    Args:
+        tmp_path: Project root whose .gruff-py.yaml links to the null device.
+
+    Returns:
+        None; migration must raise the missing-config error.
+    """
+    (tmp_path / ".gruff-py.yaml").symlink_to(os.devnull)
     with pytest.raises(ConfigError, match="No gruff YAML config found"):
         migrate_config_file(tmp_path, None)
 

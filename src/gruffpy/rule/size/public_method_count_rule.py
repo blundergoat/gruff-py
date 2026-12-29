@@ -16,6 +16,7 @@ from gruffpy.rule._python_dynamism import (
 )
 from gruffpy.rule.context import RuleContext
 from gruffpy.rule.definition import RuleDefinition
+from gruffpy.rule.docs._helpers import is_test_file
 from gruffpy.rule.rule import Rule
 from gruffpy.rule.size import _band
 from gruffpy.rule.size._band import LIMIT_BAND_KEY, band_advice, banded_severity, limit_band, limit_in_force
@@ -61,12 +62,13 @@ class PublicMethodCountRule(Rule):
 
         definition = self.definition()
         settings = context.settings_for(definition)
+        in_test_file = is_test_file(unit.file.display_path)
 
         findings: list[Finding] = []
         for node in walk_nodes(unit.tree):
             if not isinstance(node, ast.ClassDef):
                 continue
-            if _is_exempt_from_method_count(node):
+            if _is_exempt_from_method_count(node, in_test_file=in_test_file):
                 continue
 
             count = _count_public_methods(node)
@@ -105,8 +107,12 @@ class PublicMethodCountRule(Rule):
         return findings
 
 
-def _is_exempt_from_method_count(cls: ast.ClassDef) -> bool:
+def _is_exempt_from_method_count(cls: ast.ClassDef, *, in_test_file: bool) -> bool:
     """Decide whether a class is skipped by the public-method count before any method is counted.
+
+    Args:
+        cls: Class to judge.
+        in_test_file: Whether the class sits in a test file, where any class with a ``test*`` method is a test class.
 
     Returns:
         True when the class is a test class, extends a known framework-style base, or carries a dataclass or attrs-style decorator, so analyse skips
@@ -116,7 +122,7 @@ def _is_exempt_from_method_count(cls: ast.ClassDef) -> bool:
     # against an API-surface threshold yields no useful signal. Schema bases
     # (TypedDict, BaseModel, NamedTuple, Enum-like) also do not represent
     # behavioural surface area.
-    return is_test_class(cls) or has_framework_base(cls) or has_dataclass_decorator(cls)
+    return is_test_class(cls, in_test_file=in_test_file) or has_framework_base(cls) or has_dataclass_decorator(cls)
 
 
 def _count_public_methods(cls: ast.ClassDef) -> int:

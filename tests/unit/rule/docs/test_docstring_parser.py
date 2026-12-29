@@ -1,3 +1,7 @@
+import time
+
+import pytest
+
 from gruffpy.rule.docs._docstring_parser import DocstringStyle, parse_docstring
 
 
@@ -119,6 +123,49 @@ def test_grouped_numpy_parameters_share_type_and_description():
     ]
 
 
+def test_google_entry_can_name_several_parameters():
+    """Returns no value. Verify that a grouped entry documents each name and keeps the stars of variadic ones."""
+    parsed = parse_docstring("Match.\n\nArgs:\n    u, v: Matched vertices.\n    *args, **kwargs: Passed on.\n")
+    assert parsed is not None
+    assert [(p.name, p.description) for p in parsed.params] == [
+        ("u", "Matched vertices."),
+        ("v", "Matched vertices."),
+        ("*args", "Passed on."),
+        ("**kwargs", "Passed on."),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("text", "names"),
+    [
+        ("Draw.\n\nArgs:\n    path: Output file.\n    See https://example.com for the format.\n", ["path"]),
+        ("Check.\n\n:param payload(dict): The payload.\n", ["payload"]),
+        ("Group.\n\nArgs:\n    skip (:attr:`.Skip`): Lorem ipsum.\n", ["skip"]),
+        ("Vary.\n\nParameters\n----------\nG : graph\n    The graph.\n\nOther parameters\n----------------\nn : int\n    The size.\n", ["G", "n"]),
+    ],
+    ids=["prose line", "type after the name", "type with a colon", "unknown heading"],
+)
+def test_only_python_names_are_read_as_parameters(text: str, names: list[str]) -> None:
+    """Drop prose, headings and types that the parsing library reads as part of a parameter name.
+
+    Args:
+        text: Docstring whose entries are read.
+        names: Parameters it documents.
+
+    Returns:
+        None. Checks the names in order.
+    """
+    parsed = parse_docstring(text)
+    assert parsed is not None and [param.name for param in parsed.params] == names
+
+
+def test_prose_that_opens_with_a_role_leaves_the_sections_readable():
+    """Returns no value. Verify that a line starting with a Sphinx role does not hide a Google section."""
+    parsed = parse_docstring("Register the plugin.\n\nAttaches a\n:class:`Plugin` to the instance.\n\nArgs:\n    session: The session object.\n")
+    assert parsed is not None and parsed.style is DocstringStyle.GOOGLE
+    assert [param.name for param in parsed.params] == ["session"]
+
+
 def test_typed_sphinx_parameter_preserves_spaces_and_result():
     """Returns no value. Verify that a multiword inline type leaves later Sphinx fields intact."""
     text = "Merge.\n\n:param dict[str, int] keys: Wanted keys.\n:returns: Result.\n"
@@ -127,6 +174,13 @@ def test_typed_sphinx_parameter_preserves_spaces_and_result():
     assert [(p.name, p.type_hint, p.description) for p in parsed.params] == [("keys", "dict[str, int]", "Wanted keys.")]
     assert parsed.returns is not None and parsed.returns.description == "Result."
     assert parse_docstring(text.replace(":param ", ":param\t")) == parsed
+
+
+def test_many_spaces_after_a_sphinx_field_do_not_stall_the_scan():
+    """Returns no value. Verify that a field with 2,000 spaces and no name is given up on quickly."""
+    started = time.monotonic()
+    assert parse_docstring("Merge.\n\n:param" + " " * 2_000) is not None
+    assert time.monotonic() - started < 2
 
 
 def test_sphinx_escaped_variadic_names_match_signature_names():
@@ -325,3 +379,16 @@ def test_extract_docstring_returns_none_when_absent():
     fn = module.body[0]
     assert isinstance(fn, ast.FunctionDef)
     assert extract_docstring(fn) is None
+
+
+def test_parameter_names_lose_their_markup():
+    """Read a parameter name without its escape, default value or list bullet, so that it matches the signature.
+
+    Returns:
+        None. Checks one Sphinx docstring and one Google docstring.
+    """
+    sphinx = parse_docstring("Cast.\n\n:param class\\_: the class.\n:param as_uuid=True: return UUIDs.\n")
+    google = parse_docstring("Compile.\n\nArgs:\n    * compiler: the compiler.\n    * connection: the connection.\n")
+    assert sphinx is not None and google is not None
+    assert [param.name for param in sphinx.params] == ["class_", "as_uuid"]
+    assert [param.name for param in google.params] == ["compiler", "connection"]

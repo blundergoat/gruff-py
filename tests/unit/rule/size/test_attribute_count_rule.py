@@ -178,3 +178,17 @@ def test_unittest_testcase_is_exempt():
     init_body = "\n".join(f"        self.a{i} = {i}" for i in range(20))
     source = f"import unittest\nclass MyTest(unittest.TestCase):\n    def __init__(self):\n{init_body}\n"
     assert AttributeCountRule().analyse(_make_unit(source), _ctx()) == []
+
+
+def test_constants_on_the_class_do_not_count():
+    """Check that a table of constants passes while the same number of ordinary attributes does not.
+
+    Returns:
+        None. Asserts no finding for twenty names in capitals, and one that counts only the ordinary names of a mixed class.
+    """
+    constants = "\n".join(f"    CODE_{i} = {i}" for i in range(20))
+    assert AttributeCountRule().analyse(_make_unit(f"class Codes:\n{constants}\n"), _ctx()) == []
+
+    ordinary = "\n".join(f"    name_{i} = {i}" for i in range(16))
+    findings = AttributeCountRule().analyse(_make_unit(f"class Mixed:\n{constants}\n    _LIMIT: int = 3\n{ordinary}\n"), _ctx())
+    assert [finding.metadata["attributes"] for finding in findings] == [16]

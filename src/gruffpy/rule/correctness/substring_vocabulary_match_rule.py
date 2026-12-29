@@ -25,11 +25,13 @@ False-positive guards (all must pass before a finding is emitted):
   (``message``, ``text``, ``query``, ``prompt``, ``body``, ...) - identifier
   and marker scans such as ``marker in normalized`` are intentional substring
   checks, not copy routing.
-- vocabularies whose every entry contains a space are skipped (phrase lists
-  substring-match far more precisely than single words).
+- vocabularies whose every entry has more than one word, such as ``login failed``
+  or ``settings/usage``, are skipped (phrase lists substring-match far more
+  precisely than single words).
 """
 
 import ast
+import re
 
 from gruffpy.finding.confidence import Confidence
 from gruffpy.finding.finding import Finding
@@ -43,6 +45,7 @@ from gruffpy.rule.context import RuleContext
 from gruffpy.rule.definition import RuleDefinition
 from gruffpy.rule.rule import Rule
 
+_PHRASE = re.compile(r"\w\W+\w")
 _FREE_TEXT_TOKENS: frozenset[str] = frozenset(
     {
         "body",
@@ -229,7 +232,7 @@ def _scan_function(
         definition: Rule definition whose id, severity, pillar, tier, confidence and secondary pillars are copied into each finding.
         unit: Analysis unit that supplies the file path for each finding.
         function: Function to scan; only positional-only, regular and keyword-only parameters without collection annotations can supply text.
-        vocabularies: Module-level string entries; only non-empty vocabularies with at least one entry containing no space qualify.
+        vocabularies: Module-level string entries; only non-empty vocabularies with at least one single-word entry qualify.
 
     Returns:
         One finding per scan whose text maps to a source parameter and whose text or source name has a free-text token; empty if none qualifies.
@@ -253,7 +256,7 @@ def _scan_function(
         vocabulary = vocabularies.get(vocabulary_name)
         if vocabulary is None or not vocabulary:
             continue
-        if all(" " in entry for entry in vocabulary):
+        if all(_PHRASE.search(entry) for entry in vocabulary):
             continue
         source_name = text_sources.get(text_name)
         if source_name is None:

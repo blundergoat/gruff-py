@@ -5,11 +5,11 @@ time or inside library functions. A standalone script - a file that carries an
 ``if __name__ == "__main__":`` guard, opens with a shebang, or sits under a
 ``scripts``, ``bin`` or ``tools`` directory - may change the path at its top
 level, where the insert has to run before the sibling imports that need it.
+A Sphinx ``conf.py`` and a ``noxfile.py`` count as one, because Sphinx and nox run the file themselves.
 Inside a function the call still reports: flask's ``cli.py`` carries a guard
 and is imported by ``flask`` itself, so a caller inherits the mutation. A call
 inside a guard's ``else`` branch runs only when the file is imported, so it
-still reports too. Files under a ``tests`` directory and ``conftest.py`` are
-exempt.
+still reports too. Test files and ``conftest.py`` are exempt.
 
 ``insert(0, ...)`` is the riskier shape: it shadows every later top-level
 import for the whole process, so one colliding filename in the inserted
@@ -32,6 +32,7 @@ from gruffpy.parser.analysis_unit import AnalysisUnit
 from gruffpy.parser.node_index import walk_nodes
 from gruffpy.rule.context import RuleContext
 from gruffpy.rule.definition import RuleDefinition
+from gruffpy.rule.docs._helpers import is_test_file
 from gruffpy.rule.rule import Rule
 
 _MUTATING_METHODS: frozenset[str] = frozenset({"insert", "append"})
@@ -73,7 +74,7 @@ class RuntimeSysPathMutationRule(Rule):
     def analyse(self, unit: AnalysisUnit, context: RuleContext) -> list[Finding]:
         """Flag sys.path.insert and sys.path.append calls outside the rule's script and test exemptions.
 
-        Files under tests directories and conftest.py files are exempt. The nearest main guard exempts calls in its body only.
+        Test files and conftest.py files are exempt. The nearest main guard exempts calls in its body only.
         Outside any main guard, recognised scripts exempt calls with no enclosing function or lambda, including calls in class bodies.
 
         Args:
@@ -83,9 +84,8 @@ class RuntimeSysPathMutationRule(Rule):
         Returns:
             Findings for mutating calls outside exempt locations; empty when no parsed tree, no sys.path text or no reportable call is present.
         """
-        if unit.tree is None or "sys.path" not in unit.source:
-            return []
-        if _is_exempt_file(unit.file.display_path):
+        path = unit.file.display_path
+        if unit.tree is None or "sys.path" not in unit.source or is_test_file(path) or PurePosixPath(path.replace("\\", "/")).name == "conftest.py":
             return []
         is_script = _is_standalone_script(unit, unit.tree)
         definition = self.definition()
@@ -102,21 +102,6 @@ class RuntimeSysPathMutationRule(Rule):
                 continue
             findings.append(_build_finding(definition, unit, node, method))
         return findings
-
-
-def _is_exempt_file(display_path: str) -> bool:
-    """Decide whether a file is exempt from the rule because it is a conftest.py or sits under a tests directory.
-
-    Args:
-        display_path: Display path of the analysed file; backslashes are treated as path separators before the path is split.
-
-    Returns:
-        True when the file name is conftest.py or any directory component is exactly tests; False otherwise, so the file is analysed.
-    """
-    path = PurePosixPath(display_path.replace("\\", "/"))
-    if path.name == "conftest.py":
-        return True
-    return "tests" in path.parts[:-1]
 
 
 def _sys_path_mutation_method(node: ast.Call) -> str | None:
@@ -147,12 +132,16 @@ def _is_standalone_script(unit: AnalysisUnit, tree: ast.AST) -> bool:
         tree: The file's parsed syntax tree.
 
     Returns:
-        True for a shebang, a scripts, bin or tools directory component, or any recognized main guard; False otherwise.
+        True for a shebang, a scripts, bin or tools directory component, a noxfile.py, a Sphinx conf.py, or any recognized main guard.
+        False otherwise.
     """
     if unit.source.startswith("#!"):
         return True
-    directories = PurePosixPath(unit.file.display_path.replace("\\", "/")).parts[:-1]
-    if not _SCRIPT_DIRECTORIES.isdisjoint(directories):
+    path = PurePosixPath(unit.file.display_path.replace("\\", "/"))
+    if path.name == "noxfile.py" or not _SCRIPT_DIRECTORIES.isdisjoint(path.parts[:-1]):
+        return True
+    # A package can hold a ``conf.py`` of its own. Only Sphinx's names its ``extensions``.
+    if path.name == "conf.py" and any(isinstance(node, ast.Name) and node.id == "extensions" for node in walk_nodes(tree)):
         return True
     return any(isinstance(node, ast.If) and _is_main_guard(node.test) for node in walk_nodes(tree))
 

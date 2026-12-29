@@ -20,7 +20,7 @@ from gruffpy.rule.rule import SourceTextRule
 from gruffpy.rule.security._github_actions_helper import is_workflow_file, source_line
 from gruffpy.rule.security._security_metadata import finding_security_metadata
 
-_WRITE_ALL_RE = re.compile(r"^\s*permissions:\s*write-all\b", re.MULTILINE)
+_WRITE_ALL_RE = re.compile(r"^\s*permissions:\s*[\"']?write-all\b", re.MULTILINE)
 
 
 class GithubActionsBroadPermissionsRule(SourceTextRule):

@@ -2,7 +2,7 @@
 
 ## Supported Versions
 
-Security fixes target the latest `0.8.x` release and the `main` branch.
+Security fixes target the latest `0.9.x` release and the `main` branch.
 Earlier release lines receive no fixes.
 
 ## Reporting A Vulnerability

@@ -7,6 +7,7 @@ Its JSON serialization matches sibling implementations (`gruff.analysis.v3` and 
 - `ReportExtensions`: holds optional diff, trend, baseline, mutation, and review payloads omitted from JSON when absent.
 """
 
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -52,12 +53,14 @@ class MachineReportContext:
         include_ignored: Whether discovery crossed default and Git ignore boundaries.
         scanned_paths: Display paths of inputs counted as analysed.
         summary_findings: Full findings before presentation-only filtering, when different.
+        size_namesakes: How many functions share each oversized function's name in its file, short ones included, keyed by baseline identity.
     """
 
     project_root: str = "."
     include_ignored: bool = False
     summary_findings: tuple[Finding, ...] | None = None
     scanned_paths: tuple[str, ...] = ()
+    size_namesakes: Mapping[str, int] = field(default_factory=dict)
 
 
 @dataclass(frozen=True, slots=True)

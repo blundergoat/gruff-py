@@ -634,9 +634,13 @@ _ANALYSIS_COMPAT_DECORATORS: tuple[ClickDecorator, ...] = (
     _option(
         "--generate-baseline",
         "generate_baseline",
+        metavar="[PATH]",
         default=None,
         type=click.Path(path_type=Path),
-        help=f'Write current findings to "{DEFAULT_BASELINE_FILENAME}" or to the .json file named next; --generate-baseline=PATH takes any name.',
+        help=(
+            f'Save eligible findings to "{DEFAULT_BASELINE_FILENAME}" at the project root. '
+            "A typed .json path starts in the current directory. Use --generate-baseline=PATH for any name."
+        ),
     ),
     _path_option(
         "--generate-baseline-path",
@@ -653,7 +657,7 @@ _ANALYSIS_COMPAT_DECORATORS: tuple[ClickDecorator, ...] = (
         "force_baseline_overwrite",
         is_flag=True,
         default=False,
-        help="Overwrite a 0.5 baseline at the default path; without it a generate that would destroy the retreat path is refused.",
+        help="Allow replacing a protected baseline or discarding unchecked reviews.",
     ),
     _option(
         "--no-baseline",
@@ -788,7 +792,7 @@ _ANALYSE_COMMAND_DECORATORS: tuple[ClickDecorator, ...] = (
         "baseline",
         type=click.Path(path_type=Path),
         default=None,
-        help="Apply this baseline v3 file. Canonical spelling of --baseline-path.",
+        help="Apply this baseline file. Canonical spelling of --baseline-path.",
     ),
     _option(
         "--include-ignored",
@@ -1007,7 +1011,7 @@ _REPORT_COMMAND_DECORATORS: tuple[ClickDecorator, ...] = (
         "baseline",
         type=click.Path(path_type=Path),
         default=None,
-        help="Apply this baseline v3 file. Canonical spelling of --baseline-path.",
+        help="Apply this baseline file. Canonical spelling of --baseline-path.",
     ),
     _option(
         "--include-ignored",
@@ -1076,6 +1080,8 @@ _REPORT_COMMAND_DECORATORS: tuple[ClickDecorator, ...] = (
 
 _SUMMARY_COMMAND_DECORATORS: tuple[ClickDecorator, ...] = (
     *_GLOBAL_COMMAND_DECORATORS,
+    _option("--baseline", type=click.Path(path_type=Path), help="Apply the named baseline instead of the project default."),
+    _option("--no-baseline", is_flag=True, help="Skip the project baseline."),
     _option(
         "--deep-scan-budget",
         default="",
@@ -1216,7 +1222,7 @@ _INIT_COMMAND_DECORATORS: tuple[ClickDecorator, ...] = (
         "--force",
         is_flag=True,
         default=False,
-        help=("Regenerate a valid .gruff-py.yaml while preserving all supported settings; comments and formatting may change."),
+        help=("Keep local overrides and list removed defaults. Comments and formatting may change."),
     ),
     _command(),
 )

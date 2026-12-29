@@ -146,6 +146,7 @@ selection:
   - size.function-length
   - size.parameter-count
   - size.public-method-count
+  - test-quality.discarded-check
   - test-quality.empty-parametrize
   - test-quality.excessive-mocking
   - test-quality.global-state-mutation
@@ -464,6 +465,9 @@ rules:
     enabled: true
     threshold: 10
     severity: error
+  # Discarded test comparison
+  test-quality.discarded-check:
+    enabled: false
   # Empty parametrize
   test-quality.empty-parametrize:
     enabled: true
@@ -531,7 +535,7 @@ rules:
       ratio: 2.0
   # Trivial assertion
   test-quality.trivial-assertion:
-    enabled: false
+    enabled: true
   # Unused mock
   test-quality.unused-mock:
     enabled: true

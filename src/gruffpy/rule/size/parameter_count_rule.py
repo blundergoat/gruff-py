@@ -9,6 +9,7 @@ from gruffpy.finding.rule_tier import RuleTier
 from gruffpy.finding.severity import Severity
 from gruffpy.parser.analysis_unit import AnalysisUnit
 from gruffpy.parser.node_index import walk_nodes
+from gruffpy.rule._python_dynamism import is_overload_stub
 from gruffpy.rule.context import RuleContext
 from gruffpy.rule.definition import RuleDefinition
 from gruffpy.rule.rule import Rule
@@ -44,6 +45,7 @@ class ParameterCountRule(Rule):
 
         Counts positional-only, positional and keyword-only parameters, plus one each for variable positional and keyword parameters.
         A leading positional self or cls is excluded when any ancestor is a class.
+        A typing overload only declares one way to call the function, so the function itself is measured instead.
 
         Args:
             unit: Parsed source file to walk; a missing tree yields no findings.
@@ -60,7 +62,7 @@ class ParameterCountRule(Rule):
 
         findings: list[Finding] = []
         for node in walk_nodes(unit.tree):
-            if not isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
+            if not isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef) or is_overload_stub(node):
                 continue
 
             parents = parent_chain(node)

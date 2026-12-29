@@ -106,7 +106,8 @@ def _has_non_mock_call(fn: ast.FunctionDef | ast.AsyncFunctionDef, mock_names: s
     for node in walk_test_body(fn):
         if not isinstance(node, ast.Call):
             continue
-        if is_assertion_call(node) or is_mock_factory_call(node):
+        # A bare assert_... name is the project's own helper, which can run the real code itself.
+        if is_assertion_call(node) and not isinstance(node.func, ast.Name) or is_mock_factory_call(node):
             continue
         target = call_target_name(node)
         if target is None:

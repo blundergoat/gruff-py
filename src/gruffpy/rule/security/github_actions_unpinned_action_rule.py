@@ -5,8 +5,8 @@ Fires on GitHub Actions workflow files (``.github/workflows/*.yml`` /
 tag or branch (``some-org/action@v4``, ``@main``) instead of a full-length
 commit SHA. A moved tag silently swaps the executed code, so SHA-pinning is
 the only review-verifiable supply-chain control. GitHub-owned ``actions/*`` and
-``github/*`` orgs, local ``./`` actions, and ``docker://`` references are
-exempt.
+``github/*`` orgs, the project's own owner, local ``./`` actions, and
+``docker://`` references are exempt.
 """
 
 import re
@@ -20,11 +20,12 @@ from gruffpy.parser.analysis_unit import AnalysisUnit
 from gruffpy.rule.context import RuleContext
 from gruffpy.rule.definition import RuleDefinition
 from gruffpy.rule.rule import SourceTextRule
-from gruffpy.rule.security._github_actions_helper import is_workflow_file, source_line
+from gruffpy.rule.security._github_actions_helper import is_workflow_file, repository_owner, source_line
 from gruffpy.rule.security._security_metadata import finding_security_metadata
 
 _USES_RE = re.compile(r"^\s*-?\s*uses:\s*[\"']?(?P<spec>[^\"'\s#]+)[\"']?", re.MULTILINE)
-_SHA_RE = re.compile(r"^[0-9a-fA-F]{40}$")
+# Repositories that use SHA-256 have 64-character commit ids.
+_SHA_RE = re.compile(r"^(?:[0-9a-fA-F]{40}|[0-9a-fA-F]{64})$")
 _FIRST_PARTY_ORGS: frozenset[str] = frozenset({"actions", "github"})
 
 
@@ -36,7 +37,7 @@ class GithubActionsUnpinnedActionRule(SourceTextRule):
     def definition(self) -> RuleDefinition:
         """Describe the unpinned-action rule as a high-confidence posture warning.
 
-        High confidence reflects the exact 40-character hexadecimal SHA check; WARNING reflects supply-chain risk rather than a known exploit.
+        High confidence reflects the exact check for a full-length commit SHA; WARNING reflects supply-chain risk rather than a known exploit.
 
         Returns:
             Definition for the github-actions-unpinned-action rule under the
@@ -52,13 +53,13 @@ class GithubActionsUnpinnedActionRule(SourceTextRule):
         )
 
     def analyse(self, unit: AnalysisUnit, context: RuleContext) -> list[Finding]:
-        """Flag third-party action references that are not pinned to a full 40-character hexadecimal commit SHA.
+        """Flag third-party action references that are not pinned to a full-length hexadecimal commit SHA.
 
-        Scan workflow YAML text; local paths, docker references, and references owned by actions or github are exempt.
+        Scan workflow YAML text; local paths, docker references, and references owned by actions, github or the project's own owner are exempt.
 
         Args:
             unit: Source file whose raw text is scanned.
-            context: Rule execution context (unused - no thresholds).
+            context: Rule execution context, whose project root leads to the file that names the project's own owner.
 
         Returns:
             One finding per recognized third-party uses reference with a non-SHA ref. Empty for non-workflow paths or when no reference matches.
@@ -67,11 +68,15 @@ class GithubActionsUnpinnedActionRule(SourceTextRule):
             return []
         definition = self.definition()
         findings: list[Finding] = []
+        own_owner = repository_owner(context.project_root, unit.file.display_path)
         for match in _USES_RE.finditer(unit.source):
             action = _unpinned_action(match.group("spec"))
             if action is None:
                 continue
             path, ref = action
+            # The project's own owner is no third party. GitHub ignores letter case in owner names.
+            if path.split("/", 1)[0].lower() == own_owner:
+                continue
             line = source_line(unit.source, match.start("spec"))
             findings.append(
                 Finding(

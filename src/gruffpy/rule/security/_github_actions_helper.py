@@ -6,11 +6,16 @@ files are delivered as ``SourceTextRule`` units with ``tree=None``).
 """
 
 import re
+import tomllib
+from pathlib import Path
 
 import yaml
 from yaml.nodes import MappingNode, Node, ScalarNode, SequenceNode
 
 _ON_KEY = re.compile(r"""^["']?on["']?\s*:""")
+_GITHUB_OWNER = re.compile(r"\bgithub\.com[/:]([\w-]+)", re.IGNORECASE)
+# Labels in [project.urls] that point at the project's own repository, without spaces and punctuation, best first.
+_REPOSITORY_LABELS = ("source", "sourcecode", "repository", "github", "homepage")
 
 
 def is_workflow_file(display_path: str) -> bool:
@@ -24,6 +29,35 @@ def is_workflow_file(display_path: str) -> bool:
     """
     normalised = display_path.replace("\\", "/")
     return ".github/workflows/" in normalised and normalised.endswith((".yml", ".yaml"))
+
+
+def repository_owner(project_root: str, workflow_path: str) -> str | None:
+    """Read the GitHub owner of the repository that a workflow belongs to.
+
+    ``[project.urls]`` in the ``pyproject.toml`` beside the ``.github`` folder names it, so every clone and fork gives the same answer.
+
+    Args:
+        project_root: Scan root that workflow_path is relative to.
+        workflow_path: Display path of the workflow file.
+
+    Returns:
+        Owner in lower case, such as ``acme`` for ``https://github.com/acme/tool``. None when that file names no GitHub repository.
+    """
+    folder = workflow_path.replace("\\", "/").partition(".github/workflows/")[0]
+    manifest = Path(project_root) / folder / "pyproject.toml"
+    try:
+        # Git can store a link to a device or a pipe under this name, and reading one may never end.
+        project = tomllib.loads(manifest.read_text(encoding="utf-8")).get("project") if manifest.is_file() else None
+    except (OSError, ValueError, RecursionError):
+        # Without a readable pyproject.toml, such as in a project that is not a Python package, no owner is known to be the project's own.
+        return None
+    urls = project.get("urls") if isinstance(project, dict) else None
+    # A project may publish no addresses at all.
+    if not isinstance(urls, dict):
+        return None
+    addresses = {re.sub(r"[^a-z]", "", label.lower()): str(address) for label, address in urls.items()}
+    owners = (_GITHUB_OWNER.search(addresses.get(label, "")) for label in _REPOSITORY_LABELS)
+    return next((owner.group(1).lower() for owner in owners if owner), None)
 
 
 def source_line(source: str, offset: int) -> int:

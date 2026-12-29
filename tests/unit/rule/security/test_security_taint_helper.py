@@ -239,6 +239,23 @@ def test_base64_decoder_imported_under_another_name_keeps_taint(source: str) -> 
     assert taint_map.is_tainted(sink.args[0])
 
 
+def test_alphabet_check_applies_to_encoded_text_and_not_the_decoded_bytes() -> None:
+    """Keep provenance on a decoded argument and preserve the original text's character check.
+
+    Returns:
+        None. The synthetic collectors only inspect the analyzer's AST classifications.
+    """
+    source = (
+        "import base64\nfrom flask import request\ndef view():\n"
+        "    text = request.form['label']\n    if text.isalnum():\n"
+        "        decoded(base64.b64decode(s=text))\n        encoded(text)\n"
+    )
+    tree, analyser = _analyse(source)
+    taint = analyser.analyse_tree(tree)
+    assert taint.is_tainted(_find_call(tree, "decoded").args[0])
+    assert not taint.is_tainted(_find_call(tree, "encoded").args[0])
+
+
 def test_local_function_named_like_a_decoder_stays_untainted() -> None:
     """Leave a local helper's result untainted when it only shares a base64 decoder's name.
 

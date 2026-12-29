@@ -117,3 +117,20 @@ def test_top_level_test_class_and_production_local_class_still_warn():
     prod_findings = MissingClassDocstringRule().analyse(make_unit(prod_src, "src/metrics.py"), default_ctx())
     assert [(f.symbol, f.severity.value) for f in test_findings] == [("MetricsTest", "warning")]
     assert [(f.symbol, f.severity.value) for f in prod_findings] == [("build.Local", "warning")]
+
+
+def test_class_named_by_its_framework_needs_no_docstring():
+    """Skip an inner ``Meta`` and a Django migration, whose names already say what they are.
+
+    Returns:
+        None. Checks that a module-level Meta and a model named Migration are still reported.
+    """
+    src = (
+        "from django.db import migrations, models\n\n\n"
+        "class Migration(migrations.Migration):\n    dependencies = []\n\n\n"
+        'class Post(models.Model):\n    """A blog post."""\n\n    class Meta:\n        ordering = ["title"]\n\n\n'
+        "class Meta:\n    ordering = []\n"
+    )
+    assert [f.symbol for f in MissingClassDocstringRule().analyse(make_unit(src), default_ctx())] == ["Meta"]
+    model = "from django.db import models\n\n\nclass Migration(models.Model):\n    app = models.CharField()\n"
+    assert [f.symbol for f in MissingClassDocstringRule().analyse(make_unit(model), default_ctx())] == ["Migration"]

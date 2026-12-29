@@ -4,6 +4,7 @@ Use this rule so reviewers scanning a repository or pull request can see each cl
 Structural framework bases and function-local test stubs stay quiet by default, while dataclasses stay flagged unless opted out.
 
 - Always exempt: dunder-named classes, Protocol/ABC/TypedDict/NamedTuple/Enum bases, and classes nested inside functions in test files.
+- Also exempt: an inner `Meta` options class and a Django `Migration`, whose names already say what they are.
 - Configurable exemption: set `class_dataclass_exempt: true` to skip `@dataclass` and attrs-style classes when field types are self-explanatory.
 """
 
@@ -16,11 +17,11 @@ from gruffpy.finding.rule_tier import RuleTier
 from gruffpy.finding.severity import Severity
 from gruffpy.parser.analysis_unit import AnalysisUnit
 from gruffpy.parser.node_index import walk_nodes
-from gruffpy.rule._python_dynamism import has_dataclass_decorator, has_framework_base
+from gruffpy.rule._python_dynamism import _decorator_name, has_dataclass_decorator, has_framework_base
 from gruffpy.rule.context import RuleContext
 from gruffpy.rule.definition import RuleDefinition
 from gruffpy.rule.docs._docstring_parser import extract_docstring
-from gruffpy.rule.docs._helpers import is_dunder, is_test_file
+from gruffpy.rule.docs._helpers import is_dunder, is_nested_in_function, is_test_file
 from gruffpy.rule.rule import Rule
 from gruffpy.rule.size._lines import parent_chain, qualified_symbol
 
@@ -137,24 +138,26 @@ def _should_report_missing_class_docstring(
     if extract_docstring(node) is not None:
         return False
     # Protocols, ABCs, TypedDicts, NamedTuples, and Enums are structural declarations that rarely need separate prose.
-    if has_framework_base(node):
+    if has_framework_base(node) or _is_named_by_its_framework(node):
         return False
     # For example, a developer defines `class FakeClient:` inside `def test_retry():`; inline test stubs stay quiet.
-    if is_test_module and _is_nested_in_function(node):
+    if is_test_module and is_nested_in_function(node):
         return False
     return not (dataclass_exempt and has_dataclass_decorator(node))
 
 
-def _is_nested_in_function(node: ast.ClassDef) -> bool:
-    """Return whether a class definition is nested inside any function or method.
+def _is_named_by_its_framework(node: ast.ClassDef) -> bool:
+    """Recognize two classes that a framework finds by name, so a docstring could only repeat the name.
 
     Args:
-        node: Class definition whose attached parent chain is inspected.
+        node: Class definition with parent links attached.
 
     Returns:
-        True when an enclosing FunctionDef or AsyncFunctionDef exists in the parent chain; False otherwise.
+        True for ``Meta`` directly inside another class, and for a ``Migration`` that extends Django's ``migrations.Migration``.
     """
-    return any(isinstance(parent, ast.FunctionDef | ast.AsyncFunctionDef) for parent in parent_chain(node))
+    if node.name == "Meta":
+        return isinstance(parent_chain(node)[-1], ast.ClassDef)
+    return node.name == "Migration" and any(_decorator_name(base) == "migrations.Migration" for base in node.bases)
 
 
 def _missing_class_docstring_finding(

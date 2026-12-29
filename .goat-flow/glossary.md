@@ -16,9 +16,9 @@ The complete result of one scan: schema version, tool metadata, run metadata, pa
 
 ### Baseline
 
-A file of reviewed findings in the shared `gruff.baseline.v3` format. A finding can move lines and stay suppressed when its line-free identity still matches. Sensitive findings are ineligible for baseline review.
+A file of reviewed findings in the shared `gruff.baseline.v4` format. Read-only `gruff.baseline.v3` input is accepted, and uncertain v3 reviews stay visible. A finding can move lines and stay suppressed when its line-free identity still matches. Sensitive findings are ineligible for baseline review.
 
-Analysis requires v3. To carry reviews from `gruff-py.baseline.v1` or `gruff.baseline.v1` into a separate file, run
+Analysis reads v3 and v4. To carry reviews from `gruff-py.baseline.v1` or `gruff.baseline.v1` into a separate file, run
 `gruff-py analyse --migrate-baseline old.json --generate-baseline=new.json`.
 
 ### Changed-Code Scan

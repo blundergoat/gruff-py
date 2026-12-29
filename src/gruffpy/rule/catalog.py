@@ -106,6 +106,7 @@ from gruffpy.rule.size.file_length_rule import FileLengthRule
 from gruffpy.rule.size.function_length_rule import FunctionLengthRule
 from gruffpy.rule.size.parameter_count_rule import ParameterCountRule
 from gruffpy.rule.size.public_method_count_rule import PublicMethodCountRule
+from gruffpy.rule.test_quality.discarded_check_rule import DiscardedCheckRule
 from gruffpy.rule.test_quality.empty_parametrize_rule import EmptyParametrizeRule
 from gruffpy.rule.test_quality.excessive_mocking_rule import ExcessiveMockingRule
 from gruffpy.rule.test_quality.global_state_mutation_rule import GlobalStateMutationRule
@@ -366,7 +367,7 @@ def _threshold_metadata_keys(definition: RuleDefinition) -> tuple[str, ...]:
 # The runtime definition remains the single owner of confidence, thresholds and options.
 _REVIEWED_FALSE_POSITIVE_GUIDANCE: dict[str, tuple[str, str]] = {
     "dead-code.unused-private-attribute": (
-        "Reads in another file and accesses through `getattr`, serialization, or reflection may be invisible to the same-file scan.",
+        "Reads in compiled code, or through a name built at run time, are invisible to the scan.",
         "Keep an explicit read when practical, or suppress `dead-code.unused-private-attribute` with a reason at the reviewed declaration.",
     ),
     "design.single-implementor-protocol": (
@@ -551,24 +552,19 @@ _MEASURED_FALSE_POSITIVE_GUIDANCE: dict[str, tuple[tuple[str, str], ...]] = {
     ),
     "naming.identifier-quality": (
         (
-            "The rule flags first tokens such as `temp`, `thing`, `foo`, and `bar` even when the full name describes a "
-            "temporary resource, a test model, or a name used by the test.",
-            "Rename the identifier to lead with its role, as in `temporary_dir`, `IterableChoiceTestModel`, "
-            "`command_options_for_bar`, or `expected_error_for_short_foo`.",
+            "The rule flags first tokens such as `thing` and `foo` even when the rest of the name describes the value, as in `thing_being_parsed`.",
+            "Rename the identifier to lead with its role, as in `parsed_item_name`.",
         ),
         (
-            "The numbered-name check flags an initial `x` token followed by a digits-only token even when the name denotes "
-            "a byte, algorithm, or protocol, and it also flags names such as `item1` and `value1` for interchangeable test "
-            "inputs.",
-            "Put the role before the byte, algorithm, or protocol mnemonic, as in `BYTE_0X2A`, `KEY_AGREEMENT_OID_X448`, or "
-            "`display_endpoint_x11`, and name interchangeable test inputs `first_item` and `second_item`.",
+            "The numbered-name check flags `value1` and `value2` even when the two values are interchangeable.",
+            "Name the role, as in `first_value` and `second_value`.",
         ),
     ),
     "waste.empty-function": (
         (
-            "The rule counts a lone docstring or a docstring followed by `pass` or `...` as empty, even when the docstring "
-            "gives the empty body a purpose.",
-            "Keep the docstring explicit about the lifecycle event, the stub's role, or what an empty return means to the caller.",
+            "A docstring counts as a reason only when it opens by saying that the function does nothing, or when it offers the method "
+            "to subclasses. Other docstrings do not explain the empty body to the rule.",
+            "Say in a comment inside the body why it is empty. The rule accepts that as the reason.",
         ),
         (
             "A typed signature stub with an `...` body reports as empty when its declaration falls outside the rule's stub exemptions.",
@@ -710,6 +706,7 @@ BUILTIN_RULES: tuple[BuiltInRule, ...] = (
     _entry(PhiPatternRule),
     _entry(PrivateKeyRule),
     _entry(UrlCredentialsRule),
+    _entry(DiscardedCheckRule),
     _entry(EmptyParametrizeRule),
     _entry(ExcessiveMockingRule),
     _entry(GlobalStateMutationRule),

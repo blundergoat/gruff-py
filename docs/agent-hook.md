@@ -55,8 +55,10 @@ symbol` does, so a finding on an untouched line inside an edited symbol is
 counted in `suppressed.count` rather than returned. Use `analyse --changed-scope
 symbol` when you want whole-symbol attribution instead.
 
-Use `--baseline <path>` with a `gruff.baseline.v3` file from
-`analyse --generate-baseline`. To compare against Git, use `--diff <ref>` for
+Use `--baseline <path>` with a `gruff.baseline.v4` file from
+`analyse --generate-baseline`. A v3 file also loads. The hook names the format it
+read in `run.baseline.schemaVersion`, and reports `baseline-review-required` when
+a v3 review of a shown finding [has to be checked again](../UPGRADING.md#upgrade-a-python-v3-baseline). To compare against Git, use `--diff <ref>` for
 a named base, `--diff working-tree` or `--diff staged` for `HEAD`, or
 `--diff unstaged` for the index. A staged run refuses a file that also has
 unstaged edits, including a file recreated after its deletion was staged. Before the first commit, a staged scan treats all findings in
@@ -72,6 +74,10 @@ the hook without `--diff` for those.
 Git comparisons apply the working tree's `.gitignore` rules to both scans,
 including rules above a nested package. They keep findings beyond the base occurrence count
 and publish them with `baselineStatus: null`.
+
+While merge conflicts remain, `--diff unstaged` checks each conflicted file in
+full. `--diff staged` exits with code 2 and names the files, because Git has no
+single staged version of them. Both apply to `analyse` and `hook`.
 
 `--diff -` reads a unified patch from stdin and reports findings on changed
 lines. In a nested package, use `git diff --no-relative -- .` to limit the
@@ -92,6 +98,10 @@ the checkout used to generate it. With a piped patch, use
 gating, run the hook with a Git comparison or with `--baseline`. A baseline
 gates on `new`, `collision`, and `notEligible` findings, and secrets are
 `notEligible`. Record a reviewed secret in `sensitiveExclusions` with a reason.
+
+With `hook --diff -`, whole-file findings such as `size.file-length` appear for
+files that the patch adds, renames or copies. They stay hidden for files that it
+only edits, because a patch cannot show whether such a finding is new.
 
 A valid suppression comment with an unknown rule ID produces a
 `suppression-unknown-rule` warning. Use `--fail-on-diagnostics` to block on it.
@@ -120,7 +130,9 @@ single, unambiguous commit. Both modes include untracked files within the
 requested paths unless Git ignores them. The hook reports an already oversized function once when
 its length moves from below 1.5 times the `size.function-length` limit
 to that boundary or above. Both measurements must use the same limit
-and uniquely match the same declaration in the changed scope.
+and match the same declaration in the changed scope. Functions that share a
+name in one file are matched in order, but only if both versions have the same
+number of them. Otherwise the hook reports no crossing for that name.
 Growth within a band adds no finding. First violations follow the usual rules.
 
 Use this option without `--baseline` or `--fail-on-new`. Staged, unstaged,

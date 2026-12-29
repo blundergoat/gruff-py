@@ -189,6 +189,10 @@ _FRAMEWORK_BASE_HINTS: frozenset[str] = frozenset(
         "IntEnum",
         "StrEnum",
         "Flag",
+        "IntFlag",
+        # Django's enumeration types.
+        "IntegerChoices",
+        "TextChoices",
         # pydantic - same role as TypedDict for naming/size purposes: the class
         # IS a schema declaration, so its field shape is part of its API contract.
         "BaseModel",
@@ -204,7 +208,11 @@ def has_framework_base(cls: ast.ClassDef) -> bool:
         True when any base class matches a known framework-style base.
     """
     for base in cls.bases:
-        name = _decorator_name(base)
+        # ``Protocol[T]`` declares the same kind of class as ``Protocol``.
+        name = _decorator_name(base.value if isinstance(base, ast.Subscript) else base)
+        if name == "asyncio.Protocol":
+            # A network protocol is a working class; only typing's Protocol merely declares one.
+            continue
         if name in _FRAMEWORK_BASE_HINTS:
             return True
         if "." in name and name.split(".")[-1] in _FRAMEWORK_BASE_HINTS:
@@ -212,7 +220,19 @@ def has_framework_base(cls: ast.ClassDef) -> bool:
     return False
 
 
-def is_test_class(cls: ast.ClassDef) -> bool:
+def defines_test_method(cls: ast.ClassDef) -> bool:
+    """Return whether a class body defines a ``test*`` method, the shape unittest and pytest collect.
+
+    Args:
+        cls: Class whose direct body statements are checked.
+
+    Returns:
+        True when at least one method name starts with ``test``.
+    """
+    return any(isinstance(stmt, ast.FunctionDef | ast.AsyncFunctionDef) and stmt.name.startswith("test") for stmt in cls.body)
+
+
+def is_test_class(cls: ast.ClassDef, *, in_test_file: bool = False) -> bool:
     """Return whether a class is a unittest TestCase or a pytest-style Test* class.
 
     Recognised shapes:
@@ -223,11 +243,17 @@ def is_test_class(cls: ast.ClassDef) -> bool:
     - ``class TestFoo:`` - pytest's name-based collection convention; a
       fallback when the import chain is opaque or the test base is
       provided by a fixture/conftest.
+    - a class with a ``test*`` method in a test file, whatever its base is
+      called; Django and SQLAlchemy suites extend project-named bases.
 
     Used by size rules (size.public-method-count, size.attribute-count) and
     other rules that should not flag legitimate test scaffolding. Mirrors the
     logic in ``_test_quality_node_helper._is_unittest_testcase`` but adds the
     pytest name fallback.
+
+    Args:
+        cls: Class whose bases, name and methods are checked.
+        in_test_file: Whether the class sits in a test file, where a ``test*`` method is enough evidence.
 
     Returns:
         True when the class is a recognised unittest or pytest test class.
@@ -238,7 +264,7 @@ def is_test_class(cls: ast.ClassDef) -> bool:
             return True
         if name.endswith(".TestCase") or name.endswith("TestCase"):
             return True
-    return cls.name.startswith("Test")
+    return cls.name.startswith("Test") or (in_test_file and defines_test_method(cls))
 
 
 def has_dataclass_decorator(cls: ast.ClassDef) -> bool:
@@ -382,7 +408,10 @@ def _pluggy_projects(module: ast.Module) -> set[str]:
     Returns:
         Project names for which the module binds a pluggy hook marker.
     """
-    marker_names = _pluggy_marker_names(module) - _module_shadowed_marker_names(module)
+    marker_names = _pluggy_marker_names(module)
+    if not marker_names:
+        return set()
+    marker_names -= _module_shadowed_marker_names(module)
     projects: set[str] = set()
     for statement in module.body:
         if not isinstance(statement, ast.Assign) or len(statement.targets) != 1 or not isinstance(statement.targets[0], ast.Name):
