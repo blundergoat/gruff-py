@@ -196,13 +196,16 @@ def _body_lines(node: ast.FunctionDef | ast.AsyncFunctionDef, lines: list[str]) 
 
     Returns:
         One-based line numbers, including trailing comments. The lines of parameters below the ``def`` are left out, because a comment there
-        describes a parameter and not the empty body.
+        describes a parameter and not the empty body. A line such as ``second):`` also starts the body, so its comment counts.
     """
     last = node.end_lineno or node.lineno
     while last < len(lines) and re.match(rf"\s{{{node.col_offset + 1},}}#", lines[last]):
         last += 1
     last_parameter = max((part.end_lineno or 0 for part in ast.walk(node.args) if isinstance(part, ast.arg)), default=0)
-    return range(node.lineno if last_parameter <= node.lineno else last_parameter + 1, last + 1)
+    if last_parameter <= node.lineno:
+        return range(node.lineno, last + 1)
+    starts_body = node.body[0].lineno == last_parameter or lines[last_parameter - 1].split("#")[0].rstrip().endswith(":")
+    return range(last_parameter if starts_body else last_parameter + 1, last + 1)
 
 
 def _is_collected_test(node: ast.FunctionDef | ast.AsyncFunctionDef, parents: list[ast.AST]) -> bool:
