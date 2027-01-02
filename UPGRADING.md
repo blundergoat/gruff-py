@@ -23,8 +23,8 @@ For legacy YAML, run `gruff-py migrate-config --config .gruff-py.yaml --output g
 Your config from `0.8.0` still loads.
 
 - **BREAKING: new baselines use `gruff.baseline.v4`.** Version 0.9.0 still reads your Python `gruff.baseline.v3` file, but it refuses to replace that file, even with `--force`. A gate such as `--fail-on-new` can fail on the first scan if a review has to be checked again. [Save the new file separately](#upgrade-a-python-v3-baseline). A few code-scanning alerts can also close and reopen once.
-- `summary` now uses your project baseline, so its totals and grade can change. It exits with code `2` if the baseline has an old format or comes from another tool. Pass `--no-baseline` for the previous view.
-- `analyse --generate-baseline` exits with code `2` if a narrower scan would drop reviews that it did not check. Repeat the original scan, or pass `--force` to drop them.
+- **BREAKING: `summary` now uses your project baseline, so its totals and grade can change.** It exits with code `2` if the baseline has an old format or comes from another tool. Pass `--no-baseline` for the previous view.
+- **BREAKING: `analyse --generate-baseline` exits with code `2` if a narrower scan would drop reviews that it did not check.** Repeat the original scan, or pass `--force` to drop them.
 - `test-quality.trivial-assertion` now runs by default. A config that `init` wrote in `0.8.0` still turns it off. To run it, delete that entry from `.gruff-py.yaml`.
 - Some findings in your baseline can come back as new. The [changelog](CHANGELOG.md) says which. Review them, then save the baseline again.
 
@@ -135,7 +135,7 @@ It also exits with code `2` if the patch names an added or deleted file without 
     - `sensitive-data`: `sensitive-data.high-entropy-string`, `sensitive-data.pii-test-fixture`.
     - `test-quality`: `test-quality.conditional-logic`, `test-quality.eager-test`, `test-quality.exception-type-only`, `test-quality.extends-production-class`, `test-quality.loop-in-test`, `test-quality.magic-number-assertion`, `test-quality.mock-without-expectation`, `test-quality.multiple-aaa-cycles`, `test-quality.mystery-guest`, `test-quality.parametrize-annotation`, `test-quality.private-reflection`, `test-quality.skipped-without-reason`, `test-quality.sleep-in-test`, `test-quality.tautological-type-assertion`, `test-quality.trivial-snapshot`.
     - `waste`: `waste.commented-out-code`, `waste.empty-class`, `waste.one-line-function`, `waste.redundant-variable`, `waste.unused-import`, `waste.unused-parameter`.
-14. **27 rules are now opt-in.** Enable any retained rule explicitly with `rules.<id>.enabled: true` (`--include-rule` alone does not turn an opt-in rule on; existing explicit `enabled: true` settings stay active). See [docs/rules.md](docs/rules.md) for per-rule reasons.
+14. **27 rules are now opt-in.** Enable any retained rule explicitly with `rules.<id>.enabled: true` (before `0.10.0`, `--include-rule` alone does not turn an opt-in rule on; existing explicit `enabled: true` settings stay active). See [docs/rules.md](docs/rules.md) for per-rule reasons.
     - `complexity`: `complexity.cyclomatic`.
     - `dead-code`: `dead-code.exported-but-unreferenced`.
     - `docs`: `docs.missing-return-doc`.

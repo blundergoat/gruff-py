@@ -17,6 +17,7 @@ from gruffpy.finding.pillar import Pillar
 from gruffpy.finding.rule_tier import RuleTier
 from gruffpy.finding.severity import Severity
 from gruffpy.parser.analysis_unit import AnalysisUnit
+from gruffpy.parser.node_index import child_nodes, walk_subtree
 from gruffpy.rule.context import RuleContext
 from gruffpy.rule.definition import RuleDefinition
 from gruffpy.rule.rule import Rule
@@ -171,7 +172,7 @@ def _hashes_fresh_random_bytes(hash_call: ast.Call) -> bool:
     random_names, password_names = _random_and_password_bindings(hash_call)
     reaches_random_bytes = False
     for arg in hash_call.args:
-        for node in ast.walk(arg):
+        for node in walk_subtree(arg):
             if isinstance(node, ast.Name) and node.id in password_names:
                 return False
             if _is_fresh_random_byte_call(node) or (isinstance(node, ast.Name) and node.id in random_names):
@@ -231,7 +232,7 @@ def _bindings_before(scope: ast.AST, hash_call: ast.Call) -> list[ast.Assign | a
         Assignments in source order.
     """
     found: list[ast.Assign | ast.AnnAssign | ast.AugAssign] = []
-    pending = list(ast.iter_child_nodes(scope))
+    pending = list(child_nodes(scope))
     while pending:
         node = pending.pop()
         if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef | ast.Lambda):
@@ -241,7 +242,7 @@ def _bindings_before(scope: ast.AST, hash_call: ast.Call) -> list[ast.Assign | a
             hash_call.col_offset,
         ):
             found.append(node)
-        pending.extend(ast.iter_child_nodes(node))
+        pending.extend(child_nodes(node))
     return sorted(found, key=lambda statement: (statement.lineno, statement.col_offset))
 
 
@@ -268,7 +269,7 @@ def _value_reaches(value: ast.expr, bound_names: set[str], matches_node: Callabl
     Returns:
         True when any node in the value matches or names a bound variable.
     """
-    return any(matches_node(node) or (isinstance(node, ast.Name) and node.id in bound_names) for node in ast.walk(value))
+    return any(matches_node(node) or (isinstance(node, ast.Name) and node.id in bound_names) for node in walk_subtree(value))
 
 
 def _is_fresh_random_byte_call(node: ast.AST) -> bool:
@@ -372,7 +373,7 @@ def _has_security_smelling_argument(call: ast.Call) -> bool:
         excluded.
     """
     for arg in call.args:
-        for node in ast.walk(arg):
+        for node in walk_subtree(arg):
             if isinstance(node, ast.Name) and (has_security_smell(node.id) or _has_password_hashing_smell(node.id)):
                 return True
     return False
@@ -400,7 +401,7 @@ def _has_password_hashing_argument(call: ast.Call) -> bool:
         True when any visited name or attribute leaf contains a configured password-material token.
     """
     for arg in call.args:
-        for node in ast.walk(arg):
+        for node in walk_subtree(arg):
             name = _security_name(node)
             if name is not None and _has_password_hashing_smell(name):
                 return True

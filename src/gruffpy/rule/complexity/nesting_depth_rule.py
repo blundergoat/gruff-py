@@ -16,6 +16,7 @@ from gruffpy.finding.pillar import Pillar
 from gruffpy.finding.rule_tier import RuleTier
 from gruffpy.finding.severity import Severity
 from gruffpy.parser.analysis_unit import AnalysisUnit
+from gruffpy.parser.node_index import child_nodes
 from gruffpy.rule.complexity._walks import FunctionLike, iter_functions
 from gruffpy.rule.context import RuleContext
 from gruffpy.rule.definition import RuleDefinition
@@ -142,7 +143,8 @@ def _walk(node: ast.AST, current: int) -> int:
     Returns:
         The deepest depth reached within node, never less than current; a function, class or lambda definition returns current unchanged.
     """
-    if _is_scope_boundary(node):
+    # Only a lambda can hold anything below an expression that this count would stop at, and a lambda holds no block.
+    if isinstance(node, ast.expr) or _is_scope_boundary(node):
         return current
     if not isinstance(node, _NESTING_KINDS):
         return _deepest_child(node, current)
@@ -179,7 +181,7 @@ def _deepest_child(node: ast.AST, current: int) -> int:
         The deepest depth reached among the children, or current when node has no children or none goes deeper.
     """
     deepest = current
-    for child in ast.iter_child_nodes(node):
+    for child in child_nodes(node):
         deepest = max(deepest, _walk(child, current))
     return deepest
 

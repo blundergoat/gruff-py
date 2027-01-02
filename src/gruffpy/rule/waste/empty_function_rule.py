@@ -20,7 +20,7 @@ from gruffpy.finding.pillar import Pillar
 from gruffpy.finding.rule_tier import RuleTier
 from gruffpy.finding.severity import Severity
 from gruffpy.parser.analysis_unit import AnalysisUnit
-from gruffpy.parser.node_index import walk_nodes
+from gruffpy.parser.node_index import FUNCTION_TYPES, nodes_of_type, walk_subtree
 from gruffpy.rule._python_dynamism import (
     _decorator_name,
     _is_empty_body,
@@ -149,8 +149,8 @@ def _methods_implemented_by_subclasses(trees: Iterable[ast.AST]) -> set[tuple[st
     return {
         (_decorator_name(base.value if isinstance(base, ast.Subscript) else base).split(".")[-1], method.name)
         for tree in trees
-        for cls in walk_nodes(tree)
-        if isinstance(cls, ast.ClassDef) and cls.bases
+        for cls in nodes_of_type(tree, ast.ClassDef)
+        if cls.bases
         for method in cls.body
         if isinstance(method, ast.FunctionDef | ast.AsyncFunctionDef) and not _is_empty_body(method.body)
         for base in cls.bases
@@ -167,11 +167,7 @@ def _empty_functions(unit: AnalysisUnit, tree: ast.AST) -> list[tuple[ast.Functi
     Returns:
         Pairs of reportable empty functions and their outermost-to-innermost ancestors; an empty list when none qualify.
     """
-    candidates = [
-        (node, parent_chain(node))
-        for node in walk_nodes(tree)
-        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef) and _is_empty_body(node.body)
-    ]
+    candidates = [(node, parent_chain(node)) for node in nodes_of_type(tree, FUNCTION_TYPES) if _is_empty_body(node.body)]
     reportable = [(node, parents) for node, parents in candidates if not _is_declaration(node, parents)]
     if is_test_file(unit.file.display_path):
         # A comment cannot excuse these, because an empty test passes without checking anything.
@@ -201,7 +197,7 @@ def _body_lines(node: ast.FunctionDef | ast.AsyncFunctionDef, lines: list[str]) 
     last = node.end_lineno or node.lineno
     while last < len(lines) and re.match(rf"\s{{{node.col_offset + 1},}}#", lines[last]):
         last += 1
-    last_parameter = max((part.end_lineno or 0 for part in ast.walk(node.args) if isinstance(part, ast.arg)), default=0)
+    last_parameter = max((part.end_lineno or 0 for part in walk_subtree(node.args) if isinstance(part, ast.arg)), default=0)
     if last_parameter <= node.lineno:
         return range(node.lineno, last + 1)
     starts_body = node.body[0].lineno == last_parameter or lines[last_parameter - 1].split("#")[0].rstrip().endswith(":")
@@ -298,7 +294,7 @@ def _explains(comment: str) -> bool:
     if len(comment) > _LONGEST_CODE_COMMENT:
         return True
     try:
-        nodes = list(ast.walk(ast.parse(comment.lstrip("#: "))))
+        nodes = list(walk_subtree(ast.parse(comment.lstrip("#: "))))
     except (SyntaxError, RecursionError, MemoryError):
         return True
     # Plain words such as ``not needed`` can also parse, as an expression that calls nothing.

@@ -467,7 +467,7 @@ rules:
     severity: error
   # Discarded test comparison
   test-quality.discarded-check:
-    enabled: false
+    enabled: true
   # Empty parametrize
   test-quality.empty-parametrize:
     enabled: true

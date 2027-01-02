@@ -36,7 +36,7 @@ from gruffpy.finding.pillar import Pillar
 from gruffpy.finding.rule_tier import RuleTier
 from gruffpy.finding.severity import Severity
 from gruffpy.parser.analysis_unit import AnalysisUnit
-from gruffpy.parser.node_index import walk_nodes
+from gruffpy.parser.node_index import walk_nodes, walk_subtree
 from gruffpy.rule._python_dynamism import has_framework_decorator
 from gruffpy.rule.context import RuleContext
 from gruffpy.rule.definition import RuleDefinition
@@ -234,7 +234,7 @@ def _forward_reference_names(annotation: ast.expr | None) -> set[str]:
     if annotation is None:
         return set()
     names: set[str] = set()
-    for node in ast.walk(annotation):
+    for node in walk_subtree(annotation):
         if isinstance(node, ast.Constant) and isinstance(node.value, str):
             names.update(_names_in_expression(node.value))
     return names
@@ -256,7 +256,7 @@ def _names_in_expression(text: str) -> set[str]:
     except (SyntaxError, RecursionError, MemoryError):
         return set()
     names: set[str] = set()
-    for node in ast.walk(parsed):
+    for node in walk_subtree(parsed):
         if isinstance(node, ast.Name):
             names.add(node.id)
         elif isinstance(node, ast.Attribute):

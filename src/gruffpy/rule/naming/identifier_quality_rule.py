@@ -14,7 +14,7 @@ from gruffpy.finding.pillar import Pillar
 from gruffpy.finding.rule_tier import RuleTier
 from gruffpy.finding.severity import Severity
 from gruffpy.parser.analysis_unit import AnalysisUnit
-from gruffpy.parser.node_index import walk_nodes
+from gruffpy.parser.node_index import nodes_of_type
 from gruffpy.rule.context import RuleContext
 from gruffpy.rule.definition import RuleDefinition
 from gruffpy.rule.docs._helpers import is_test_file
@@ -68,7 +68,7 @@ class IdentifierQualityRule(Rule):
         definition = self.definition()
         first_lines: dict[tuple[str, ast.AST | None], int] = {}
 
-        for candidate_node in walk_nodes(unit.tree):
+        for candidate_node in nodes_of_type(unit.tree, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Assign, ast.AnnAssign)):
             for identifier_name, identifier_line in _identifiers_in(candidate_node):
                 if _placeholder_pattern(identifier_name) is None:
                     continue

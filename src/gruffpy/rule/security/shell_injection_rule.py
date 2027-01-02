@@ -23,6 +23,7 @@ from gruffpy.finding.pillar import Pillar
 from gruffpy.finding.rule_tier import RuleTier
 from gruffpy.finding.severity import Severity
 from gruffpy.parser.analysis_unit import AnalysisUnit
+from gruffpy.parser.node_index import walk_subtree
 from gruffpy.rule.context import RuleContext
 from gruffpy.rule.definition import RuleDefinition
 from gruffpy.rule.rule import Rule
@@ -106,7 +107,7 @@ class ShellInjectionRule(Rule):
             assigned = _values_by_name(nodes)
             named = fixed_text | assigned
             # Only text that a shell gets matters. ``print(f"Can't open {part}")`` says nothing about ``part`` in a command.
-            command_parts = {part for _, _, command in calls if command for part in ast.walk(command) if isinstance(part, ast.expr)}
+            command_parts = {part for _, _, command in calls if command for part in walk_subtree(command) if isinstance(part, ast.expr)}
             command_parts |= _values_given_to(command_parts, named)
             try:
                 inside_quotes = _values_after_open_quote([node for node in nodes if node in command_parts], named)
@@ -275,7 +276,7 @@ class _QuoteReader:
             None; adds to ``inside``.
         """
         if any(marks) and value not in self.inside:
-            self.inside.update(part for part in ast.walk(value) if isinstance(part, ast.expr))
+            self.inside.update(part for part in walk_subtree(value) if isinstance(part, ast.expr))
 
     def _read_parts(self, parts: Iterable[str | ast.expr], marks: frozenset[str], whole: ast.expr | None = None) -> frozenset[str]:
         """Read the parts of one text after each other.
@@ -416,7 +417,7 @@ def _values_given_to(inserted: set[ast.expr], named: Mapping[str, list[ast.expr]
     while pending:
         # Taking a name out of the map visits it once, so names that refer to each other end.
         for value in unread.pop(pending.pop(), []):
-            parts = [part for part in ast.walk(value) if isinstance(part, ast.expr)]
+            parts = [part for part in walk_subtree(value) if isinstance(part, ast.expr)]
             found.update(parts)
             pending += [part.id for part in parts if isinstance(part, ast.Name)]
     return found

@@ -12,7 +12,7 @@ from gruffpy.finding.pillar import Pillar
 from gruffpy.finding.rule_tier import RuleTier
 from gruffpy.finding.severity import Severity
 from gruffpy.parser.analysis_unit import AnalysisUnit
-from gruffpy.parser.node_index import walk_nodes
+from gruffpy.parser.node_index import nodes_of_type
 from gruffpy.rule.context import RuleContext
 from gruffpy.rule.definition import RuleDefinition
 from gruffpy.rule.rule import Rule
@@ -62,7 +62,7 @@ class ErrorSuppressionRule(Rule):
             return []
         definition = self.definition()
         findings: list[Finding] = []
-        for node in walk_nodes(unit.tree):
+        for node in nodes_of_type(unit.tree, (ast.With, ast.ExceptHandler)):
             if isinstance(node, ast.With):
                 findings.extend(self._check_with(definition, unit, node))
             elif isinstance(node, ast.ExceptHandler) and _is_wide_tuple(node):

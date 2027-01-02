@@ -6,8 +6,9 @@ The missing-docstring and missing-Raises checks share one analysis of which expl
 
 import ast
 import builtins
-from collections.abc import Iterator
+from collections.abc import Sequence
 
+from gruffpy.parser.node_index import child_nodes, nodes_of_type, walk_subtree
 from gruffpy.rule.context import RuleContext
 from gruffpy.rule.definition import RuleDefinition
 from gruffpy.rule.security._security_node_helper import scope_bound_names, scope_nodes
@@ -16,6 +17,9 @@ from gruffpy.rule.size._lines import parent_chain
 EVERY_CALLABLE_OPTION = "everyCallable"
 """Rule option that widens a docs rule to every callable; each rule's ``default_options`` sets its own default."""
 _RAISE_CACHE_ATTR = "_gruffpy_has_raise_in_body"
+_BODY_CACHE_ATTR = "_gruffpy_own_body"
+_RAISING_CACHE_ATTR = "_gruffpy_raising_functions"
+_SCOPE_NODES = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)
 _BINDINGS_CACHE_ATTR = "_gruffpy_exception_bindings"
 
 
@@ -50,7 +54,7 @@ def is_in_documentation_scope(name: str, *, every_callable: bool) -> bool:
     return every_callable or not name.startswith("_")
 
 
-def own_body_nodes(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> Iterator[ast.AST]:
+def own_body_nodes(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> Sequence[ast.AST]:
     """Yield every node in a function's own body, without entering nested scopes.
 
     A nested function, lambda or class owns its own ``return`` and ``yield``, so
@@ -59,16 +63,22 @@ def own_body_nodes(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> Iterator[ast.A
     Args:
         fn: Function node whose body should be walked.
 
-    Yields:
+    Returns:
         Each node that belongs to the function's own scope.
     """
-    stack: list[ast.AST] = list(fn.body)
-    while stack:
-        node = stack.pop()
-        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda | ast.ClassDef):
-            continue
-        yield node
-        stack.extend(ast.iter_child_nodes(node))
+    # Five documentation rules ask for the same list, so the function node keeps it.
+    known: list[ast.AST] | None = getattr(fn, _BODY_CACHE_ATTR, None)
+    if known is None:
+        known = []
+        stack: list[ast.AST] = list(fn.body)
+        while stack:
+            node = stack.pop()
+            if isinstance(node, _SCOPE_NODES):
+                continue
+            known.append(node)
+            stack.extend(child_nodes(node))
+        setattr(fn, _BODY_CACHE_ATTR, known)
+    return known
 
 
 def is_generator(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
@@ -363,6 +373,32 @@ def is_left_to_subclasses(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
     return _decorator_name(statements[0].exc) == "NotImplementedError"
 
 
+def _holds_raise(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
+    """Tell whether any raise statement sits below a function, so a function without one is never walked.
+
+    Args:
+        fn: Function node with parent links.
+
+    Returns:
+        True when the function or anything nested in it holds a raise statement, or when the function has no parsed module above it.
+    """
+    root: ast.AST = fn
+    while (parent := getattr(root, "parent", None)) is not None:
+        root = parent
+    if not isinstance(root, ast.Module):
+        return True
+    raising: set[ast.AST] | None = getattr(root, _RAISING_CACHE_ATTR, None)
+    if raising is None:
+        raising = set()
+        for statement in nodes_of_type(root, ast.Raise):
+            above = getattr(statement, "parent", None)
+            while above is not None and above not in raising:
+                raising.add(above)
+                above = getattr(above, "parent", None)
+        setattr(root, _RAISING_CACHE_ATTR, raising)
+    return fn in raising
+
+
 def _own_scope_raises(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
     """Track the handlers protecting each statement without recursing into deeply nested expressions.
 
@@ -372,6 +408,8 @@ def _own_scope_raises(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
     Returns:
         True at the first raise without a matching handler, including raises in class bodies executed during the call.
     """
+    if not _holds_raise(fn):
+        return False
     stack: list[tuple[ast.AST, tuple[ast.ExceptHandler, ...]]] = [(stmt, ()) for stmt in fn.body]
     while stack:
         node, handlers = stack.pop()
@@ -387,7 +425,7 @@ def _own_scope_raises(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
             stack.extend((stmt, protected) for stmt in node.body)
             stack.extend((child, handlers) for child in (*node.handlers, *node.orelse, *node.finalbody))
             continue
-        stack.extend((child, handlers) for child in ast.iter_child_nodes(node))
+        stack.extend((child, handlers) for child in child_nodes(node))
     return False
 
 
@@ -418,7 +456,7 @@ def _exception_binding(name: ast.Name) -> ast.AST | None:
                     target
                     for node in nodes
                     if isinstance(node, ast.comprehension) or (isinstance(node, ast.AnnAssign) and node.value is None)
-                    for target in ast.walk(node.target)
+                    for target in walk_subtree(node.target)
                 }
                 nodes = [node for node in nodes if node not in nonbinding_targets]
             bindings = scope_bound_names(nodes)

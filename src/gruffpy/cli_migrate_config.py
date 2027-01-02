@@ -10,7 +10,6 @@ from pathlib import Path
 
 import click
 
-from gruffpy.command.migrate_config import migrate_config_file
 from gruffpy.config.exceptions import ConfigError
 
 
@@ -56,6 +55,8 @@ def migrate_config(dry_run: bool, config_path: Path | None, output_path: Path | 
     # When a user pipes `gruff-py migrate-config --output - > .gruff-py.yaml`, keep stdout valid YAML alone and route commentary to stderr.
     to_stdout = output_path is not None and not dry_run and str(output_path) == "-"
     try:
+        from gruffpy.command.migrate_config import migrate_config_file
+
         migration = migrate_config_file(project_root=Path.cwd(), config_path=config_path)
     except ConfigError as exc:
         # If old and new gate settings disagree, show the conflict before offering a converted file.

@@ -8,7 +8,7 @@ import ast
 from collections.abc import Iterator
 from typing import cast
 
-from gruffpy.parser.node_index import nodes_of_type
+from gruffpy.parser.node_index import CALLABLE_TYPES, child_nodes, nodes_of_type, walk_subtree
 
 FunctionLike = ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda
 
@@ -22,7 +22,7 @@ def iter_functions(tree: ast.AST) -> Iterator[FunctionLike]:
     Yields:
         Function, async function and lambda nodes in ast.walk order.
     """
-    yield from cast(tuple[FunctionLike, ...], nodes_of_type(tree, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)))
+    yield from cast(tuple[FunctionLike, ...], nodes_of_type(tree, CALLABLE_TYPES))
 
 
 def body_nodes(fn: FunctionLike) -> Iterator[ast.AST]:
@@ -38,7 +38,7 @@ def body_nodes(fn: FunctionLike) -> Iterator[ast.AST]:
     """
     if isinstance(fn, ast.Lambda):
         yield fn
-        yield from ast.walk(fn.body)
+        yield from walk_subtree(fn.body)
         return
 
     yield fn
@@ -62,7 +62,7 @@ def _walk_skip_nested(node: ast.AST) -> Iterator[ast.AST]:
     yield node
     if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda | ast.ClassDef):
         return
-    for child in ast.iter_child_nodes(node):
+    for child in child_nodes(node):
         yield from _walk_skip_nested(child)
 
 

@@ -11,8 +11,6 @@ A comment inside the handler can also explain a deliberate fallback, as in
 
 import ast
 import re
-import tokenize
-from io import StringIO
 
 from gruffpy.finding.confidence import Confidence
 from gruffpy.finding.finding import Finding
@@ -20,7 +18,7 @@ from gruffpy.finding.pillar import Pillar
 from gruffpy.finding.rule_tier import RuleTier
 from gruffpy.finding.severity import Severity
 from gruffpy.parser.analysis_unit import AnalysisUnit
-from gruffpy.parser.node_index import walk_nodes
+from gruffpy.parser.node_index import nodes_of_type
 from gruffpy.rule.context import RuleContext
 from gruffpy.rule.definition import RuleDefinition
 from gruffpy.rule.rule import Rule
@@ -28,7 +26,7 @@ from gruffpy.rule.security._security_node_helper import (
     does_exception_handler_log,
     is_pass_or_ellipsis_body,
 )
-from gruffpy.source.comment_scanner import is_tool_comment
+from gruffpy.source.comment_scanner import is_tool_comment, scan_comments
 
 _WIDE_EXCEPTION_LEAVES: frozenset[str] = frozenset({"Exception", "BaseException"})
 _UNFINISHED_MARKERS = ("".join(("TO", "DO")), "".join(("FIX", "ME")), "".join(("X", "XX")), "".join(("HA", "CK")))
@@ -88,16 +86,10 @@ class SilentExceptRule(Rule):
         """
         if unit.tree is None or "except" not in unit.source:
             return []
-        comments = {
-            token.start[0]: token.string[1:].strip()
-            for token in tokenize.generate_tokens(StringIO(unit.source).readline)
-            if token.type == tokenize.COMMENT
-        }
+        comments = {comment.line: comment.body for comment in scan_comments(unit.source)}
         definition = self.definition()
         findings: list[Finding] = []
-        for node in walk_nodes(unit.tree):
-            if not isinstance(node, ast.ExceptHandler):
-                continue
+        for node in nodes_of_type(unit.tree, ast.ExceptHandler):
             if not _is_wide_exception(node):
                 continue
             is_continue = len(node.body) == 1 and isinstance(node.body[0], ast.Continue)

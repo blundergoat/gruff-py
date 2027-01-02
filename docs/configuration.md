@@ -564,6 +564,12 @@ execution-level: the excluded rules do not run, so the score and the exit code
 move with them. They are the one-run form of config `selection`, and a baseline
 generated under them records only the rules that ran.
 
+`--include-rule` runs the rules you name even if they are off by default, or this
+config turns them off, excludes them or selects other rules. Their thresholds,
+severity and options still come from this config. `--exclude-rule` and
+`--exclude-pillar` on the same command still win. `--include-pillar` runs only the
+pillar's rules that this config allows.
+
 Display filters — `--min-severity`, `--hide-rule`, `--show-rule`,
 `--hide-pillar`, and `--show-pillar` — filter what gets rendered. They do not
 change scoring or the `--fail-on` exit calculation.

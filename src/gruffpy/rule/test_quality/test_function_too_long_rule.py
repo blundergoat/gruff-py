@@ -12,7 +12,7 @@ from gruffpy.finding.pillar import Pillar
 from gruffpy.finding.rule_tier import RuleTier
 from gruffpy.finding.severity import Severity
 from gruffpy.parser.analysis_unit import AnalysisUnit
-from gruffpy.parser.node_index import walk_nodes
+from gruffpy.parser.node_index import IMPORT_TYPES, nodes_of_type, walk_nodes, walk_subtree
 from gruffpy.rule.context import RuleContext
 from gruffpy.rule.definition import RuleDefinition
 from gruffpy.rule.rule import Rule
@@ -149,7 +149,7 @@ def _is_literal_snapshot_data(value: ast.AST) -> bool:
         Dictionary unpacking can pass when its operand uses only those forms.
     """
     literal_nodes = (ast.Constant, ast.Dict, ast.List, ast.Tuple, ast.Set, ast.UnaryOp, ast.UAdd, ast.USub, ast.Load)
-    return all(isinstance(node, literal_nodes) for node in ast.walk(value))
+    return all(isinstance(node, literal_nodes) for node in walk_subtree(value))
 
 
 def _has_unambiguous_snapshot_import(tree: ast.AST, snapshot_name: str) -> bool:
@@ -167,8 +167,7 @@ def _has_unambiguous_snapshot_import(tree: ast.AST, snapshot_name: str) -> bool:
         return False
     imports = [
         (node, alias)
-        for node in walk_nodes(tree)
-        if isinstance(node, ast.Import | ast.ImportFrom)
+        for node in nodes_of_type(tree, IMPORT_TYPES)
         for alias in node.names
         if alias.name == "*" or (alias.asname or alias.name.split(".")[0]) == snapshot_name
     ]

@@ -63,6 +63,7 @@ class GitignoreMatcher:
     root: Path
     _specs_by_dir: dict[Path, GitIgnoreSpec] = field(default_factory=dict)
     _loaded_dirs: set[Path] = field(default_factory=set)
+    _specs_inside: dict[str, tuple[tuple[int, GitIgnoreSpec], ...] | None] = field(default_factory=dict)
 
     @classmethod
     def from_root(cls, root: Path) -> "GitignoreMatcher":
@@ -88,76 +89,91 @@ class GitignoreMatcher:
         return bool(self._specs_by_dir)
 
     def is_ignored(self, path: Path, *, is_dir: bool = False) -> bool:
-        """Return whether a path is excluded by project gitignore rules.
-
-        Set is_dir for directory-only patterns; matching lazily caches ancestor .gitignore specs and missing files.
+        """Report whether the .gitignore files between the root and ``path`` exclude it.
 
         Args:
-            path: Absolute file or directory path, or a path relative to the matcher's root.
-            is_dir: Whether the path should be matched as a directory.
+            path: Path to check; a relative path is read from the root.
+            is_dir: Whether the path is a directory.
 
         Returns:
-            True when applicable rules exclude the path or an ancestor; False for outside-root paths, paths containing .., or no exclusion.
+            True when a rule excludes the path or one of its parent directories below the root.
         """
         abs_path = path if path.is_absolute() else self.root / path
         try:
             rel = abs_path.relative_to(self.root)
         except ValueError:
             return False
-        if any(part == ".." for part in rel.parts):
+        if ".." in rel.parts:
             return False
+        return self.is_relative_path_ignored("/".join(rel.parts), is_dir=is_dir)
 
-        applicable_dirs = [self.root]
-        current_dir = self.root
-        for part in rel.parts[:-1]:
-            ancestor = current_dir / part
-            ancestor_is_ignored = None
-            for gitignore_dir in applicable_dirs:
-                ancestor_is_ignored = self._is_ignored_by_spec(gitignore_dir, ancestor, is_dir=True, prior=ancestor_is_ignored)
-            if ancestor_is_ignored is True:
-                return True
-            current_dir = ancestor
-            self._ensure_loaded(current_dir)
-            if current_dir in self._specs_by_dir:
-                applicable_dirs.append(current_dir)
-
-        is_ignored: bool | None = None
-        for gitignore_dir in applicable_dirs:
-            is_ignored = self._is_ignored_by_spec(gitignore_dir, abs_path, is_dir, is_ignored)
-        return is_ignored is True
-
-    def _is_ignored_by_spec(
-        self,
-        gitignore_dir: Path,
-        abs_path: Path,
-        is_dir: bool,
-        prior: bool | None,
-    ) -> bool | None:
-        """Apply one directory's loaded .gitignore to a path, keeping the verdict from shallower files when this one does not decide.
-
-        Called for each applicable directory from the root downward, so a deeper file's verdict replaces a shallower one only when this spec decides
-        the path.
+    def is_relative_path_ignored(self, rel: str, *, is_dir: bool) -> bool:
+        """Report whether a path written relative to the root with forward slashes is excluded.
 
         Args:
-            gitignore_dir: Directory whose cached .gitignore spec is consulted; a directory with no loaded spec leaves the verdict unchanged.
-            abs_path: Absolute path being checked, made relative to gitignore_dir before matching.
-            is_dir: Whether the path is matched as a directory, so directory-only patterns such as build/ can apply.
-            prior: Verdict from shallower .gitignore files; None means no shallower spec has decided the path.
+            rel: Path below the root, without ``..`` segments; empty means the root.
+            is_dir: Whether the path is a directory.
 
         Returns:
-            True when this spec ignores the path, False when a negation pattern re-includes it, or prior unchanged when gitignore_dir has no spec, the
-            path is outside or equal to gitignore_dir, no pattern matches, or a directory is matched only by a contents-only /** pattern.
+            True when a rule excludes the path or one of its parent directories below the root.
         """
-        spec = self._specs_by_dir.get(gitignore_dir)
-        if spec is None:
-            return prior
-        rel_str = _relative_gitignore_path(abs_path, gitignore_dir)
-        if rel_str is None:
-            return prior
-        is_ignored = self._is_spec_ignored(spec, rel_str, is_dir)
-        if is_ignored is None:
-            return prior
-        return is_ignored
+        if not rel:
+            return False
+        parent, _, _ = rel.rpartition("/")
+        specs = self._directory_specs(parent)
+        return specs is None or self._matches(specs, rel, is_dir=is_dir)
+
+    def _directory_specs(self, rel: str) -> tuple[tuple[int, GitIgnoreSpec], ...] | None:
+        """Return the rules that apply inside one directory, working each directory out once.
+
+        Args:
+            rel: Directory relative to the root; empty means the root.
+
+        Returns:
+            Each applicable spec, outermost first, with the length of the path prefix it is relative to; None when the directory is excluded.
+        """
+        if rel in self._specs_inside:
+            return self._specs_inside[rel]
+
+        # An explicit path can be deeper than the recursion limit on its first lookup.
+        pending: list[str] = []
+        ancestor = rel
+        while ancestor and ancestor not in self._specs_inside:
+            pending.append(ancestor)
+            ancestor = ancestor.rpartition("/")[0]
+        if ancestor not in self._specs_inside:
+            pending.append(ancestor)
+
+        specs: tuple[tuple[int, GitIgnoreSpec], ...] | None = self._specs_inside.get(ancestor, ())
+        for current in reversed(pending):
+            if specs is None or (current and self._matches(specs, current, is_dir=True)):
+                self._specs_inside[current] = None
+                return None
+            directory = self.root / current if current else self.root
+            self._ensure_loaded(directory)
+            own = self._specs_by_dir.get(directory)
+            if own is not None:
+                specs = (*specs, (len(current) + 1 if current else 0, own))
+            self._specs_inside[current] = specs
+        return specs
+
+    def _matches(self, specs: tuple[tuple[int, GitIgnoreSpec], ...], rel: str, *, is_dir: bool) -> bool:
+        """Apply each spec in turn; the innermost rule that matches decides.
+
+        Args:
+            specs: Applicable specs with their prefix lengths, outermost first.
+            rel: Path relative to the root.
+            is_dir: Whether the path is a directory.
+
+        Returns:
+            True when the last matching rule excludes the path.
+        """
+        is_ignored: bool | None = None
+        for prefix, spec in specs:
+            verdict = self._is_spec_ignored(spec, rel[prefix:].replace("\\", "/"), is_dir)
+            if verdict is not None:
+                is_ignored = verdict
+        return is_ignored is True
 
     @staticmethod
     def _is_spec_ignored(
@@ -231,27 +247,6 @@ class GitignoreMatcher:
         spec = _load_spec(directory)
         if spec is not None:
             self._specs_by_dir[directory] = spec
-
-
-def _relative_gitignore_path(abs_path: Path, gitignore_dir: Path) -> str | None:
-    """Express a path relative to a .gitignore's directory in the forward-slash form gitignore patterns are matched against.
-
-    Args:
-        abs_path: Absolute path being checked.
-        gitignore_dir: Directory holding the .gitignore whose patterns the path will be matched against.
-
-    Returns:
-        Relative path with backslashes converted to forward slashes, or None when the path is outside gitignore_dir or is gitignore_dir itself,
-        meaning that .gitignore has no say.
-    """
-    try:
-        rel = abs_path.relative_to(gitignore_dir)
-    except ValueError:
-        return None
-    rel_str = str(rel).replace("\\", "/")
-    if not rel_str or rel_str == ".":
-        return None
-    return rel_str
 
 
 def _match_path(rel_str: str, is_dir: bool) -> str:

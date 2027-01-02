@@ -119,7 +119,7 @@ Run `uv run python -m gruffpy.command.rule_docs --check docs/rules.md` to verify
 
 ### Test Quality
 
-- `test-quality.discarded-check` (default off)
+- `test-quality.discarded-check`
 - `test-quality.empty-parametrize`
 - `test-quality.excessive-mocking`
 - `test-quality.global-state-mutation`
@@ -1456,7 +1456,7 @@ def _imported_call(node: ast.expr, imports: dict[str, str]) -> str:
 - Tier: `v0.1`
 - Default severity: `warning`
 - Confidence: `high`
-- Default enabled: no
+- Default enabled: yes
 - Rationale: A bare comparison can evaluate to False while the test still passes.
 - Fix guidance: Assert the comparison or use its result in a branch that fails the test.
 - Confidence rationale: High confidence: the comparison stands alone. The rule skips try blocks and context managers except recognized unittest.mock.patch and patch.object calls.

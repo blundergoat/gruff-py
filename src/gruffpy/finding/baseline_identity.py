@@ -20,6 +20,7 @@ from dataclasses import dataclass
 
 from gruffpy.finding.finding import Finding
 from gruffpy.finding.pillar import Pillar
+from gruffpy.parser.node_index import SCOPE_TYPES, child_nodes, nodes_of_type
 
 TOOL_LANGUAGE = "py"
 """Token gruff-py contributes to every identity, so the same rule on the same path never collides with another port's finding."""
@@ -218,6 +219,8 @@ def declaration_spans(tree: ast.AST | None) -> tuple[DeclarationSpan, ...]:
     # Text-only and bounded scans fall back to reported locations because no parsed declaration spans are available.
     if tree is None:
         return ()
+    if isinstance(tree, ast.Module) and tree.body and hasattr(tree.body[0], "parent"):
+        return _module_declaration_spans(tree)
     spans: list[DeclarationSpan] = []
     pending = [(tree, "")]
     # Carry each enclosing name through the walk so methods with the same short name can keep separate reviews.
@@ -233,7 +236,34 @@ def declaration_spans(tree: ast.AST | None) -> tuple[DeclarationSpan, ...]:
         elif isinstance(node, ast.Lambda):
             name = f"{prefix}.<lambda>" if prefix else "<lambda>"
             spans.append(DeclarationSpan(node.lineno, node.end_lineno or node.lineno, "<lambda>", name))
-        pending.extend((child, prefix) for child in ast.iter_child_nodes(node))
+        pending.extend((child, prefix) for child in child_nodes(node))
+    return tuple(sorted(spans, key=lambda span: (span.end - span.start, span.start)))
+
+
+def _module_declaration_spans(tree: ast.Module) -> tuple[DeclarationSpan, ...]:
+    """Collect a module's declarations from its node index, without walking it again.
+
+    Args:
+        tree: Parsed module with parent links.
+
+    Returns:
+        Declarations ordered innermost first.
+    """
+    spans: list[DeclarationSpan] = []
+    # The index lists an enclosing declaration before the ones inside it, so its full name is known when they need it.
+    names: dict[ast.AST, str] = {}
+    for node in nodes_of_type(tree, SCOPE_TYPES):
+        owner = getattr(node, "parent", None)
+        while owner is not None and owner not in names:
+            owner = getattr(owner, "parent", None)
+        prefix = names[owner] if owner is not None else ""
+        if isinstance(node, ast.Lambda):
+            spans.append(DeclarationSpan(node.lineno, node.end_lineno or node.lineno, "<lambda>", f"{prefix}.<lambda>" if prefix else "<lambda>"))
+            continue
+        name = f"{prefix}.{node.name}" if prefix else node.name
+        names[node] = name
+        start = min((decorator.lineno for decorator in node.decorator_list), default=node.lineno)
+        spans.append(DeclarationSpan(start, node.end_lineno or node.lineno, node.name, name, not isinstance(node, ast.ClassDef)))
     return tuple(sorted(spans, key=lambda span: (span.end - span.start, span.start)))
 
 
@@ -258,6 +288,8 @@ class DeclarationPositionResolver:
         """
         self._spans_by_file = spans_by_file
         self._declared_by_name: dict[str, dict[str, set[int]]] = {}
+        self._spans_by_name: dict[str, tuple[dict[str, list[DeclarationSpan]], dict[str, list[DeclarationSpan]]]] = {}
+        self._positions: dict[tuple[str, str, int], int] = {}
 
     def __call__(self, finding: Finding) -> int:
         """Find the declaration's first line so several findings on it can share one ordinal.
@@ -275,11 +307,13 @@ class DeclarationPositionResolver:
         # Without a symbol there is no declaration to rank, and every symbol-less finding of one file shares a key anyway.
         if not symbol:
             return line
-        enclosing = self._enclosing_matching_span(finding.file_path, symbol, line)
-        # A warning anywhere inside the declaration spends its review at the same position.
-        if enclosing is not None:
-            return enclosing.start
-        return line
+        key = (finding.file_path, symbol, line)
+        known = self._positions.get(key)
+        if known is None:
+            enclosing = self._enclosing_matching_span(finding.file_path, symbol, line)
+            known = enclosing.start if enclosing is not None else line
+            self._positions[key] = known
+        return known
 
     def same_named_positions(self, finding: Finding) -> tuple[int, ...]:
         """List the declaration positions that reserve ordinals for this finding's symbol.
@@ -296,17 +330,17 @@ class DeclarationPositionResolver:
         # A finding without a symbol has no same-named declarations to rank against.
         if not symbol:
             return ()
-        name = _LAMBDA_POSITION.sub("<lambda>", symbol)
-        spans = self._spans_by_file.get(finding.file_path, ())
+        name = _LAMBDA_POSITION.sub("<lambda>", symbol) if "<" in symbol else symbol
+        by_qualified_name, by_name = self._named_spans(finding.file_path)
         # A report on `Widget.validate` must not use the review reserved for `Form.validate`.
         if "." in name:
-            return tuple(sorted({span.start for span in spans if span.qualified_name == name}))
+            return tuple(sorted({span.start for span in by_qualified_name.get(name, ())}))
         # Match bare symbols only against siblings sharing the enclosing declaration's qualified scope.
         enclosing = self._enclosing_matching_span(finding.file_path, symbol, _default_declaration_position(finding))
         # A finding outside every declaration with its name ranks on its own line only.
         if enclosing is None:
             return ()
-        return tuple(sorted({span.start for span in spans if span.name == name and span.qualified_name == enclosing.qualified_name}))
+        return tuple(sorted({span.start for span in by_name.get(name, ()) if span.qualified_name == enclosing.qualified_name}))
 
     def declared_positions(self, finding: Finding) -> frozenset[int]:
         """List the functions whose full name is exactly this finding's symbol.
@@ -341,12 +375,31 @@ class DeclarationPositionResolver:
         Returns:
             The closest matching declaration span containing line, or None when no declaration matches.
         """
-        name = _LAMBDA_POSITION.sub("<lambda>", symbol)
-        spans = self._spans_by_file.get(path, ())
-        # Qualified symbols match only declarations with the exact enclosing scope path.
-        if "." in name:
-            return next((span for span in spans if span.qualified_name == name and span.start <= line <= span.end), None)
-        return next((span for span in spans if span.name == name and span.start <= line <= span.end), None)
+        name = _LAMBDA_POSITION.sub("<lambda>", symbol) if "<" in symbol else symbol
+        by_qualified_name, by_name = self._named_spans(path)
+        # A dotted symbol names its owner too. Each list keeps the innermost-first order of the file's spans.
+        spans = (by_qualified_name if "." in name else by_name).get(name, ())
+        return next((span for span in spans if span.start <= line <= span.end), None)
+
+    def _named_spans(self, path: str) -> tuple[dict[str, list[DeclarationSpan]], dict[str, list[DeclarationSpan]]]:
+        """Group one file's spans by qualified name and by plain name, once per file.
+
+        Args:
+            path: Display path of the file.
+
+        Returns:
+            The two groupings, each keeping the file's span order.
+        """
+        known = self._spans_by_name.get(path)
+        if known is None:
+            by_qualified_name: dict[str, list[DeclarationSpan]] = {}
+            by_name: dict[str, list[DeclarationSpan]] = {}
+            for span in self._spans_by_file.get(path, ()):
+                by_qualified_name.setdefault(span.qualified_name, []).append(span)
+                by_name.setdefault(span.name, []).append(span)
+            known = (by_qualified_name, by_name)
+            self._spans_by_name[path] = known
+        return known
 
 
 def declaration_position_from_spans(spans_by_file: Mapping[str, tuple[DeclarationSpan, ...]]) -> DeclarationPositionResolver:

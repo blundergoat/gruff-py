@@ -72,6 +72,24 @@ def test_codex_registers_post_edit_quality_hook() -> None:
     assert handler["statusMessage"] == "gruff code quality"
 
 
+@pytest.mark.parametrize("args", [["hook", "--capabilities"], ["hook", "--capabilities", "--format", "json"]])
+def test_quick_capabilities_match_click(args: list[str]) -> None:
+    """Compare each shortcut with the full command, including whitespace and exit status.
+
+    Args:
+        args: Exact command accepted by the fast path.
+
+    Returns:
+        None. The subprocess exercises the real module entry point.
+    """
+    full = CliRunner().invoke(main, args)
+    quick = subprocess.run([sys.executable, "-m", "gruffpy", *args], capture_output=True, check=False)
+
+    assert quick.returncode == full.exit_code == 0
+    assert quick.stderr == b""
+    assert quick.stdout == full.output.encode().replace(b"\n", os.linesep.encode())
+
+
 def test_hook_capabilities_advertise_contract() -> None:
     """Advertise ``gruff.hook.v2``, this analyser's name and version, every supported feature, the flag names and free flag order.
 

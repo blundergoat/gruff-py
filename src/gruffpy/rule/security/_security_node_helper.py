@@ -10,7 +10,7 @@ import re
 from collections import ChainMap, Counter
 from collections.abc import Iterator, Mapping, Set
 
-from gruffpy.parser.node_index import walk_nodes
+from gruffpy.parser.node_index import IMPORT_TYPES, child_nodes, nodes_of_type, walk_subtree
 
 # Words that suggest a name carries security-sensitive data. The conditions keep out ``author``, ``root_path`` and ``traversal_type``.
 _SECURITY_WORD = re.compile(
@@ -112,6 +112,22 @@ def is_string_literal(node: ast.expr) -> bool:
     return isinstance(node, ast.Constant) and isinstance(node.value, str)
 
 
+_BINDING_CLASSES: frozenset[type[ast.AST]] = frozenset(
+    {
+        ast.Name,
+        ast.arg,
+        ast.alias,
+        ast.ExceptHandler,
+        ast.MatchAs,
+        ast.MatchStar,
+        ast.MatchMapping,
+        ast.FunctionDef,
+        ast.AsyncFunctionDef,
+        ast.ClassDef,
+    }
+)
+
+
 def binds_name(node: ast.AST, name: str) -> bool:
     """Check whether a node syntactically writes, binds or deletes an identifier.
 
@@ -135,6 +151,8 @@ def _bound_name(node: ast.AST) -> str | None:
     Returns:
         The bound identifier, or None when the node does not bind a name.
     """
+    if node.__class__ not in _BINDING_CLASSES:
+        return None
     match node:
         case ast.Name(id=bound, ctx=ast.Store() | ast.Del()):
             return bound
@@ -190,9 +208,7 @@ def imported_module_names(tree: ast.AST) -> frozenset[str]:
     if not isinstance(tree, ast.Module):
         return frozenset()
     bound: set[str] = set()
-    for node in walk_nodes(tree):
-        if not isinstance(node, ast.Import | ast.ImportFrom):
-            continue
+    for node in nodes_of_type(tree, IMPORT_TYPES):
         for alias in node.names:
             # A wildcard import can bind names this analyser cannot enumerate.
             if alias.name == "*":
@@ -292,7 +308,7 @@ def does_exception_handler_log(handler: ast.ExceptHandler) -> bool:
     Returns:
         True if a call anywhere in the handler subtree has a recognized final name on a bare name or a name-rooted attribute chain. False otherwise.
     """
-    for node in ast.walk(handler):
+    for node in walk_subtree(handler):
         if not isinstance(node, ast.Call):
             continue
         target = call_target_name(node)
@@ -468,9 +484,7 @@ def _read_scopes(tree: ast.AST) -> Iterator[_Scope]:
         The scope, its own nodes and its resolved imports in AST walk order.
     """
     aliases_by_scope: dict[ast.AST, Imports] = {}
-    for scope in walk_nodes(tree):
-        if not isinstance(scope, _SCOPE_ROOTS):
-            continue
+    for scope in nodes_of_type(tree, _SCOPE_ROOTS):
         parent = getattr(scope, "parent", None)
         while parent is not None and (isinstance(parent, ast.ClassDef) or parent not in aliases_by_scope):
             # Class bodies do not form a lexical enclosure for methods or nested classes.
@@ -494,12 +508,12 @@ def scope_nodes(scope: ast.AST) -> list[ast.AST]:
         Every node below the scope node, in depth-first source order.
     """
     found: list[ast.AST] = []
-    pending = list(reversed(list(ast.iter_child_nodes(scope))))
+    pending = list(child_nodes(scope))[::-1]
     while pending:
         node = pending.pop()
         found.append(node)
         if not isinstance(node, _SCOPE_ROOTS):
-            pending.extend(reversed(list(ast.iter_child_nodes(node))))
+            pending.extend(child_nodes(node)[::-1])
     return found
 
 
@@ -620,7 +634,7 @@ def literal_names(nodes: list[ast.AST], constants: frozenset[str] = frozenset(),
     known = set(constants) | (values.keys() - names_bound_without_value(nodes, values))
     used_by: dict[str, list[str]] = {}
     for name in known & values.keys():
-        for part in (part for value in values[name] for part in ast.walk(value) if isinstance(part, ast.Name)):
+        for part in (part for value in values[name] for part in walk_subtree(value) if isinstance(part, ast.Name)):
             used_by.setdefault(part.id, []).append(name)
     # Look at every name once, and again when a name it is built from turns out to hold something else.
     pending = list(known & values.keys())
@@ -641,5 +655,5 @@ def module_constants(tree: ast.AST) -> frozenset[str]:
     Returns:
         Names a function in the module can rely on. A name that any function also binds is left out, even when it is a separate local name.
     """
-    bindings = Counter(_bound_name(node) for node in walk_nodes(tree))
+    bindings = Counter(_bound_name(node) for node in nodes_of_type(tree, tuple(_BINDING_CLASSES)))
     return frozenset(name for name in literal_names(scope_nodes(tree)) if bindings[name] == 1)

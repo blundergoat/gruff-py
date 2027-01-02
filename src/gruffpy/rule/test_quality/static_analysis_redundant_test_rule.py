@@ -24,6 +24,7 @@ from gruffpy.finding.pillar import Pillar
 from gruffpy.finding.rule_tier import RuleTier
 from gruffpy.finding.severity import Severity
 from gruffpy.parser.analysis_unit import AnalysisUnit
+from gruffpy.parser.node_index import child_nodes, walk_subtree
 from gruffpy.rule.context import RuleContext
 from gruffpy.rule.definition import RuleDefinition
 from gruffpy.rule.rule import Rule
@@ -189,7 +190,7 @@ def _module_scope_statements(body: list[ast.stmt]) -> list[ast.stmt]:
         stmts.append(stmt)
         if isinstance(stmt, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
             continue
-        for child in ast.iter_child_nodes(stmt):
+        for child in child_nodes(stmt):
             if isinstance(child, ast.stmt):
                 stmts.extend(_module_scope_statements([child]))
             elif isinstance(child, ast.ExceptHandler | ast.match_case):
@@ -256,7 +257,7 @@ def _match_capture_names(match: ast.Match) -> set[str]:
     """
     names: set[str] = set()
     for case in match.cases:
-        for node in ast.walk(case.pattern):
+        for node in walk_subtree(case.pattern):
             name = _capture_name(node)
             if name is not None:
                 names.add(name)
@@ -586,7 +587,7 @@ def _bound_names(target: ast.AST) -> set[str]:
     Returns:
         Distinct stored or deleted names in the target subtree; empty when it contains none.
     """
-    return {node.id for node in ast.walk(target) if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store | ast.Del)}
+    return {node.id for node in walk_subtree(target) if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store | ast.Del)}
 
 
 def _import_bound_names(node: ast.Import | ast.ImportFrom) -> set[str]:
@@ -737,7 +738,7 @@ def _walk_local_scope(node: ast.AST) -> list[ast.AST]:
     nodes = [node]
     if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda | ast.ClassDef):
         return nodes
-    for child in ast.iter_child_nodes(node):
+    for child in child_nodes(node):
         nodes.extend(_walk_local_scope(child))
     return nodes
 

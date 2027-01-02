@@ -6,6 +6,8 @@ Each subTest context already labels the failing iteration for the developer, mak
 
 import ast
 
+from gruffpy.parser.node_index import walk_subtree
+
 
 def is_subtest_loop(
     node: ast.For | ast.AsyncFor | ast.While,
@@ -28,7 +30,7 @@ def is_subtest_loop(
     if not parameters:
         return False
     receiver = parameters[0].arg
-    if any(isinstance(n, ast.Name) and n.id == receiver and isinstance(n.ctx, ast.Store) for n in ast.walk(fn)):
+    if any(isinstance(n, ast.Name) and n.id == receiver and isinstance(n.ctx, ast.Store) for n in walk_subtree(fn)):
         return False
     bound_names = _target_names(node.target)
     return bool(node.body) and all(_is_subtest_statement(statement, receiver, bound_names) for statement in node.body)
@@ -52,7 +54,7 @@ def _is_subtest_statement(statement: ast.stmt, receiver: str, bound_names: froze
         if not isinstance(call, ast.Call) or _call_name(call) != f"{receiver}.subTest":
             continue
         values = [*call.args, *(keyword.value for keyword in call.keywords)]
-        if any(isinstance(n, ast.Name) and n.id in bound_names for value in values for n in ast.walk(value)):
+        if any(isinstance(n, ast.Name) and n.id in bound_names for value in values for n in walk_subtree(value)):
             return True
     return False
 
@@ -82,7 +84,7 @@ def _contains_branch(statements: list[ast.stmt]) -> bool:
     Returns:
         True when a supplied statement or any descendant is an if or match node; false otherwise.
     """
-    return any(isinstance(node, ast.If | ast.Match) for statement in statements for node in ast.walk(statement))
+    return any(isinstance(node, ast.If | ast.Match) for statement in statements for node in walk_subtree(statement))
 
 
 def _call_name(call: ast.Call) -> str:

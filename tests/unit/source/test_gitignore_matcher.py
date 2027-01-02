@@ -46,6 +46,21 @@ def test_a_line_pathspec_cannot_compile_is_skipped_and_the_rest_apply(ignore_fil
     assert matcher.is_ignored(tmp_path / "a.py") is False
 
 
+def test_deep_first_lookup_stops_at_ignored_parent(tmp_path: Path) -> None:
+    """A fresh matcher must check the ignored ancestor without recursing once per directory.
+
+    Args:
+        tmp_path: Project whose top-level rule already excludes the entire path.
+
+    Returns:
+        None. Verifies the decision without creating a deep filesystem tree.
+    """
+    _write(tmp_path / ".gitignore", "a/\n")
+    matcher = GitignoreMatcher.from_root(tmp_path)
+
+    assert matcher.is_ignored(Path("a/" * 1100 + "x.py"))
+
+
 def test_no_gitignore_means_nothing_ignored(tmp_path: Path) -> None:
     """Load no rules initially when the root has no .gitignore, and keep its root-level module unignored.
 

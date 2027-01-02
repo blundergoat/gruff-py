@@ -9,6 +9,7 @@ from gruffpy.finding.pillar import Pillar
 from gruffpy.finding.rule_tier import RuleTier
 from gruffpy.finding.severity import Severity
 from gruffpy.parser.analysis_unit import AnalysisUnit
+from gruffpy.parser.node_index import child_nodes
 from gruffpy.rule._python_dynamism import unambiguous_module_imports
 from gruffpy.rule.context import RuleContext
 from gruffpy.rule.definition import RuleDefinition
@@ -106,7 +107,7 @@ def _discarded_comparisons(node: ast.AST, imports: dict[str, str]) -> Iterator[a
         _imported_call(item.context_expr, imports) in {"unittest.mock.patch", "unittest.mock.patch.object"} for item in node.items
     ):
         return
-    for child in ast.iter_child_nodes(node):
+    for child in child_nodes(node):
         yield from _discarded_comparisons(child, imports)
 
 
@@ -119,7 +120,7 @@ class DiscardedCheckRule(Rule):
         """Publish the expression kind the rule recognises.
 
         Returns:
-            The opt-in test-quality definition.
+            The test-quality definition for discarded comparisons.
         """
         return RuleDefinition(
             id=self.ID,
@@ -129,7 +130,6 @@ class DiscardedCheckRule(Rule):
             tier=RuleTier.V01,
             default_severity=Severity.WARNING,
             confidence=Confidence.HIGH,
-            default_enabled=False,
         )
 
     def analyse(self, unit: AnalysisUnit, context: RuleContext) -> list[Finding]:

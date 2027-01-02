@@ -6,7 +6,7 @@ Each predicate uses the parsed declaration and its available context to decide w
 
 import ast
 
-from gruffpy.parser.node_index import walk_nodes
+from gruffpy.parser.node_index import nodes_of_type, walk_subtree
 
 # Decorators whose presence on a function/method means that name IS referenced
 # by an external framework - never flag the function as unused.
@@ -114,7 +114,20 @@ def unambiguous_module_imports(tree: ast.AST, *, module: str | None = None) -> d
         bindings = {name: target for name, target in bindings.items() if target == module or target.startswith(module + ".")}
     if not bindings:
         return {}
-    for descendant in walk_nodes(tree):
+    binding_nodes: tuple[type[ast.AST], ...] = (
+        ast.Name,
+        ast.arg,
+        ast.FunctionDef,
+        ast.AsyncFunctionDef,
+        ast.ClassDef,
+        ast.ExceptHandler,
+        ast.MatchAs,
+        ast.MatchStar,
+        ast.MatchMapping,
+        ast.Import,
+        ast.ImportFrom,
+    )
+    for descendant in nodes_of_type(tree, binding_nodes):
         if isinstance(descendant, ast.Name) and isinstance(descendant.ctx, ast.Store | ast.Del):
             blocked.add(descendant.id)
         elif isinstance(descendant, ast.arg):
@@ -455,7 +468,9 @@ def _module_shadowed_marker_names(module: ast.Module) -> set[str]:
         Names that disqualify a matching marker alias. Includes names assigned anywhere and top-level function, class and import bindings.
         Absolute from-imports of pluggy are excluded from the import check.
     """
-    rebound = {node.id for statement in module.body for node in ast.walk(statement) if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store)}
+    rebound = {
+        node.id for statement in module.body for node in walk_subtree(statement) if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store)
+    }
     rebound.update(statement.name for statement in module.body if isinstance(statement, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef))
     rebound.update(
         alias.asname or alias.name.split(".")[0]

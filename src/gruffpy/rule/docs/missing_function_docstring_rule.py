@@ -10,6 +10,7 @@ Every finding tells the developer only what that callable actually needs: its in
 """
 
 import ast
+from collections import Counter
 
 from gruffpy.finding.confidence import Confidence
 from gruffpy.finding.finding import Finding
@@ -17,7 +18,7 @@ from gruffpy.finding.pillar import Pillar
 from gruffpy.finding.rule_tier import RuleTier
 from gruffpy.finding.severity import Severity
 from gruffpy.parser.analysis_unit import AnalysisUnit
-from gruffpy.parser.node_index import walk_nodes
+from gruffpy.parser.node_index import FUNCTION_TYPES, nodes_of_type, walk_subtree
 from gruffpy.rule._python_dynamism import (
     is_abstract_method,
     is_overload_stub,
@@ -48,6 +49,7 @@ from gruffpy.rule.rule import Rule
 from gruffpy.rule.size._lines import parent_chain, qualified_symbol
 
 FunctionNode = ast.FunctionDef | ast.AsyncFunctionDef
+_NAME_COUNTS_ATTR = "_gruffpy_name_counts"
 
 
 class MissingFunctionDocstringRule(Rule):
@@ -99,9 +101,7 @@ class MissingFunctionDocstringRule(Rule):
         definition = self.definition()
         every_callable = every_callable_enabled(context, definition)
         findings: list[Finding] = []
-        for node in walk_nodes(unit.tree):
-            if not isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
-                continue
+        for node in nodes_of_type(unit.tree, FUNCTION_TYPES):
             parents = parent_chain(node)
             if node.name == "__init__" and parents and isinstance(parents[-1], ast.ClassDef):
                 owner = parents[-1]
@@ -220,19 +220,24 @@ def _name_reference_count_excluding(root: ast.AST, name: str, exclude: ast.AST) 
     Returns:
         Count of bare-name references outside the nested function; zero when unused or only called via decorators/return values.
     """
-    count = 0
-    stack: list[ast.AST] = list(ast.iter_child_nodes(root))
-    # Walk iteratively so deeply nested helper functions do not hit recursion limits while counting call sites.
-    while stack:
-        current = stack.pop()
-        # Recursive references inside the closure do not count as external uses.
-        if current is exclude:
-            continue
-        # Count each bare identifier match in the enclosing scope to tell one-shot helpers from reused ones.
-        if isinstance(current, ast.Name) and current.id == name:
-            count += 1
-        stack.extend(ast.iter_child_nodes(current))
-    return count
+    # Recursive references inside the closure do not count as external uses.
+    return _name_counts(root)[name] - _name_counts(exclude)[name]
+
+
+def _name_counts(scope: ast.AST) -> Counter[str]:
+    """Count each bare name below a function, once per function however many closures it holds.
+
+    Args:
+        scope: Function whose descendants are counted.
+
+    Returns:
+        Occurrences by name.
+    """
+    counts: Counter[str] | None = getattr(scope, _NAME_COUNTS_ATTR, None)
+    if counts is None:
+        counts = Counter([node.id for node in walk_subtree(scope) if isinstance(node, ast.Name)])
+        setattr(scope, _NAME_COUNTS_ATTR, counts)
+    return counts
 
 
 def _missing_function_docstring_finding(unit: AnalysisUnit, definition: RuleDefinition, node: FunctionNode, symbol: str, message: str) -> Finding:

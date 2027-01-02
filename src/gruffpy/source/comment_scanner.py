@@ -8,6 +8,7 @@ import io
 import re
 import tokenize
 from dataclasses import dataclass
+from functools import lru_cache
 
 _TOOL_COMMENT = re.compile(r"(?:mypy|pyright|pylint|ruff|flake8|fmt|isort|type|ty|pragma|gruff)\s*:|(?:noqa|nosec|noinspection)\b", re.IGNORECASE)
 
@@ -30,6 +31,28 @@ class SourceComment:
     body: str
 
 
+@lru_cache(maxsize=1)
+def source_tokens(source: str) -> tuple[tuple[tokenize.TokenInfo, ...], bool]:
+    """Tokenize a file once for the rules that read its comments or count its code lines.
+
+    Rules run file by file, so remembering only the latest file is enough.
+
+    Args:
+        source: Python source text.
+
+    Returns:
+        The tokens read before any failure, and whether the whole text was tokenized.
+    """
+    tokens: list[tokenize.TokenInfo] = []
+    try:
+        for token in tokenize.generate_tokens(io.StringIO(source).readline):
+            tokens.append(token)
+    except (tokenize.TokenError, SyntaxError):
+        return tuple(tokens), False
+    return tuple(tokens), True
+
+
+@lru_cache(maxsize=1)
 def scan_comments(source: str) -> tuple[SourceComment, ...]:
     """Return comment tokens to rules that match or explain suppression directives.
     Use the scan's existing source so decisions are tied to the same text the rules inspected.
@@ -42,24 +65,10 @@ def scan_comments(source: str) -> tuple[SourceComment, ...]:
         If tokenization fails, the tuple contains only the comments read before the failure, possibly none.
     """
     comments: list[SourceComment] = []
-    try:
-        tokens = tokenize.generate_tokens(io.StringIO(source).readline)
-        # Walk the tokens in source order so directives can be associated with their own line or the next one.
-        for token in tokens:
-            # A string like `"# nosec"` is source data and cannot hide a finding on that line.
-            if token.type != tokenize.COMMENT:
-                continue
+    for token in source_tokens(source)[0]:
+        if token.type == tokenize.COMMENT:
             raw = token.string
-            comments.append(
-                SourceComment(
-                    line=token.start[0],
-                    raw=raw,
-                    body=raw.removeprefix("#").strip(),
-                )
-            )
-    except (tokenize.TokenError, SyntaxError):
-        # If the user scans a file with an unfinished triple-quoted string, keep earlier comments. The parser reports the syntax failure.
-        return tuple(comments)
+            comments.append(SourceComment(line=token.start[0], raw=raw, body=raw.removeprefix("#").strip()))
     return tuple(comments)
 
 

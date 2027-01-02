@@ -24,6 +24,7 @@ import math
 from collections.abc import Callable
 from dataclasses import dataclass
 
+from gruffpy.parser.node_index import child_nodes
 from gruffpy.rule.complexity._walks import FunctionLike
 
 OperandCollector = Callable[[ast.AST, list[str], list[str]], None]
@@ -135,7 +136,7 @@ def _walk_stmt(node: ast.AST, operators: list[str], operands: list[str]) -> None
     if isinstance(node, ast.BinOp | ast.UnaryOp | ast.BoolOp | ast.Compare):
         _collect_operands(node, operators, operands)
         return
-    for child in ast.iter_child_nodes(node):
+    for child in child_nodes(node):
         _walk_stmt(child, operators, operands)
 
 
@@ -162,7 +163,7 @@ def _collect_operands(node: ast.AST, operators: list[str], operands: list[str]) 
         return
     if _has_collected_opaque_operand(node, operands):
         return
-    for child in ast.iter_child_nodes(node):
+    for child in child_nodes(node):
         _collect_operands(child, operators, operands)
 
 
