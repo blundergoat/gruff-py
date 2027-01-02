@@ -6,7 +6,6 @@ The command preserves a legacy YAML or TOML file when it still governs the proje
 """
 
 import os
-import tempfile
 import tomllib
 from contextlib import suppress
 from dataclasses import replace
@@ -425,6 +424,8 @@ def _write_staged_yaml(target: Path, rendered_yaml: str) -> Path:
             permission-match the stage; no target bytes are changed.
     """
     try:
+        import tempfile
+
         descriptor, raw_staged_path = tempfile.mkstemp(
             prefix=f"{target.name}.",
             suffix=".yaml",

@@ -13,11 +13,12 @@ import sys
 import threading
 from collections.abc import Iterable
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from gruffpy.config.analysis_config import AnalysisConfig
 from gruffpy.finding.finding import Finding
 from gruffpy.parser.analysis_unit import AnalysisUnit
+from gruffpy.parser.node_index import release_worker_caches
 from gruffpy.rule.context import RuleContext
 from gruffpy.rule.project_rule import ProjectRuleProtocol
 from gruffpy.rule.rule import Rule, SourceTextRule
@@ -358,22 +359,17 @@ class RuleRegistry:
         Returns:
             A new list holding the first finding for each distinct key, in the original order.
         """
-        seen: set[tuple[str, ...]] = set()
+        # Metadata decides only between findings that agree on everything else, so write it out as text only for those.
+        seen: dict[tuple[Any, ...], list[Finding]] = {}
         result: list[Finding] = []
         for finding in findings:
-            key = (
-                finding.rule_id,
-                finding.file_path,
-                str(finding.line) if finding.line is not None else "",
-                str(finding.end_line) if finding.end_line is not None else "",
-                str(finding.column) if finding.column is not None else "",
-                finding.symbol or "",
-                finding.message,
-                json.dumps(finding.metadata, sort_keys=True),
-            )
-            if key in seen:
-                continue
-            seen.add(key)
+            key = (finding.rule_id, finding.file_path, finding.line, finding.end_line, finding.column, finding.symbol or "", finding.message)
+            twins = seen.setdefault(key, [])
+            if twins:
+                metadata = json.dumps(finding.metadata, sort_keys=True)
+                if any(json.dumps(twin.metadata, sort_keys=True) == metadata for twin in twins):
+                    continue
+            twins.append(finding)
             result.append(finding)
         return result
 
@@ -658,5 +654,7 @@ def _analyse_batch(indices: tuple[int, ...]) -> list[tuple[int, list[Finding] | 
         except Exception:
             # The parent analyses this unit again, so the exception reaches the caller from the parent, in input order.
             findings = None
+        # Each file belongs to one batch. Project rules and retries use the parent's separate copy.
+        release_worker_caches(worker_input.units[index].tree)
         results.append((index, findings))
     return results

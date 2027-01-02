@@ -15,7 +15,7 @@ import ast
 import re
 from dataclasses import dataclass, field
 
-from gruffpy.parser.node_index import walk_nodes
+from gruffpy.parser.node_index import child_nodes, walk_nodes, walk_subtree
 from gruffpy.rule.security._security_node_helper import (
     call_target_name,
     import_aliases,
@@ -472,7 +472,7 @@ class _ScopeWalker:
                 return False
         if isinstance(node, ast.expr) and self._is_tainted(node, tainted):
             return True
-        return any(self._mentions_request(child, tainted) for child in ast.iter_child_nodes(node))
+        return any(self._mentions_request(child, tainted) for child in child_nodes(node))
 
     def _plain_word(self, name: str, pattern: str) -> set[str]:
         """Accept a name that a pattern limits to one folder or address part, and remember that it was not compared with known values.
@@ -648,7 +648,7 @@ class _ScopeWalker:
         Returns:
             None; records matching expression identities in the shared taint map.
         """
-        for child in ast.iter_child_nodes(stmt):
+        for child in child_nodes(stmt):
             self._visit_expr(child, tainted)
 
     def _visit_expr(self, node: ast.AST, tainted: set[str]) -> None:
@@ -665,7 +665,7 @@ class _ScopeWalker:
         """
         if isinstance(node, ast.expr) and self._is_tainted(node, tainted):
             self._map.mark(node)
-        for child in ast.iter_child_nodes(node):
+        for child in child_nodes(node):
             self._visit_expr(child, tainted)
 
     def _is_tainted(self, expr: ast.expr, tainted: set[str]) -> bool:
@@ -879,7 +879,7 @@ def _names_in_full_path(compared: ast.expr) -> set[str]:
     parts: list[ast.expr]
     match compared:
         case ast.Call(func=ast.Attribute(attr=resolver)) if resolver in _PATH_RESOLVERS:
-            return {part.id for part in ast.walk(compared) if isinstance(part, ast.Name)}
+            return {part.id for part in walk_subtree(compared) if isinstance(part, ast.Name)}
         case ast.Call(func=ast.Attribute(value=path, attr=method)) if method in _FOLDER_METHODS:
             parts = [path]
         case ast.Call(func=ast.Name(id=called) | ast.Attribute(attr=called), args=parts) if called in _FOLDER_CALLS:
@@ -1010,7 +1010,7 @@ def _rejects_dots(module: ast.Module, name: str) -> bool:
     for node in walk_nodes(module):
         match node:
             case ast.Compare() | ast.Call(func=ast.Attribute(value=ast.Name(), attr="startswith")):
-                parts = list(ast.walk(node))
+                parts = list(walk_subtree(node))
                 is_about_name = any(isinstance(part, ast.Name) and part.id == name for part in parts)
                 if is_about_name and any(isinstance(part, ast.Constant) and part.value in (".", "..") for part in parts):
                     return True

@@ -2,6 +2,14 @@
 
 All notable changes to `gruff-py`, in [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) format. Versions follow [SemVer](https://semver.org), except that a `0.x` minor release may break things. Every break is marked `BREAKING:` with a migration path.
 
+## Unreleased
+
+### Changed
+
+- **BREAKING:** `test-quality.discarded-check` now warns by default about equality and identity comparisons that a test discards.
+  A gate that fails on warnings can now fail after upgrading. To opt out, set `rules.test-quality.discarded-check.enabled` to `false`.
+- Editor hooks respond faster, and full project scans spend less time walking Python syntax trees.
+
 ## v0.9.0 - 2026-12-30
 
 ### Added

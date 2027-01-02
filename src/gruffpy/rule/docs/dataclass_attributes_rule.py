@@ -10,7 +10,7 @@ from gruffpy.finding.pillar import Pillar
 from gruffpy.finding.rule_tier import RuleTier
 from gruffpy.finding.severity import Severity
 from gruffpy.parser.analysis_unit import AnalysisUnit
-from gruffpy.parser.node_index import walk_nodes
+from gruffpy.parser.node_index import nodes_of_type
 from gruffpy.rule._python_dynamism import _decorator_name, has_dataclass_decorator
 from gruffpy.rule.context import RuleContext
 from gruffpy.rule.definition import RuleDefinition
@@ -79,8 +79,8 @@ class DataclassAttributesRule(Rule):
         allow_bullets = bool(settings.options.get("allow_bullets", definition.default_options["allow_bullets"]))
         findings: list[Finding] = []
         notes: dict[int, bool] | None = None
-        for node in walk_nodes(unit.tree):
-            if not isinstance(node, ast.ClassDef) or not is_public(node.name) or not has_dataclass_decorator(node):
+        for node in nodes_of_type(unit.tree, ast.ClassDef):
+            if not is_public(node.name) or not has_dataclass_decorator(node):
                 continue
             # The missing-class-docstring rule skips these too, because the test around them shows what they hold.
             if is_test_file(unit.file.display_path) and is_nested_in_function(node):

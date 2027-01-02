@@ -33,7 +33,7 @@ from gruffpy.finding.pillar import Pillar
 from gruffpy.finding.rule_tier import RuleTier
 from gruffpy.finding.severity import Severity
 from gruffpy.parser.analysis_unit import AnalysisUnit
-from gruffpy.parser.node_index import nodes_of_type, walk_nodes
+from gruffpy.parser.node_index import nodes_of_type, walk_subtree
 from gruffpy.rule._ast_scope import walk_function_scope, walk_statement_scope
 from gruffpy.rule.context import RuleContext
 from gruffpy.rule.definition import RuleDefinition
@@ -109,7 +109,7 @@ class UnsafeNumericCoercionRule(Rule):
             return []
         definition = self.definition()
         findings: list[Finding] = []
-        for node in walk_nodes(unit.tree):
+        for node in nodes_of_type(unit.tree, (ast.If, ast.IfExp, ast.FunctionDef, ast.AsyncFunctionDef)):
             if isinstance(node, (ast.If, ast.IfExp)):
                 findings.extend(_guarded_coercion_findings(definition, unit, node))
             elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
@@ -362,7 +362,7 @@ def _guarded_names(test: ast.expr) -> dict[str, str]:
         Name to guard method mapping; empty when the test calls neither method on a bare name.
     """
     guards: dict[str, str] = {}
-    for node in ast.walk(test):
+    for node in walk_subtree(test):
         if (
             isinstance(node, ast.Call)
             and isinstance(node.func, ast.Attribute)
@@ -388,7 +388,7 @@ def _ascii_guarded_names(test: ast.expr) -> set[str]:
         Bare names whose isascii() method is called anywhere in the test, which callers exempt from guard findings; empty when there is none.
     """
     names: set[str] = set()
-    for node in ast.walk(test):
+    for node in walk_subtree(test):
         if (
             isinstance(node, ast.Call)
             and isinstance(node.func, ast.Attribute)
@@ -481,7 +481,7 @@ def _has_protective_handler(try_node: ast.Try, required: frozenset[str]) -> bool
     for handler in try_node.handlers:
         if handler.type is None:
             return True
-        for name_node in ast.walk(handler.type):
+        for name_node in walk_subtree(handler.type):
             rightmost = _rightmost_name(name_node)
             if rightmost is not None:
                 covered |= _EXCEPTION_COVERAGE.get(rightmost, frozenset())
@@ -635,7 +635,7 @@ def _float_assignment_sources(function: ast.AST) -> dict[str, set[str]]:
             and node.value.args
             and not isinstance(node.value.args[0], ast.Constant)
         ):
-            sources[node.targets[0].id] = {inner.id for inner in ast.walk(node.value.args[0]) if isinstance(inner, ast.Name)}
+            sources[node.targets[0].id] = {inner.id for inner in walk_subtree(node.value.args[0]) if isinstance(inner, ast.Name)}
     return sources
 
 

@@ -8,7 +8,7 @@ from gruffpy.finding.pillar import Pillar
 from gruffpy.finding.rule_tier import RuleTier
 from gruffpy.finding.severity import Severity
 from gruffpy.parser.analysis_unit import AnalysisUnit
-from gruffpy.parser.node_index import walk_nodes
+from gruffpy.parser.node_index import nodes_of_type, walk_subtree
 from gruffpy.rule._python_dynamism import (
     has_dataclass_decorator,
     has_framework_base,
@@ -68,9 +68,7 @@ class AttributeCountRule(Rule):
         in_test_file = is_test_file(unit.file.display_path)
 
         findings: list[Finding] = []
-        for node in walk_nodes(unit.tree):
-            if not isinstance(node, ast.ClassDef):
-                continue
+        for node in nodes_of_type(unit.tree, ast.ClassDef):
             if _is_exempt_from_attribute_count(node, in_test_file=in_test_file):
                 continue
 
@@ -179,7 +177,7 @@ def _init_self_assignments(init: ast.FunctionDef | ast.AsyncFunctionDef) -> set[
         not starred elements; empty when the method assigns no such attribute.
     """
     names: set[str] = set()
-    for sub in ast.walk(init):
+    for sub in walk_subtree(init):
         if isinstance(sub, ast.Assign):
             for target in sub.targets:
                 _collect_self_attribute(target, names)

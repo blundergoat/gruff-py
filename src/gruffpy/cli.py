@@ -11,19 +11,16 @@ import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, TypeVar, cast
+from typing import TYPE_CHECKING, Any, TypeVar, cast
 
 import click
-from click.shell_completion import get_completion_class
 
-import gruffpy.cli_dashboard as dashboard_cli
 from gruffpy.analysis.analysis_run_request import AnalysisRunRequest
 from gruffpy.analysis.baseline import DEFAULT_BASELINE_FILENAME, BaselineOptions
 from gruffpy.analysis.report import AnalysisReport, MachineReportContext
 from gruffpy.analysis.run_diagnostic import RunDiagnostic
 from gruffpy.analysis.runner import run_analysis
 from gruffpy.cli_hook import hook as _hook_command
-from gruffpy.cli_list_rules import list_rules_detail
 from gruffpy.cli_menu import root_menu as _root_menu, should_use_color as _should_use_color
 from gruffpy.cli_migrate_config import migrate_config as _migrate_config_command
 from gruffpy.cli_options import (
@@ -46,7 +43,6 @@ from gruffpy.cli_options import (
     was_generate_baseline_bare,
 )
 from gruffpy.cli_state import CliState, state as _state
-from gruffpy.cli_summary import summary_text
 from gruffpy.command.check_ignore_verdict import (
     check_ignore_exit_code,
     classify_paths,
@@ -54,16 +50,10 @@ from gruffpy.command.check_ignore_verdict import (
     render_check_ignore_json,
     render_check_ignore_text,
 )
-from gruffpy.command.dashboard_server import create_dashboard_server
 from gruffpy.command.init_config import (
     existing_config_source,
     initialise_project_config,
     render_default_config_yaml,
-)
-from gruffpy.command.metric_calibration import (
-    build_metric_calibration_report,
-    metric_calibration_payload,
-    render_metric_calibration_text,
 )
 from gruffpy.config.exceptions import ConfigError
 from gruffpy.config.loader import DEFAULT_YAML_CONFIG_NAME, LEGACY_YAML_CONFIG_NAME
@@ -73,17 +63,14 @@ from gruffpy.finding.output_format import OutputFormat
 from gruffpy.finding.pillar import Pillar
 from gruffpy.finding.severity import Severity
 from gruffpy.reporting.finding_display_filter import FindingDisplayFilter
-from gruffpy.reporting.github_annotations_reporter import GithubAnnotationsReporter
-from gruffpy.reporting.hotspot_reporter import HotspotReporter
-from gruffpy.reporting.html_reporter import HtmlReporter
 from gruffpy.reporting.json_reporter import JsonReporter
-from gruffpy.reporting.markdown_reporter import MarkdownReporter
-from gruffpy.reporting.sarif_reporter import SarifReporter
-from gruffpy.reporting.text_reporter import TextReporter
 from gruffpy.rule.catalog import documentation_for_rule
 from gruffpy.rule.definition import RuleDefinition
 from gruffpy.rule.registry import RuleRegistry
 from gruffpy.version import TOOL_NAME, VERSION
+
+if TYPE_CHECKING:
+    import gruffpy.cli_dashboard as dashboard_cli
 
 _F = TypeVar("_F", bound=Callable[..., Any])
 
@@ -354,6 +341,8 @@ def dashboard(**kwargs: Any) -> None:
         raise click.ClickException(f"Project root is not a directory: {dashboard_project_root}")
     if not 0 <= request.port <= 65535:
         raise click.ClickException("--port must be between 0 and 65535.")
+    import gruffpy.cli_dashboard as dashboard_cli
+
     public_bind_warning = dashboard_cli.remote_dashboard_bind_warning(request.host, request.has_acknowledged_public_bind)
     _maybe_prompt_to_init_config(
         request.config_path,
@@ -376,7 +365,7 @@ def dashboard(**kwargs: Any) -> None:
         server.server_close()
 
 
-def _dashboard_server(request: dashboard_cli._DashboardCliRequest) -> Any:
+def _dashboard_server(request: "dashboard_cli._DashboardCliRequest") -> Any:
     """Create the dashboard server for a validated project and port.
 
     Args:
@@ -394,6 +383,9 @@ def _dashboard_server(request: dashboard_cli._DashboardCliRequest) -> Any:
         raise click.ClickException(f"Project root is not a directory: {project}")
     if not 0 <= request.port <= 65535:
         raise click.ClickException("--port must be between 0 and 65535.")
+    import gruffpy.cli_dashboard as dashboard_cli
+    from gruffpy.command.dashboard_server import create_dashboard_server
+
     initial_state = dashboard_cli.build_initial_dashboard_state(request, project)
     return create_dashboard_server(
         host=request.host,
@@ -469,6 +461,8 @@ def _list_rules_detail(registry: RuleRegistry, rule_id: str, rule_format: str) -
     Returns:
         None; details are sent through the configured CLI output sink.
     """
+    from gruffpy.cli_list_rules import list_rules_detail
+
     list_rules_detail(registry, rule_id, rule_format, _write_stdout)
 
 
@@ -535,6 +529,8 @@ def summary(**kwargs: Any) -> None:
     if summary_format == "json":
         _write_stdout(JsonReporter().render_summary(analysis_report))
     else:
+        from gruffpy.cli_summary import summary_text
+
         _write_stdout(summary_text(analysis_report, top, elapsed_seconds, group_by=group_by))
     sys.exit(analysis_report.exit_code)
 
@@ -554,6 +550,8 @@ def metric_calibration(**kwargs: Any) -> None:
     Returns:
         None.
     """
+    from gruffpy.command.metric_calibration import build_metric_calibration_report, metric_calibration_payload, render_metric_calibration_text
+
     top = cast(int, kwargs["top"])
     calibration_format = cast(str, kwargs["calibration_format"])
     if top < 1:
@@ -651,6 +649,8 @@ def completion(ctx: click.Context, shell: str | None, debug: bool) -> None:
     if debug:
         raise click.ClickException("Completion debug logs are not implemented in gruff-py.")
     resolved_shell = shell or _detect_shell()
+    from click.shell_completion import get_completion_class
+
     completion_class = get_completion_class(resolved_shell)
     if completion_class is None:
         raise click.ClickException(f'Unsupported shell "{resolved_shell}". Supported shells: bash, fish, zsh.')
@@ -886,7 +886,7 @@ def _summary_analysis_request(
     )
 
 
-def _dashboard_request(kwargs: Mapping[str, Any]) -> dashboard_cli._DashboardCliRequest:
+def _dashboard_request(kwargs: Mapping[str, Any]) -> "dashboard_cli._DashboardCliRequest":
     """Turn parsed Click values into the user's dashboard launch request.
 
     Args:
@@ -896,6 +896,8 @@ def _dashboard_request(kwargs: Mapping[str, Any]) -> dashboard_cli._DashboardCli
     Returns:
         Startup request; empty paths mean scan the selected project root.
     """
+    import gruffpy.cli_dashboard as dashboard_cli
+
     return dashboard_cli._DashboardCliRequest(
         paths=cast(tuple[str, ...], kwargs["paths"]),
         project_root=cast(Path | None, kwargs["project_root"]),
@@ -1341,16 +1343,28 @@ def _render_report(
         case OutputFormat.JSON:
             return JsonReporter().render(report)
         case OutputFormat.HTML:
+            from gruffpy.reporting.html_reporter import HtmlReporter
+
             return HtmlReporter(project_root, report_editor_link, report_interactive).render(report)
         case OutputFormat.MARKDOWN:
+            from gruffpy.reporting.markdown_reporter import MarkdownReporter
+
             return MarkdownReporter().render(report)
         case OutputFormat.GITHUB:
+            from gruffpy.reporting.github_annotations_reporter import GithubAnnotationsReporter
+
             return GithubAnnotationsReporter().render(report)
         case OutputFormat.HOTSPOT:
+            from gruffpy.reporting.hotspot_reporter import HotspotReporter
+
             return HotspotReporter().render(report)
         case OutputFormat.SARIF:
+            from gruffpy.reporting.sarif_reporter import SarifReporter
+
             return SarifReporter().render(report)
         case OutputFormat.TEXT:
+            from gruffpy.reporting.text_reporter import TextReporter
+
             return TextReporter().render(report)
 
 

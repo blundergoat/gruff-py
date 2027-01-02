@@ -16,7 +16,7 @@ from gruffpy.finding.pillar import Pillar
 from gruffpy.finding.rule_tier import RuleTier
 from gruffpy.finding.severity import Severity
 from gruffpy.parser.analysis_unit import AnalysisUnit
-from gruffpy.parser.node_index import walk_nodes
+from gruffpy.parser.node_index import CALLABLE_TYPES, nodes_of_type
 from gruffpy.rule.context import RuleContext
 from gruffpy.rule.definition import RuleDefinition
 from gruffpy.rule.rule import Rule
@@ -89,7 +89,7 @@ def _long_functions(tree: ast.AST, code_lines: frozenset[int], warning_threshold
         Over-threshold nodes paired with their counts, in ast.walk order; empty when none qualify.
         Each count is at least one, so a lambda on an excluded decorator line still measures one line.
     """
-    callables = (node for node in walk_nodes(tree) if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda))
+    callables = nodes_of_type(tree, CALLABLE_TYPES)
     counts = ((node, max(1, lines_for_size(node, code_lines))) for node in callables)
     return [(node, count) for node, count in counts if count > warning_threshold]
 

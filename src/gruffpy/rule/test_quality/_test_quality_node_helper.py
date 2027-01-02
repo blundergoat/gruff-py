@@ -18,10 +18,11 @@ Public surface:
 """
 
 import ast
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from typing import cast
 
 from gruffpy.parser.analysis_unit import AnalysisUnit
+from gruffpy.parser.node_index import child_nodes, walk_subtree
 from gruffpy.rule.test_quality._test_quality_scope import TestScope, TestScopeKind
 
 ScopeMap = dict[ast.FunctionDef | ast.AsyncFunctionDef, TestScope]
@@ -143,7 +144,7 @@ def has_error_warnings_filter(node: ast.AST) -> bool:
     Returns:
         True when a matching call has the literal error action; false otherwise.
     """
-    for child in ast.walk(node):
+    for child in walk_subtree(node):
         if not isinstance(child, ast.Call):
             continue
         callee = child.func
@@ -224,6 +225,10 @@ def is_mock_factory_call(call: ast.Call) -> bool:
         return parts[-2].endswith(("mock", "mocker"))
     # A patch component can precede object or dict instead of being the target's final component.
     return parts[-1] in _MOCK_FACTORY_LEAVES or "patch" in parts[:-1]
+
+
+_TEST_BODY_ATTR = "_gruffpy_test_body"
+_CLOSED_NODES = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)
 
 
 def find_mock_bindings(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> dict[str, ast.AST]:
@@ -308,27 +313,29 @@ def _with_mock_bindings(node: ast.With) -> dict[str, ast.AST]:
 
 def walk_test_body(
     fn: ast.FunctionDef | ast.AsyncFunctionDef,
-) -> Iterator[ast.AST]:
-    """Yield test-body nodes while leaving nested function and lambda nodes unexpanded.
+) -> Sequence[ast.AST]:
+    """Collect test-body nodes while leaving nested function and lambda nodes unexpanded.
 
     The walk also visits nested class bodies.
 
     Args:
         fn: Test function to walk.
 
-    Yields:
-        Each visited body node, including nested function and lambda nodes before their children are skipped.
+    Returns:
+        The visited body nodes, including nested function and lambda nodes before their children are skipped.
     """
-
-    def _visit(node: ast.AST) -> Iterator[ast.AST]:
-        yield node
-        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda):
-            return
-        for child in ast.iter_child_nodes(node):
-            yield from _visit(child)
-
-    for stmt in fn.body:
-        yield from _visit(stmt)
+    # A dozen test rules ask for the same list, so the function node keeps it.
+    known: list[ast.AST] | None = getattr(fn, _TEST_BODY_ATTR, None)
+    if known is None:
+        known = []
+        pending: list[ast.AST] = list(reversed(fn.body))
+        while pending:
+            node = pending.pop()
+            known.append(node)
+            if not isinstance(node, _CLOSED_NODES):
+                pending.extend(child_nodes(node)[::-1])
+        setattr(fn, _TEST_BODY_ATTR, known)
+    return known
 
 
 def _compute_scopes(tree: ast.AST, file_is_conftest: bool) -> ScopeMap:
@@ -368,10 +375,10 @@ def _walk(
         scope_map[node] = scope
         return
     if isinstance(node, ast.ClassDef):
-        for child in ast.iter_child_nodes(node):
+        for child in child_nodes(node):
             _walk(child, parent_class=node, file_is_conftest=file_is_conftest, scope_map=scope_map)
         return
-    for child in ast.iter_child_nodes(node):
+    for child in child_nodes(node):
         _walk(
             child,
             parent_class=parent_class,

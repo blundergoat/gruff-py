@@ -4,6 +4,7 @@ Discovery applies the configured path rules, Git ignores and built-in exclusions
 The returned skip reasons and input errors explain which paths were left out.
 """
 
+import os
 import re
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
@@ -212,6 +213,11 @@ class SourceDiscovery:
         self._launch_exclusions = launch_exclusions
         self._gitignore_project_root = gitignore_project_root.resolve() if gitignore_project_root else self._project_root
         self._gitignore = GitignoreMatcher.from_root(_gitignore_root(self._gitignore_project_root))
+        # Where this project sits below the matcher's root, with a trailing slash; None when it sits outside, where no rule applies.
+        self._gitignore_prefix: str | None = None
+        if self._gitignore_project_root.is_relative_to(self._gitignore.root):
+            below = self._gitignore_project_root.relative_to(self._gitignore.root).as_posix()
+            self._gitignore_prefix = "" if below == "." else f"{below}/"
 
     def discover(
         self,
@@ -257,8 +263,8 @@ class SourceDiscovery:
             if missing_path is not None:
                 missing.append(missing_path)
             # Overlapping operands can find the same file. `_add_file` keeps a single source entry.
-            for found_path in found_paths:
-                self._add_file(found_path, files, validate_portable_paths=validate_portable_paths)
+            for found_path, known_display in found_paths:
+                self._add_file(found_path, files, validate_portable_paths=validate_portable_paths, known_display=known_display)
 
         sorted_files = tuple(files[k] for k in sorted(files))
         ignore_reasons_by_path: dict[str, IgnoredPath] = {}
@@ -316,7 +322,7 @@ class SourceDiscovery:
         patterns: list[str],
         ignored: list[IgnoredPath],
         outside: set[str],
-    ) -> tuple[Iterable[Path], str | None]:
+    ) -> tuple[Iterable[tuple[Path, str | None]], str | None]:
         """Turn one supplied path into files to scan or a reason it cannot be used.
         An explicitly named file bypasses convenience ignores. Configured paths and VCS directories still apply.
         A directory records ignored entries as discovery walks it.
@@ -359,7 +365,7 @@ class SourceDiscovery:
 
         # Honour a directly supplied file even when its extension would be skipped during directory discovery.
         if absolute.is_file():
-            return (absolute,), None
+            return ((absolute, None),), None
         # Directory operands expand to supported source files as the caller consumes the walk.
         if absolute.is_dir():
             return self._walk(absolute, include_ignored, patterns, ignored, outside), None
@@ -372,7 +378,7 @@ class SourceDiscovery:
         patterns: list[str],
         ignored_paths: list[IgnoredPath],
         outside: set[str],
-    ) -> Iterator[Path]:
+    ) -> Iterator[tuple[Path, str | None]]:
         """Expand a directory operand into supported files that pass discovery policy.
 
         Ignored and unreadable subdirectories contribute no files. Symlinked child directories are skipped.
@@ -390,33 +396,38 @@ class SourceDiscovery:
         Yields:
             Each non-ignored file in a listable directory below directory that has a Python or text source type.
         """
-        stack: list[Path] = [directory]
-        # Walk only directories already accepted by the path policy.
+        # Only the starting directory can reach here through a link, because the walk never follows one.
+        stack: list[tuple[Path, str]] = [(self._canonical(directory), self._display_path(directory))]
         while stack:
-            current = stack.pop()
-            # Classify each entry so a skipped directory can be explained without listing all of its descendants.
+            current, current_display = stack.pop()
+            prefix = "" if current_display == "." else f"{current_display}/"
             for entry in self._directory_entries(current):
-                is_dir = entry.is_dir()
-                # Skip links that would not yield a supported file. Directory links could also lead back to this walk.
-                if entry.is_symlink() and (is_dir or self._source_type(entry) is None or not entry.is_file()):
+                if entry.is_symlink():
+                    path = Path(entry.path)
+                    is_dir = path.is_dir()
+                    # A linked directory, unsupported target or special file adds no source file.
+                    if is_dir or self._source_type(path) is None or not path.is_file():
+                        continue
+                    if self._should_skip_entry(path, include_ignored, patterns, is_dir, ignored_paths):
+                        continue
+                    if not self._canonical(path).is_relative_to(self._project_root):
+                        outside.add(self._lexical_display_path(path))
+                        continue
+                    yield path, None
                     continue
-                # Check ignores before external-target containment so excluded symlinks do not abort the scan.
-                if self._should_skip_entry(entry, include_ignored, patterns, is_dir, ignored_paths):
+                # An entry that is no link has its directory's resolved address plus its own name.
+                path = current / entry.name
+                display = prefix + entry.name
+                is_dir = entry.is_dir(follow_symlinks=False)
+                if self._should_skip_entry(path, include_ignored, patterns, is_dir, ignored_paths, known_display=display):
                     continue
-                # Linked entries accepted by ignore rules must still resolve inside the project root.
-                if entry.is_symlink() and not self._canonical(entry).is_relative_to(self._project_root):
-                    # Report the link the user can fix without exposing the external target's path.
-                    outside.add(self._lexical_display_path(entry))
-                    continue
-                # Traverse accepted directories, but pass only analysable files to the parser.
                 if is_dir:
-                    stack.append(entry)
-                # A regular file with an unsupported suffix adds no rule input to the scan.
-                elif entry.is_file() and self._source_type(entry) is not None:
-                    yield entry
+                    stack.append((path, display))
+                elif entry.is_file(follow_symlinks=False) and self._source_type(path) is not None:
+                    yield path, display
 
     @staticmethod
-    def _directory_entries(directory: Path) -> list[Path]:
+    def _directory_entries(directory: Path) -> list[os.DirEntry[str]]:
         """List a directory's entries in a stable sorted order, treating an unreadable directory as empty.
 
         Args:
@@ -426,7 +437,8 @@ class SourceDiscovery:
             The directory's child paths sorted by path, or an empty list when the directory cannot be read.
         """
         try:
-            return sorted(directory.iterdir())
+            with os.scandir(directory) as entries:
+                return sorted(entries, key=lambda entry: entry.name)
         except OSError:
             return []
 
@@ -437,6 +449,7 @@ class SourceDiscovery:
         patterns: list[str],
         is_dir: bool,
         ignored_paths: list[IgnoredPath],
+        known_display: str | None = None,
     ) -> bool:
         """Decide whether a walk skips an entry, extending the shared gitignore cache as needed and recording reportable skips.
 
@@ -446,6 +459,7 @@ class SourceDiscovery:
             patterns: Configured paths.ignore globs checked against the entry.
             is_dir: Directory status from the walk. A skipped directory can have a report entry even when individual files are omitted.
             ignored_paths: Receives the skipped path and reason when the name can be represented in the report.
+            known_display: Project-relative name already resolved by the directory walk.
 
         Returns:
             True when an ignore rule excludes the entry. False when the walk can consider it for traversal or source discovery.
@@ -456,6 +470,7 @@ class SourceDiscovery:
             patterns=patterns,
             is_dir=is_dir,
             record_file=False,
+            known_display=known_display,
         )
         if not decision.is_ignored:
             return False
@@ -479,7 +494,7 @@ class SourceDiscovery:
             return
         ignored_paths.append(IgnoredPath(decision.display_path, decision.reason.source, decision.reason.pattern))
 
-    def _add_file(self, path: Path, target: dict[str, SourceFile], *, validate_portable_paths: bool = True) -> None:
+    def _add_file(self, path: Path, target: dict[str, SourceFile], *, validate_portable_paths: bool = True, known_display: str | None = None) -> None:
         """Register a supported file under its canonical path so repeated discoveries share one entry.
 
         Unsupported files reaching this helper are dropped without adding a source entry or a diagnostic.
@@ -488,6 +503,7 @@ class SourceDiscovery:
             path: File to register; resolution is attempted first, with the original path used if resolution raises OSError.
             target: Mapping from canonical path to SourceFile, updated in place; an existing entry for the same path is replaced.
             validate_portable_paths: When True, raise ``ConfigError`` immediately if the display path is not portable.
+            known_display: Project-relative name already resolved by the directory walk.
 
         Returns:
             None. Inserts or replaces the canonical-path entry for a supported file.
@@ -495,11 +511,12 @@ class SourceDiscovery:
         Raises:
             ConfigError: When ``validate_portable_paths`` is True and the source name cannot be represented as a portable report path.
         """
-        canonical = self._canonical(path)
+        # The walk hands over resolved addresses together with their display path.
+        canonical = path if known_display is not None else self._canonical(path)
         source_type = self._source_type(canonical)
         if source_type is None:
             return
-        display = self._display_path(canonical)
+        display = known_display if known_display is not None else self._display_path(canonical)
         if validate_portable_paths and not _is_portable_path(display):
             # Config initialization imports the analysis report, which depends on IgnoredPath above.
             from gruffpy.config.exceptions import ConfigError
@@ -754,6 +771,7 @@ class SourceDiscovery:
         is_dir: bool | None = None,
         record_file: bool,
         explicit_file: bool = False,
+        known_display: str | None = None,
     ) -> _IgnoreDecision:
         """Choose a path's exclusion using configured, VCS, gitignore, third-party, minified and fallback checks in that order.
 
@@ -768,14 +786,19 @@ class SourceDiscovery:
             record_file: Keep paths for individual skips on explicit requests and check-ignore. A walk can omit these paths.
                 Skipped directories and configured matches keep a candidate path in either case.
             explicit_file: Whether path is an existing file the user named directly, which exempts it from the same checks as include_ignored.
+            known_display: Project-relative name already resolved by the directory walk.
 
         Returns:
             A decision to skip includes a reason and may include a display path for reporting. Gitignore matches have no pattern.
             A decision to keep the path supplies neither a reason nor a display path.
         """
-        display_path = self._lexical_display_path(path)
-        # An in-project link is also judged by its target, so a link into an ignored folder such as generated/ stays skipped.
-        target_display = self._display_path(path) if path.is_symlink() and self._canonical(path).is_relative_to(self._project_root) else None
+        target_display: str | None = None
+        if known_display is not None:
+            display_path = known_display
+        else:
+            display_path = self._lexical_display_path(path)
+            if path.is_symlink() and self._canonical(path).is_relative_to(self._project_root):
+                target_display = self._display_path(path)
         configured = _match_link_or_target(
             lambda display: self._configured_pattern(path, patterns, display_override=display), display_path, target_display
         )
@@ -783,17 +806,16 @@ class SourceDiscovery:
             return _IgnoreDecision(True, display_path, IgnoreReason(IGNORE_SOURCE_CONFIG, configured))
         if is_dir is None:
             is_dir = path.is_dir()
+        recorded = display_path if record_file or is_dir else None
         vcs_match = _match_link_or_target(
             lambda display: self._ignored_component_match(path, VCS_IGNORED_DIRECTORIES, display_override=display), display_path, target_display
         )
         if vcs_match is not None:
-            recorded = display_path if record_file or is_dir else None
             return _IgnoreDecision(True, recorded, IgnoreReason(IGNORE_SOURCE_DEFAULT, vcs_match))
         if include_ignored or explicit_file:
             return _IgnoreDecision(False)
         # Check .gitignore on the link's lexical path and, for an in-project link, on its target path too.
         if self._is_link_or_target_gitignored(display_path, target_display, is_dir=is_dir):
-            recorded = display_path if record_file or is_dir else None
             return _IgnoreDecision(True, recorded, IgnoreReason(IGNORE_SOURCE_GITIGNORE, None))
         # A gitignore match above names the reason first; unlike the fallback below, the section 7 classes still apply
         # when a .gitignore governs the path, outermost directory before file name.
@@ -801,7 +823,6 @@ class SourceDiscovery:
             lambda display: self._third_party_match(path, is_dir=bool(is_dir), display_override=display), display_path, target_display
         )
         if third_party is not None:
-            recorded = display_path if record_file or is_dir else None
             return _IgnoreDecision(True, recorded, IgnoreReason(IGNORE_SOURCE_DEFAULT, third_party))
         if not is_dir and _MINIFIED_NAME.search(path.name.translate(_ASCII_LOWER)):
             # A walked minified file is listed only when gruff-py would otherwise scan it, as FAMILY-CONTRACT.md
@@ -812,7 +833,6 @@ class SourceDiscovery:
             lambda display: self._ignored_component_match(path, FALLBACK_IGNORED_DIRECTORIES, display_override=display), display_path, target_display
         )
         if default_match is not None and self._fallback_applies_at(path):
-            recorded = display_path if record_file or is_dir else None
             return _IgnoreDecision(True, recorded, IgnoreReason(IGNORE_SOURCE_DEFAULT, default_match))
         return _IgnoreDecision(False)
 
@@ -835,9 +855,12 @@ class SourceDiscovery:
         """
         # Match both trees against the live project's ignore files. The temporary Git base has no ancestor rules.
         for display in (display_path, target_display):
-            if display is None or Path(display).is_absolute():
+            if display is None or display.startswith("/") or Path(display).is_absolute():
                 continue
-            if self._gitignore.is_ignored(self._gitignore_project_root / display, is_dir=is_dir):
+            if self._gitignore_prefix is None:
+                continue
+            relative = self._gitignore_prefix.rstrip("/") if display == "." else self._gitignore_prefix + display
+            if self._gitignore.is_relative_path_ignored(relative, is_dir=is_dir):
                 return True
         return False
 

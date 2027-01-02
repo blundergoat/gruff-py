@@ -1,3 +1,4 @@
+import json
 import shutil
 import subprocess
 
@@ -10,9 +11,23 @@ from gruffpy.finding.pillar import Pillar
 from gruffpy.finding.rule_tier import RuleTier
 from gruffpy.finding.severity import Severity
 from gruffpy.reporting.finding_display_filter import FindingDisplayFilter
-from gruffpy.reporting.json_reporter import JsonReporter
+from gruffpy.reporting.json_reporter import JsonReporter, render_indented
 from gruffpy.scoring.score_calculator import ScoreCalculator
 from gruffpy.source.discovery import IgnoredPath
+
+
+def test_indented_json_matches_standard_encoder() -> None:
+    """Check nested values, escaping and the report's whole-number conversion.
+
+    Returns:
+        None. Compares text before any JSON parser can discard whitespace or reorder keys.
+    """
+    key = 'quote"\\\t\n/é🐐'
+    values = [None, False, True, {}, [], (), {"zero": -0.0, "whole": 12.0, "fraction": 2.125}]
+    payload = {key: (key, values), "int": -3, "nested": {"empty": None, "text": key}}
+    expected = {key: (key, [*values[:-1], {"zero": 0, "whole": 12, "fraction": 2.125}]), "int": -3, "nested": payload["nested"]}
+
+    assert render_indented(payload) == json.dumps(expected, indent=4)
 
 
 @pytest.mark.skipif(

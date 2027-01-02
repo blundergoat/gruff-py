@@ -28,7 +28,7 @@ from gruffpy.finding.pillar import Pillar
 from gruffpy.finding.rule_tier import RuleTier
 from gruffpy.finding.severity import Severity
 from gruffpy.parser.analysis_unit import AnalysisUnit
-from gruffpy.parser.node_index import walk_nodes
+from gruffpy.parser.node_index import nodes_of_type, walk_nodes
 from gruffpy.rule.context import RuleContext
 from gruffpy.rule.definition import RuleDefinition
 from gruffpy.rule.rule import Rule
@@ -154,9 +154,9 @@ def _turns_external_entities_on(tree: ast.AST) -> bool:
         True when any such call passes something other than a literal False. A value the rule cannot read counts as on.
     """
     names = {_EXTERNAL_ENTITY_FEATURE, _EXTERNAL_ENTITY_FEATURE_URL}
-    names.update(node.asname for node in walk_nodes(tree) if isinstance(node, ast.alias) and node.name == _EXTERNAL_ENTITY_FEATURE and node.asname)
-    for node in walk_nodes(tree):
-        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "setFeature":
+    names.update(node.asname for node in nodes_of_type(tree, ast.alias) if node.name == _EXTERNAL_ENTITY_FEATURE and node.asname)
+    for node in nodes_of_type(tree, ast.Call):
+        if isinstance(node.func, ast.Attribute) and node.func.attr == "setFeature":
             name = node.args[0] if node.args else call_keyword(node, "name")
             state = node.args[1] if len(node.args) > 1 else call_keyword(node, "state")
             if name is not None and _name_or_text(name) in names and (state is None or not _is_literal_false(state)):

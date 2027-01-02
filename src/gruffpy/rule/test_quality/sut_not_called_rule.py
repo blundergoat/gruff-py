@@ -18,7 +18,7 @@ from gruffpy.finding.pillar import Pillar
 from gruffpy.finding.rule_tier import RuleTier
 from gruffpy.finding.severity import Severity
 from gruffpy.parser.analysis_unit import AnalysisUnit
-from gruffpy.parser.node_index import walk_nodes
+from gruffpy.parser.node_index import nodes_of_type, walk_subtree
 from gruffpy.rule.context import RuleContext
 from gruffpy.rule.definition import RuleDefinition
 from gruffpy.rule.rule import Rule
@@ -173,7 +173,7 @@ def _has_local_helper_sut_call(fn: ast.FunctionDef | ast.AsyncFunctionDef, modul
     if not isinstance(parent, ast.ClassDef) or not parameters:
         return False
     receiver = parameters[0].arg
-    if any(isinstance(n, ast.Name) and n.id == receiver and isinstance(n.ctx, ast.Store) for n in ast.walk(fn)):
+    if any(isinstance(n, ast.Name) and n.id == receiver and isinstance(n.ctx, ast.Store) for n in walk_subtree(fn)):
         return False
     helpers = {
         f"{receiver}.{node.name}": node
@@ -285,10 +285,9 @@ def _collect_module_level_names(tree: ast.AST) -> frozenset[str]:
         _collect_from_module_statement(stmt, names)
     # Also pick up ``if TYPE_CHECKING:`` imports - they participate in name
     # binding even when guarded.
-    for walked in walk_nodes(tree):
-        if isinstance(walked, ast.If):
-            for sub in walked.body:
-                _collect_from_module_statement(sub, names)
+    for walked in nodes_of_type(tree, ast.If):
+        for sub in walked.body:
+            _collect_from_module_statement(sub, names)
     return frozenset(names)
 
 

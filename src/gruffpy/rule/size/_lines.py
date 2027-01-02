@@ -13,7 +13,8 @@ import io
 import tokenize
 from collections.abc import Iterator
 
-from gruffpy.parser.node_index import walk_nodes
+from gruffpy.parser.node_index import DECLARATION_TYPES, nodes_of_type
+from gruffpy.source.comment_scanner import source_tokens
 
 LineCountableNode = ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef | ast.Lambda
 
@@ -222,9 +223,8 @@ def _token_code_lines(source: str, tree: ast.AST | None) -> frozenset[int]:
     """
     docstring_spans = _docstring_source_spans(tree, source.split("\n"))
     docstring_starts = [start for start, _ in docstring_spans]
-    try:
-        tokens = tuple(tokenize.generate_tokens(io.StringIO(source).readline))
-    except (IndentationError, SyntaxError, tokenize.TokenError):
+    tokens, is_complete = source_tokens(source)
+    if not is_complete:
         # Broken indentation or an unfinished expression can still yield an approximate count for the file-level rule.
         return _fallback_code_lines(source)
     lines: set[int] = set()
@@ -239,7 +239,11 @@ def _token_code_lines(source: str, tree: ast.AST | None) -> frozenset[int]:
         # Documentation is free even when the first line shares a physical line with executable code.
         if _is_inside_docstring_span(token, docstring_spans, docstring_starts):
             continue
-        lines.update(range(token.start[0], token.end[0] + 1))
+        first, last = token.start[0], token.end[0]
+        if first == last:
+            lines.add(first)
+        else:
+            lines.update(range(first, last + 1))
     return frozenset(lines)
 
 
@@ -269,10 +273,9 @@ def _decorator_lines(tree: ast.AST | None) -> frozenset[int]:
     if tree is None:
         return frozenset()
     lines: set[int] = set()
-    for node in walk_nodes(tree):
-        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
-            for decorator in node.decorator_list:
-                lines.update(range(decorator.lineno, (decorator.end_lineno or decorator.lineno) + 1))
+    for node in nodes_of_type(tree, DECLARATION_TYPES):
+        for decorator in node.decorator_list:
+            lines.update(range(decorator.lineno, (decorator.end_lineno or decorator.lineno) + 1))
     return frozenset(lines)
 
 
@@ -293,9 +296,7 @@ def _docstring_source_spans(
     if tree is None:
         return ()
     spans: list[tuple[tuple[int, int], tuple[int, int]]] = []
-    for node in walk_nodes(tree):
-        if not isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
-            continue
+    for node in nodes_of_type(tree, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
         body = getattr(node, "body", [])
         if not body:
             continue
@@ -390,7 +391,7 @@ def owning_scope(node: ast.AST) -> ast.AST | None:
 def parent_chain(node: ast.AST) -> list[ast.AST]:
     """Return ancestors in outermost-to-immediate-parent order, excluding the supplied node.
 
-    Parent links come from the parser's _attach_parents pass; a missing parent link ends the walk.
+    The parser adds parent links in prepare_module. A missing link ends the walk.
 
     Args:
         node: AST node whose ancestors should be returned.

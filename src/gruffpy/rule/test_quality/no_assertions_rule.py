@@ -19,7 +19,7 @@ from gruffpy.finding.pillar import Pillar
 from gruffpy.finding.rule_tier import RuleTier
 from gruffpy.finding.severity import Severity
 from gruffpy.parser.analysis_unit import AnalysisUnit
-from gruffpy.parser.node_index import walk_nodes
+from gruffpy.parser.node_index import IMPORT_TYPES, nodes_of_type, walk_subtree
 from gruffpy.rule._python_dynamism import _decorator_name
 from gruffpy.rule.context import RuleContext
 from gruffpy.rule.definition import RuleDefinition
@@ -180,10 +180,10 @@ def _has_installed_failure_fake(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> b
     """
     failures = {
         node.name
-        for node in ast.walk(fn)
+        for node in walk_subtree(fn)
         if node is not fn
         and isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef)
-        and any(_is_assertion_failure(value) for statement in node.body for value in ast.walk(statement))
+        and any(_is_assertion_failure(value) for statement in node.body for value in walk_subtree(statement))
     }
     for call in _walk_test_body_deeply(fn):
         if not isinstance(call, ast.Call) or _callee_name(call) not in {
@@ -280,7 +280,7 @@ def _has_decorator_assertion_call(
     # Parametrized tests may receive a pre-built raises or warns context from their decorator.
     for decorator in test_function.decorator_list:
         # Assertion helpers may be nested inside a list or tuple of parameter values.
-        for node in ast.walk(decorator):
+        for node in walk_subtree(decorator):
             # The decorator supplies a verification context even if the body only enters it.
             if isinstance(node, ast.Call) and _is_standalone_assertion_call(node, imported_pytest_assertions):
                 return True
@@ -317,7 +317,7 @@ def _imported_pytest_assertion_callees(tree: ast.AST) -> frozenset[str]:
         Helper spellings from pytest module aliases and from-imports whose module field is pytest. Empty means no extra spellings were found.
     """
     assertion_callees: set[str] = set()
-    for node in walk_nodes(tree):
+    for node in nodes_of_type(tree, IMPORT_TYPES):
         # A module alias gives the rule another spelling for each supported helper.
         if isinstance(node, ast.Import):
             for imported_module in node.names:
@@ -370,7 +370,7 @@ def _walk_test_body_deeply(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> Iterat
     """
     # The outer function's decorators and defaults execute at definition time, so assertion detection starts at its body.
     for statement in fn.body:
-        yield from ast.walk(statement)
+        yield from walk_subtree(statement)
 
 
 def collected_test_functions(unit: AnalysisUnit, context: RuleContext) -> Iterator[ast.FunctionDef | ast.AsyncFunctionDef]:
@@ -467,7 +467,7 @@ def _imported_task_runner_decorators(tree: ast.AST) -> frozenset[str]:
     """
     decorator_names = {f"{module}.{decorator}" for module, decorator in _TASK_RUNNER_DECORATORS.items()}
     # Imports are collected once per file rather than rediscovered for every candidate function.
-    for node in walk_nodes(tree):
+    for node in nodes_of_type(tree, IMPORT_TYPES):
         # Importing nox as n gives the decorator spelling n.session.
         if isinstance(node, ast.Import):
             decorator_names.update(

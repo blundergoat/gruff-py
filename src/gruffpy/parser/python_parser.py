@@ -8,7 +8,7 @@ import ast
 
 from gruffpy.config.analysis_config import DeepScanBudget
 from gruffpy.parser.analysis_unit import AnalysisUnit, ParseDiagnostic
-from gruffpy.parser.node_index import walk_nodes
+from gruffpy.parser.node_index import prepare_module
 from gruffpy.source.source_file import SourceFile
 
 # Deepest syntax tree handed to the rules.
@@ -128,7 +128,7 @@ class PythonFileParser:
             )
 
         # A deeper tree would raise RecursionError inside a rule visitor and end the whole scan.
-        if _nests_deeper_than(tree, MAX_SYNTAX_TREE_DEPTH):
+        if not prepare_module(tree, MAX_SYNTAX_TREE_DEPTH):
             return AnalysisUnit(
                 file=source_file,
                 source=source,
@@ -138,40 +138,4 @@ class PythonFileParser:
                 ),
             )
 
-        _attach_parents(tree)
         return AnalysisUnit(file=source_file, source=source, tree=tree)
-
-
-def _nests_deeper_than(tree: ast.AST, limit: int) -> bool:
-    """Report whether any node sits more than ``limit`` levels below the root, walking without recursion.
-
-    Args:
-        tree: Parsed module to measure; the root counts as level 1.
-        limit: Deepest level the rules can walk.
-
-    Returns:
-        True at the first node deeper than ``limit``; False when the whole tree is within it.
-    """
-    pending = [(tree, 1)]
-    while pending:
-        node, level = pending.pop()
-        if level > limit:
-            return True
-        pending.extend((child, level + 1) for child in ast.iter_child_nodes(node))
-    return False
-
-
-def _attach_parents(tree: ast.AST) -> None:
-    """Attach parent links so AST checks can walk from a child to its enclosing node.
-
-    A module's walk becomes its node index, so the rules read that list instead of walking the module again.
-
-    Args:
-        tree: Parsed tree or subtree whose descendants receive parent references; this pass does not assign the root a parent.
-
-    Returns:
-        None; descendants of tree receive parent attributes in place.
-    """
-    for node in walk_nodes(tree):
-        for child in ast.iter_child_nodes(node):
-            child.parent = node  # type: ignore[attr-defined]  # ast.AST has no declared parent attribute; checks use these links.

@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import json
 import os
-import tempfile
 from collections.abc import Callable, Sequence
 from contextlib import suppress
 from dataclasses import dataclass, field, replace
@@ -1449,6 +1448,8 @@ def _atomic_write_text(path: Path, text: str) -> None:
         if not path.is_file() or not os.access(path, os.W_OK):
             raise PermissionError("baseline destination is not a writable regular file")
         mode = path.stat().st_mode & 0o777
+    import tempfile
+
     handle_id, staging_path = tempfile.mkstemp(prefix="gruff-baseline-", dir=str(path.parent), text=True)
     try:
         with os.fdopen(handle_id, "w", encoding="utf-8") as handle:

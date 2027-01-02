@@ -13,7 +13,7 @@ from gruffpy.finding.pillar import Pillar
 from gruffpy.finding.rule_tier import RuleTier
 from gruffpy.finding.severity import Severity
 from gruffpy.parser.analysis_unit import AnalysisUnit
-from gruffpy.parser.node_index import walk_nodes
+from gruffpy.parser.node_index import FUNCTION_TYPES, nodes_of_type
 from gruffpy.rule.context import RuleContext
 from gruffpy.rule.definition import RuleDefinition
 from gruffpy.rule.rule import Rule
@@ -70,9 +70,7 @@ class SetupBloatRule(Rule):
         threshold = settings.numeric_threshold("maxSetupLines")
         setup_path = _project_relative_setup_path(unit, context)
         findings: list[Finding] = []
-        for node in walk_nodes(unit.tree):
-            if not isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
-                continue
+        for node in nodes_of_type(unit.tree, FUNCTION_TYPES):
             # Only named setup hooks such as setUp or setup_method, and @pytest.fixture(...) functions, count as setup code.
             if not _is_setup(node, setup_path):
                 continue

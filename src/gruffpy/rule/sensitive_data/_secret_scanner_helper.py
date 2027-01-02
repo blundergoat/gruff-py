@@ -123,12 +123,15 @@ def iter_matches(pattern: re.Pattern[str], source: str) -> Iterator[SecretMatch]
     Yields:
         SecretMatch values with source offsets and one-based line numbers.
     """
-    line_offsets = _line_offsets(source)
+    line_offsets: list[int] | None = None
     # Keep each match's line and column so a reviewer can distinguish redacted findings on the same line.
     for match in pattern.finditer(source):
         # A vendor-documented sample, e.g. AWS's example key id pasted from its docs, is not a credential, whichever rule found it.
         if is_documented_sample(match.group(0)):
             continue
+        # Most files hold no match, so find the line starts only for the first one.
+        if line_offsets is None:
+            line_offsets = _line_offsets(source)
         line = _offset_to_line(line_offsets, match.start())
         yield SecretMatch(
             raw=match.group(0),
@@ -253,11 +256,7 @@ def _line_offsets(source: str) -> list[int]:
     Returns:
         Zero-based character indices for line starts, beginning with zero even when the source is empty.
     """
-    offsets = [0]
-    for i, char in enumerate(source):
-        if char == "\n":
-            offsets.append(i + 1)
-    return offsets
+    return [0, *(newline.end() for newline in re.finditer("\n", source))]
 
 
 def _offset_to_line(line_offsets: list[int], offset: int) -> int:

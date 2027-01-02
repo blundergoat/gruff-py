@@ -14,7 +14,7 @@ from gruffpy.finding.pillar import Pillar
 from gruffpy.finding.rule_tier import RuleTier
 from gruffpy.finding.severity import Severity
 from gruffpy.parser.analysis_unit import AnalysisUnit
-from gruffpy.parser.node_index import walk_nodes
+from gruffpy.parser.node_index import child_nodes, nodes_of_type, walk_subtree
 from gruffpy.rule.context import RuleContext
 from gruffpy.rule.definition import RuleDefinition
 from gruffpy.rule.docs._helpers import own_body_nodes
@@ -157,7 +157,7 @@ def _breaks_out(block: list[ast.stmt]) -> bool:
             # A break in the inner loop's else suite leaves the outer loop.
             pending.extend(node.orelse)
         elif not isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
-            pending.extend(ast.iter_child_nodes(node))
+            pending.extend(child_nodes(node))
     return False
 
 
@@ -187,7 +187,7 @@ def _holds_the_only_yield(dead: list[ast.stmt]) -> bool:
     Returns:
         True when these statements hold every ``yield`` of their function, so that removing them would change what a call returns.
     """
-    dead_yields = {node for statement in dead for node in ast.walk(statement) if isinstance(node, ast.Yield | ast.YieldFrom)}
+    dead_yields = {node for statement in dead for node in walk_subtree(statement) if isinstance(node, ast.Yield | ast.YieldFrom)}
     function = next((node for node in reversed(parent_chain(dead[0])) if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef)), None)
     if not dead_yields or function is None:
         return False
@@ -211,7 +211,7 @@ def _iter_blocks(tree: ast.AST) -> Iterator[list[ast.stmt]]:
     Returns:
         Lazy iterator over the existing statement lists, including empty lists, in AST walk and handler order; lists are not copied.
     """
-    for node in walk_nodes(tree):
+    for node in nodes_of_type(tree, tuple(_BLOCK_HANDLERS)):
         handler = _BLOCK_HANDLERS.get(type(node))
         if handler is not None:
             yield from handler(node)
@@ -324,7 +324,7 @@ def _literal_condition_findings(
     """
     assert unit.tree is not None
     findings: list[Finding] = []
-    for node in walk_nodes(unit.tree):
+    for node in nodes_of_type(unit.tree, (ast.If, ast.While)):
         if isinstance(node, ast.If):
             truthiness = _is_literal_truthy(node.test)
             if truthiness is False and not _gives_meaning(node.body):

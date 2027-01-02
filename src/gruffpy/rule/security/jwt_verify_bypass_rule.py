@@ -16,6 +16,7 @@ from gruffpy.finding.pillar import Pillar
 from gruffpy.finding.rule_tier import RuleTier
 from gruffpy.finding.severity import Severity
 from gruffpy.parser.analysis_unit import AnalysisUnit
+from gruffpy.parser.node_index import walk_subtree
 from gruffpy.rule.context import RuleContext
 from gruffpy.rule.definition import RuleDefinition
 from gruffpy.rule.rule import Rule
@@ -210,7 +211,7 @@ def _nested_scope_uses(scope: ast.AST, names: list[str]) -> bool:
         True for a read such as ``return claims["sub"]`` in a closure. False when every read is a logging argument, or when
         the nested code binds the name itself, as a parameter called ``claims`` does.
     """
-    inner = [node for node in ast.walk(scope) if node is not scope]
+    inner = [node for node in walk_subtree(scope) if node is not scope]
     shadowed = scope_bound_names(inner)
     logged = _logged_node_ids(inner)
     return any(
@@ -232,7 +233,7 @@ def _logged_node_ids(nodes: list[ast.AST]) -> set[int]:
     for node in nodes:
         if isinstance(node, ast.Call) and _is_log_call(node):
             for argument in (*node.args, *(keyword.value for keyword in node.keywords)):
-                logged.update(id(inner) for inner in ast.walk(argument))
+                logged.update(id(inner) for inner in walk_subtree(argument))
     return logged
 
 

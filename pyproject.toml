@@ -61,7 +61,7 @@ dev = [
 ]
 
 [project.scripts]
-gruff-py = "gruffpy.cli:main"
+gruff-py = "gruffpy.entry:main"
 
 [tool.hatch.build.targets.sdist]
 exclude = [

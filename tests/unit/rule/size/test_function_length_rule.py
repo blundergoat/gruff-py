@@ -25,7 +25,7 @@ def _make_unit(source: str) -> AnalysisUnit:
         A unit for x.py with parent links on every non-root AST node.
     """
     tree = ast.parse(source)
-    # Match python_parser._attach_parents so rules can follow enclosing scopes.
+    # Match the parent links that prepare_module adds for enclosing scopes.
     for parent in ast.walk(tree):
         for child in ast.iter_child_nodes(parent):
             child.parent = parent  # type: ignore[attr-defined]  # The parser and fixture add parent dynamically.

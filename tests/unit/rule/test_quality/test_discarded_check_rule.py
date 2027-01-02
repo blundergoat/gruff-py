@@ -22,7 +22,7 @@ def test_discarded_comparison_preserves_asserted_and_exception_controls():
     rule = DiscardedCheckRule()
     assert [(f.line, f.symbol) for f in rule.analyse(make_unit(source), default_ctx())] == [(2, "test_response"), (5, "test_response")]
     assert rule.analyse(make_unit(source, "src/helpers.py"), default_ctx()) == []
-    assert not rule.definition().default_enabled
+    assert rule.definition().default_enabled
 
 
 def test_patch_context_keeps_discarded_comparisons_but_respects_raises():

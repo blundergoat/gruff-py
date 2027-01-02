@@ -11,7 +11,6 @@ import json
 import os
 import re
 import subprocess
-import tempfile
 from collections import Counter
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -34,11 +33,10 @@ from gruffpy.finding.fail_threshold import FailThreshold
 from gruffpy.finding.finding import Finding
 from gruffpy.finding.output_format import OutputFormat
 from gruffpy.finding.severity import Severity
+from gruffpy.hook_capabilities import HOOK_CONTRACT_VERSION, capabilities_payload as capabilities_payload
 from gruffpy.reporting.finding_display_filter import FindingDisplayFilter
 from gruffpy.rule.catalog import documentation_for_rule
 from gruffpy.version import TOOL_NAME, VERSION
-
-HOOK_CONTRACT_VERSION = "gruff.hook.v2"
 
 _ASCII_DIGITS = re.compile(r"[0-9]+")
 
@@ -91,44 +89,6 @@ class _HookFilterResult:
 
     findings: tuple[Finding, ...]
     suppressed_count: int
-
-
-def capabilities_payload() -> dict[str, Any]:
-    """Return the advertised hook contract capability payload.
-
-    Returns:
-        JSON-serializable capabilities for gruff-py hook --capabilities, including the contract version and supported hook features,
-        flag names and the flag-order declaration.
-    """
-    return {
-        "contractVersion": HOOK_CONTRACT_VERSION,
-        "analyzer": {"name": TOOL_NAME, "version": VERSION},
-        "supports": {
-            "baseline": True,
-            "baselineV3": True,
-            "changedRanges": True,
-            "confidenceGate": True,
-            "deepScanBudget": True,
-            "diagnostics": True,
-            "diff": True,
-            "ignoreReport": True,
-            "metadata": True,
-            "newOnly": True,
-            "scopeField": True,
-            "sizeBandCrossings": True,
-            "stableIdentity": True,
-        },
-        "flags": {
-            "baseline": "--baseline",
-            "changedRanges": "--changed-ranges",
-            "deepScanBudget": "--deep-scan-budget",
-            "diff": "--diff",
-            "failOnDiagnostics": "--fail-on-diagnostics",
-            "minConfidence": "--min-confidence",
-            "sizeBandCrossings": "--report-size-crossings",
-        },
-        "flagOrder": "any",
-    }
 
 
 def config_error_payload(exc: ConfigError) -> dict[str, Any]:
@@ -645,6 +605,8 @@ def stable_identities_from_git_base(
     replay_targets = _project_relative_git_paths(project_root, paths) if source_file_scope is None else tuple(sorted(source_file_scope))
     # Include collection settings in the comparison tree without adding them to the scan operands.
     context_files = ("pytest.ini", "pyproject.toml", "tox.ini", "setup.cfg")
+    import tempfile
+
     with tempfile.TemporaryDirectory(prefix="gruff-hook-base-") as tmp:
         base_root = Path(tmp)
         materialized_paths = _materialize_git_base(

@@ -13,6 +13,8 @@ rules; this module is the cross-pillar home for rules outside that package.
 import ast
 from collections.abc import Iterator
 
+from gruffpy.parser.node_index import child_nodes
+
 _SCOPE_BOUNDARIES = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)
 
 
@@ -28,7 +30,7 @@ def walk_function_scope(function: ast.AST) -> Iterator[ast.AST]:
         Iterator yielding the root and descendants, including nested scope nodes but excluding their children.
     """
     yield function
-    for child in ast.iter_child_nodes(function):
+    for child in child_nodes(function):
         yield from _walk_within_scope(child)
 
 
@@ -61,5 +63,5 @@ def _walk_within_scope(node: ast.AST) -> Iterator[ast.AST]:
     yield node
     if isinstance(node, _SCOPE_BOUNDARIES):
         return
-    for child in ast.iter_child_nodes(node):
+    for child in child_nodes(node):
         yield from _walk_within_scope(child)

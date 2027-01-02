@@ -18,7 +18,7 @@ from gruffpy.finding.pillar import Pillar
 from gruffpy.finding.rule_tier import RuleTier
 from gruffpy.finding.severity import Severity
 from gruffpy.parser.analysis_unit import AnalysisUnit
-from gruffpy.parser.node_index import walk_nodes
+from gruffpy.parser.node_index import FUNCTION_TYPES, nodes_of_type
 from gruffpy.rule._python_dynamism import unambiguous_module_imports
 from gruffpy.rule.context import RuleContext
 from gruffpy.rule.definition import RuleDefinition
@@ -117,9 +117,7 @@ class GenericFunctionRule(Rule):
         bindings = unambiguous_module_imports(unit.tree)
 
         findings: list[Finding] = []
-        for node in walk_nodes(unit.tree):
-            if not isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
-                continue
+        for node in nodes_of_type(unit.tree, FUNCTION_TYPES):
             tokens = lower_tokens(node.name)
             if len(tokens) != 1:
                 continue

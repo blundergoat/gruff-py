@@ -7,6 +7,8 @@
 import ast
 from pathlib import Path
 
+import pytest
+
 from gruffpy.parser import node_index
 from gruffpy.parser.node_index import nodes_of_type, walk_nodes
 from gruffpy.parser.python_parser import PythonFileParser
@@ -34,6 +36,67 @@ async def later(*args, **kwargs):
     async with args[0] as handle:
         return {key: handle for key in kwargs}
 '''
+
+
+@pytest.mark.parametrize("node_type", [cls for cls in vars(ast).values() if isinstance(cls, type) and issubclass(cls, ast.AST)])
+def test_every_node_type_matches_ast_walk(node_type: type[ast.AST]) -> None:
+    """Exercise every field that can contain a child, including optional and newly added fields.
+
+    Args:
+        node_type: A node class exported by the running interpreter.
+
+    Returns:
+        None. Both traversals must visit the same objects in the same order.
+    """
+    # Bypass constructors so deprecated aliases and abstract classes can be inspected too.
+    node = ast.AST.__new__(node_type)
+    for field in node_type._fields:
+        if not _scalar_field(node_type, field):
+            setattr(node, field, ast.Pass())
+    assert node_index.walk_subtree(node) == list(ast.walk(node))
+
+    for field in node_type._fields:
+        if _scalar_field(node_type, field):
+            continue
+        setattr(node, field, [ast.Pass(), None, ast.Pass()])
+    assert node_index.walk_subtree(node) == list(ast.walk(node))
+
+
+def _scalar_field(node_type: type[ast.AST], field: str) -> bool:
+    """Identify scalar fields independently of the walker's lookup table.
+
+    Args:
+        node_type: Owner of the field.
+        field: Attribute to inspect.
+
+    Returns:
+        True for known non-child fields on the supported interpreters.
+    """
+    field_types = getattr(node_type, "_field_types", {})
+    if field in field_types:
+        # Python 3.13 exposes each field's type, including optional nodes and lists.
+        return field_types[field] in (int, str, int | None, str | None, list[str], object)
+    if field == "name":
+        return node_type.__name__ != "TypeAlias"
+    if field == "value":
+        return node_type in (ast.Constant, ast.MatchSingleton)
+    return field in {
+        "arg",
+        "asname",
+        "attr",
+        "conversion",
+        "id",
+        "is_async",
+        "kind",
+        "kwd_attrs",
+        "level",
+        "lineno",
+        "module",
+        "rest",
+        "simple",
+        "tag",
+        "type_comment",
+    } or (field == "names" and node_type in (ast.Global, ast.Nonlocal))
 
 
 def test_walk_nodes_returns_the_module_walk_in_ast_walk_order() -> None:
@@ -89,6 +152,26 @@ def test_parsed_unit_index_matches_ast_walk(tmp_path: Path) -> None:
     assert isinstance(unit.tree, ast.Module)
     assert hasattr(unit.tree, node_index._INDEX_ATTR)
     assert [id(node) for node in walk_nodes(unit.tree)] == [id(node) for node in ast.walk(unit.tree)]
+
+
+def test_worker_releases_views_but_preserves_the_module_walk() -> None:
+    """Check that worker cleanup drops derived data without changing traversal order or source nodes.
+
+    Returns:
+        None. The next lookup must rebuild an equivalent view from the same module walk.
+    """
+    tree = ast.parse(_SOURCE)
+    nodes = walk_nodes(tree)
+    functions = nodes_of_type(tree, ast.FunctionDef)
+    vars(tree)["_gruff_code_lines"] = {1}
+
+    node_index.release_worker_caches(tree)
+
+    assert "_gruff_code_lines" not in vars(tree)
+    assert walk_nodes(tree) is nodes
+    rebuilt = nodes_of_type(tree, ast.FunctionDef)
+    assert rebuilt == functions
+    assert rebuilt is not functions
 
 
 def test_a_subtree_is_walked_afresh_on_every_call() -> None:

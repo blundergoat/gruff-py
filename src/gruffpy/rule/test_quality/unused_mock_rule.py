@@ -14,7 +14,7 @@ from gruffpy.finding.pillar import Pillar
 from gruffpy.finding.rule_tier import RuleTier
 from gruffpy.finding.severity import Severity
 from gruffpy.parser.analysis_unit import AnalysisUnit
-from gruffpy.parser.node_index import walk_nodes
+from gruffpy.parser.node_index import nodes_of_type
 from gruffpy.rule.context import RuleContext
 from gruffpy.rule.definition import RuleDefinition
 from gruffpy.rule.rule import Rule
@@ -139,9 +139,7 @@ def _function_tables(unit: AnalysisUnit) -> dict[tuple[str, int], symtable.Symbo
     lines = unit.source.encode().splitlines(keepends=True)
     if unit.tree is not None:
         reads = [
-            (node.lineno, node.col_offset, node.target.id)
-            for node in walk_nodes(unit.tree)
-            if isinstance(node, ast.AugAssign) and isinstance(node.target, ast.Name)
+            (node.lineno, node.col_offset, node.target.id) for node in nodes_of_type(unit.tree, ast.AugAssign) if isinstance(node.target, ast.Name)
         ]
         for line, column, name in sorted(reads, reverse=True):
             current = lines[line - 1]

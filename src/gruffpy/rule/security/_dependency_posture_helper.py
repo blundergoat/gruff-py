@@ -8,7 +8,7 @@ from pathlib import PurePosixPath
 from urllib.parse import parse_qs, urlsplit
 
 from gruffpy.parser.analysis_unit import AnalysisUnit
-from gruffpy.parser.node_index import walk_nodes
+from gruffpy.parser.node_index import nodes_of_type
 
 _REQUIREMENTS_OPTION_PREFIXES = (
     "-c",
@@ -298,8 +298,8 @@ def _setup_py_declarations(unit: AnalysisUnit) -> tuple[DependencyDeclaration, .
     if unit.tree is None:
         return ()
     declarations: list[DependencyDeclaration] = []
-    for node in walk_nodes(unit.tree):
-        if not isinstance(node, ast.Call) or _call_name(node.func) != "setup":
+    for node in nodes_of_type(unit.tree, ast.Call):
+        if _call_name(node.func) != "setup":
             continue
         for keyword in node.keywords:
             if keyword.arg not in {

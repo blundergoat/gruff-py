@@ -22,7 +22,7 @@ from gruffpy.finding.pillar import Pillar
 from gruffpy.finding.rule_tier import RuleTier
 from gruffpy.finding.severity import Severity
 from gruffpy.parser.analysis_unit import AnalysisUnit
-from gruffpy.parser.node_index import walk_nodes
+from gruffpy.parser.node_index import child_nodes, nodes_of_type
 from gruffpy.rule._python_dynamism import (
     has_dataclass_decorator,
     has_framework_base,
@@ -126,9 +126,7 @@ def _candidate_classes(tree: ast.AST) -> list[ast.ClassDef]:
     Returns:
         Class nodes in ast.walk order; empty when the tree has no class or every class is excluded.
     """
-    return [
-        node for node in walk_nodes(tree) if isinstance(node, ast.ClassDef) and not has_framework_base(node) and not has_dataclass_decorator(node)
-    ]
+    return [node for node in nodes_of_type(tree, ast.ClassDef) if not has_framework_base(node) and not has_dataclass_decorator(node)]
 
 
 def _unused_attribute_findings(
@@ -242,7 +240,7 @@ def _scan_class_self_attrs(class_node: ast.ClassDef) -> dict[str, ast.Attribute]
             continue
         if isinstance(node, ast.Attribute) and isinstance(node.ctx, ast.Store) and isinstance(node.value, ast.Name) and node.value.id == "self":
             assigned.setdefault(node.attr, node)
-        pending.extend(ast.iter_child_nodes(node))
+        pending.extend(child_nodes(node))
     return assigned
 
 
@@ -261,7 +259,7 @@ def _attribute_reads(tree: ast.AST) -> set[str]:
         A ``__slots__`` entry only declares the attribute, so it does not count.
     """
     reads: set[str] = set()
-    for node in walk_nodes(tree):
+    for node in nodes_of_type(tree, (ast.Attribute, ast.AugAssign, ast.Constant, ast.ClassDef, ast.JoinedStr)):
         if isinstance(node, ast.Attribute) and isinstance(node.ctx, ast.Load | ast.Del):
             reads.add(node.attr)
         elif isinstance(node, ast.AugAssign) and isinstance(node.target, ast.Attribute):

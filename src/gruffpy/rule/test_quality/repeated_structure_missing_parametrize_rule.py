@@ -21,6 +21,7 @@ from gruffpy.finding.pillar import Pillar
 from gruffpy.finding.rule_tier import RuleTier
 from gruffpy.finding.severity import Severity
 from gruffpy.parser.analysis_unit import AnalysisUnit
+from gruffpy.parser.node_index import walk_subtree
 from gruffpy.rule.context import RuleContext
 from gruffpy.rule.definition import RuleDefinition
 from gruffpy.rule.rule import Rule
@@ -130,7 +131,7 @@ def _shape_hash(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> str:
         SHA-256 hexadecimal digest of the legacy AST traversal, used to group structurally similar tests.
     """
     parts: list[str] = []
-    for node in ast.walk(fn):
+    for node in walk_subtree(fn):
         if isinstance(node, ast.Constant):
             parts.append(_constant_shape(node.value))
         elif isinstance(node, ast.Name):
@@ -259,9 +260,9 @@ def _is_table_driven(fn: _TestFunction, body: list[ast.stmt]) -> bool:
     """
     scopes = [fn, *(parent for parent in parent_chain(fn) if isinstance(parent, ast.ClassDef | ast.Module))]
     marks = [mark for owner in scopes for mark in _marks(owner)]
-    if any(isinstance(node, ast.Call) and _callee_name(node).endswith("parametrize") for mark in marks for node in ast.walk(mark)):
+    if any(isinstance(node, ast.Call) and _callee_name(node).endswith("parametrize") for mark in marks for node in walk_subtree(mark)):
         return True
-    if any(isinstance(node, ast.Call) and _callee_name(node) == "subTest" for stmt in body for node in ast.walk(stmt)):
+    if any(isinstance(node, ast.Call) and _callee_name(node) == "subTest" for stmt in body for node in walk_subtree(stmt)):
         return True
     return any(isinstance(stmt, ast.For | ast.AsyncFor) and isinstance(stmt.iter, ast.List | ast.Tuple | ast.Dict | ast.Set) for stmt in body)
 

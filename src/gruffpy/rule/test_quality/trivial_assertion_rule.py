@@ -16,6 +16,7 @@ from gruffpy.finding.pillar import Pillar
 from gruffpy.finding.rule_tier import RuleTier
 from gruffpy.finding.severity import Severity
 from gruffpy.parser.analysis_unit import AnalysisUnit
+from gruffpy.parser.node_index import walk_subtree
 from gruffpy.rule.context import RuleContext
 from gruffpy.rule.definition import RuleDefinition
 from gruffpy.rule.rule import Rule
@@ -152,7 +153,7 @@ def _marks_an_unwanted_path(node: ast.AST) -> bool:
     while (parent := getattr(current, "parent", None)) is not None:
         if isinstance(parent, ast.FunctionDef | ast.AsyncFunctionDef):
             earlier = parent.body[: parent.body.index(current)] if current in parent.body else []
-            return may_be_skipped or any(isinstance(item, ast.Return) for statement in earlier for item in ast.walk(statement))
+            return may_be_skipped or any(isinstance(item, ast.Return) for statement in earlier for item in walk_subtree(statement))
         if isinstance(parent, ast.Try | ast.TryStar) and current in parent.body and any(_swallows_failure(handler) for handler in parent.handlers):
             return False
         if isinstance(parent, ast.If | ast.While):
@@ -211,7 +212,9 @@ def _swallows_failure(handler: ast.ExceptHandler) -> bool:
     """
     if not _can_catch_assertion_error(handler.type):
         return False
-    return not any(isinstance(item, ast.Raise | ast.Assert) or (isinstance(item, ast.Call) and is_assertion_call(item)) for item in ast.walk(handler))
+    return not any(
+        isinstance(item, ast.Raise | ast.Assert) or (isinstance(item, ast.Call) and is_assertion_call(item)) for item in walk_subtree(handler)
+    )
 
 
 def _can_catch_assertion_error(exception: ast.expr | None) -> bool:

@@ -13,6 +13,7 @@ from gruffpy.finding.pillar import Pillar
 from gruffpy.finding.rule_tier import RuleTier
 from gruffpy.finding.severity import Severity
 from gruffpy.parser.analysis_unit import AnalysisUnit
+from gruffpy.parser.node_index import walk_subtree
 from gruffpy.rule.context import RuleContext
 from gruffpy.rule.definition import RuleDefinition
 from gruffpy.rule.rule import Rule
@@ -68,7 +69,7 @@ class LoopAssertionWithoutMessageRule(Rule):
             for loop in _iter_loops(fn):
                 if scope.kind == TestScopeKind.UNITTEST_TEST_METHOD and is_subtest_loop(loop, fn):
                     continue
-                for inner in ast.walk(loop):
+                for inner in walk_subtree(loop):
                     if not isinstance(inner, ast.Assert) or inner.msg is not None:
                         continue
                     parents = parent_chain(fn)

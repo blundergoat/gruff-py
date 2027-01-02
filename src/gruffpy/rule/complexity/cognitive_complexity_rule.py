@@ -21,6 +21,7 @@ from gruffpy.finding.pillar import Pillar
 from gruffpy.finding.rule_tier import RuleTier
 from gruffpy.finding.severity import Severity
 from gruffpy.parser.analysis_unit import AnalysisUnit
+from gruffpy.parser.node_index import child_nodes
 from gruffpy.rule.complexity._walks import FunctionLike, iter_functions
 from gruffpy.rule.context import RuleContext
 from gruffpy.rule.definition import RuleDefinition
@@ -167,7 +168,7 @@ class _Counter:
         Returns:
             None. Any contributions from child nodes update this counter's score.
         """
-        for child in ast.iter_child_nodes(node):
+        for child in child_nodes(node):
             self.visit(child, nesting)
 
     def _visit_If(self, node: ast.If, nesting: int) -> None:

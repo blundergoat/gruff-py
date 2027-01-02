@@ -15,7 +15,7 @@ from gruffpy.finding.pillar import Pillar
 from gruffpy.finding.rule_tier import RuleTier
 from gruffpy.finding.severity import Severity
 from gruffpy.parser.analysis_unit import AnalysisUnit
-from gruffpy.parser.node_index import walk_nodes
+from gruffpy.parser.node_index import nodes_of_type
 from gruffpy.rule.context import RuleContext
 from gruffpy.rule.definition import RuleDefinition
 from gruffpy.rule.docs._helpers import is_test_file
@@ -120,7 +120,7 @@ def _short_variable_findings(
     first_lines: dict[tuple[str, ast.AST | None], int] = {}
     colour_scopes: set[ast.AST | None] = set()
     # Inspect every ordinary and annotated assignment target. One rename fixes every assignment to a name in its scope.
-    for node in walk_nodes(unit.tree):
+    for node in nodes_of_type(unit.tree, (ast.Assign, ast.AnnAssign)):
         names = _assignment_names(node, typing_names)
         # `r, g, b = colour` names its parts as plainly as `x, y = point` does, and `a` is their transparency.
         if {"r", "g", "b"} <= {name for name, _ in names}:
@@ -145,7 +145,7 @@ def _names_of_typing(tree: ast.AST) -> frozenset[str]:
     Returns:
         ``typing`` and ``typing_extensions`` with every alias the file gives them.
     """
-    imported = [alias for node in walk_nodes(tree) if isinstance(node, ast.Import) for alias in node.names]
+    imported = [alias for node in nodes_of_type(tree, ast.Import) for alias in node.names]
     return _TYPING_MODULES | {alias.asname for alias in imported if alias.asname and alias.name in _TYPING_MODULES}
 
 
