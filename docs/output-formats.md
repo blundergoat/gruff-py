@@ -308,7 +308,8 @@ To read a noisy run rule-by-rule, see [Triage](triage.md).
 
 `--exclude-rule`, `--include-rule`, `--exclude-pillar`, and `--include-pillar`
 are execution-level: the excluded rules do not run, so the score and the exit
-code move with them.
+code move with them. A rule named in `--include-rule` runs even if project settings
+turn it off.
 
 ```sh
 uv run gruff-py analyse src/ --exclude-rule docs.missing-function-docstring

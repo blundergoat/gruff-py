@@ -135,7 +135,7 @@ It also exits with code `2` if the patch names an added or deleted file without 
     - `sensitive-data`: `sensitive-data.high-entropy-string`, `sensitive-data.pii-test-fixture`.
     - `test-quality`: `test-quality.conditional-logic`, `test-quality.eager-test`, `test-quality.exception-type-only`, `test-quality.extends-production-class`, `test-quality.loop-in-test`, `test-quality.magic-number-assertion`, `test-quality.mock-without-expectation`, `test-quality.multiple-aaa-cycles`, `test-quality.mystery-guest`, `test-quality.parametrize-annotation`, `test-quality.private-reflection`, `test-quality.skipped-without-reason`, `test-quality.sleep-in-test`, `test-quality.tautological-type-assertion`, `test-quality.trivial-snapshot`.
     - `waste`: `waste.commented-out-code`, `waste.empty-class`, `waste.one-line-function`, `waste.redundant-variable`, `waste.unused-import`, `waste.unused-parameter`.
-14. **27 rules are now opt-in.** Enable any retained rule explicitly with `rules.<id>.enabled: true` (`--include-rule` alone does not turn an opt-in rule on; existing explicit `enabled: true` settings stay active). See [docs/rules.md](docs/rules.md) for per-rule reasons.
+14. **27 rules are now opt-in.** Enable any retained rule explicitly with `rules.<id>.enabled: true` (before `0.10.0`, `--include-rule` alone does not turn an opt-in rule on; existing explicit `enabled: true` settings stay active). See [docs/rules.md](docs/rules.md) for per-rule reasons.
     - `complexity`: `complexity.cyclomatic`.
     - `dead-code`: `dead-code.exported-but-unreferenced`.
     - `docs`: `docs.missing-return-doc`.

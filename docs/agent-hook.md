@@ -116,6 +116,66 @@ Use `hook --exclude-rule <rule-id>` when an agent harness needs execution-level
 rule exclusion in the hook payload. The flag accepts comma-separated and
 repeated values, and excluded rules do not run for that hook invocation.
 
+### Check that edits are scanned
+
+These steps are for the GOAT Flow edit hook, checked with version 1.22.0 and
+gruff-py `0.9.0`. Install GOAT Flow in the project first. Without it,
+`hooks enable` exits with code 0 but only saves the setting, so no edit is
+scanned.
+
+The hook also needs a `.gruff-py.yaml` and an executable. From the project root,
+run:
+
+```bash
+uv add --dev gruff-py
+.venv/bin/gruff-py init
+npx @blundergoat/goat-flow@1.22.0 hooks enable gruff-code-quality
+```
+
+`init` stops if `.gruff-py.yaml` already exists. Settings in `pyproject.toml` are
+not enough, because the hook looks only for the YAML file. It finds
+`.venv/bin/gruff-py` without further setup. To use another copy, set
+`GRUFF_PY_BIN` to its full path before you start the agent. The hook does not
+fall back to `.venv/bin` if that path is wrong.
+
+To test the setup, save the first version of `test_delivery.py` from the
+[README example](https://github.com/blundergoat/gruff-py/blob/main/README.md#try-it-on-a-passing-test).
+First, scan it without the hook:
+
+```bash
+.venv/bin/gruff-py hook test_delivery.py --fail-on warning --min-confidence medium
+```
+
+The JSON shows `"analysedFiles": 1` and a `test-quality.mock-only-test` warning on
+line 8. The exit code is 1 because a warning reaches the threshold. Exit code 2
+means the scan failed, and `diagnostics` says why.
+
+Then have the agent save the same file. GOAT Flow sends Claude Code a message
+that includes:
+
+```text
+- [test-quality.mock-only-test] test_delivery.py:8 [warning] Test 'test_it' only exercises mocks - no real code is called.
+```
+
+Call `deliver` in the test, as the README shows, and that line disappears. The
+command above still exits with code 1, because `deliver` has no docstring and
+that is a warning too. Look for the rule you fixed, not only the exit code.
+pytest also fails until you fix `deliver`. The hook never runs the test.
+
+The GOAT Flow hook exits with code 0 in every case below, so read the message:
+
+| What the agent receives | What happened |
+| --- | --- |
+| Lines that start with a rule in brackets | The edit was scanned and has findings. |
+| `UNAVAILABLE` with `analyzer-config-missing` | No `.gruff-py.yaml` covers the file. Run `init`. |
+| `UNAVAILABLE` with `analyzer-binary-missing` | No executable was found, or `GRUFF_PY_BIN` is wrong. |
+| Nothing | The scan was clean, or the hook did not run. Save the weak test to find out which. |
+
+These messages come from replaying edits through the hook's Claude Code adapter.
+They show what the hook sends, not that an agent read it. To check your own
+agent, have it save the weak test in a new session and ask what feedback it
+received.
+
 ## Report size crossings
 
 Check `hook --capabilities` for `supports.sizeBandCrossings` and use the
@@ -186,9 +246,11 @@ still report every file-wide finding; hunk scans still use the finding's
 reported span, so file-spanning findings remain visible when any changed line
 intersects that span.
 
-`--fail-on none` is useful when a local PostToolUse hook should print feedback
-but never block the shell command. CI or a hard agent verification step should
-use `--fail-on warning` or `--fail-on error`.
+`--fail-on none` turns off the severity gate, so findings alone never make the
+command fail. It does not send the findings anywhere. In an edit hook, the
+adapter that runs gruff-py passes them to the agent, as
+[the steps above](#check-that-edits-are-scanned) show. CI or a hard agent
+verification step should use `--fail-on warning` or `--fail-on error`.
 
 ## Do Not Baseline Agent Output
 

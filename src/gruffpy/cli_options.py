@@ -727,7 +727,7 @@ _ANALYSE_COMMAND_DECORATORS: tuple[ClickDecorator, ...] = (
     _option(
         "--include-rule",
         multiple=True,
-        help="Run only these comma-separated rule IDs or repeated values; the score moves with them.",
+        help="Run only these comma-separated rule IDs or repeated values, even if project settings turn them off; the score moves with them.",
     ),
     _option(
         "--exclude-pillar",
@@ -988,7 +988,7 @@ _REPORT_COMMAND_DECORATORS: tuple[ClickDecorator, ...] = (
     _option(
         "--include-rule",
         multiple=True,
-        help="Run only these comma-separated rule IDs or repeated values; the score moves with them.",
+        help="Run only these comma-separated rule IDs or repeated values, even if project settings turn them off; the score moves with them.",
     ),
     _option(
         "--exclude-pillar",

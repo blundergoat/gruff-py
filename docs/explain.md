@@ -6,7 +6,9 @@
 gruff-py list-rules naming.short-variable
 ```
 
-```
+The output includes:
+
+```text
 Rule: naming.short-variable
   Name:      Short variable name
   Pillar:    naming
@@ -14,38 +16,14 @@ Rule: naming.short-variable
   Severity:  advisory (default)
   Confidence: high
   Enabled by default: yes
-
-Rationale:
-  `naming.short-variable` protects the naming pillar by flagging short variable name
-  before it becomes costly to review, maintain, or trust.
-
-Fix guidance:
-  Address the reported short variable name directly, or tune this rule with an
-  explicit project configuration override when the project has a documented exception.
-
-Bad example:
-  Code that triggers `naming.short-variable` leaves short variable name unaddressed.
-
-Good example:
-  Code that satisfies `naming.short-variable` makes short variable name explicit or simpler.
-
+...
 Default options:
-  acceptedShortNames  list  Single-character identifiers accepted as conventional
-                            (loop counters, math axes, exception variables).
+  acceptedShortNames  list  Single-character identifiers accepted as conventional (loop counters, math axes, exception variables).
 
 Escape hatches:
   rules.naming.short-variable.options.acceptedShortNames  override one named option default
   rules.naming.short-variable.enabled                     set false to disable this rule entirely
-
-Confidence:
-  High confidence: the rule matches precise AST or source patterns.
-
-Common false-positive shapes:
-  - A one-character domain or mathematical symbol can be conventional even when it is
-    not one of the built-in loop, axis, or exception names.
-    Mitigation: Add the exact symbol to `options.acceptedShortNames` with the project's
-    convention, or rename it where the short form is not load-bearing.
-
+...
 Related rules:
   naming.abbreviation
   naming.identifier-quality
@@ -61,6 +39,69 @@ Every detail view starts with a fixed header (id, name, pillar, tier, severity, 
 - **Confidence** — why the rule has its configured confidence rating.
 - **Common false-positive shapes** — documented false-positive patterns and mitigations. Always shown; `(none documented yet)` when empty.
 - **Related rules** — siblings users tend to consult together. Always shown; `(none)` when empty.
+
+## Pytest repairs
+
+The fix guidance for most rules is general. These examples show the exact change for two warnings about tests. Both were checked with gruff-py `0.9.0` and pytest `9.2.0`.
+
+### A test that only calls its mock
+
+`deliver` should call `run` once. This test passes, but it never calls `deliver`, so `test-quality.mock-only-test` reports it:
+
+```python
+from unittest.mock import Mock
+
+
+def deliver(service):
+    service.stop()
+
+
+def test_it():
+    service = Mock()
+    service.run()
+    service.run.assert_called_once()
+```
+
+Call the real function, and keep the expectation:
+
+```diff
+     service = Mock()
+-    service.run()
++    deliver(service)
+     service.run.assert_called_once()
+```
+
+`assert_called_once()` was never the problem. It says what `deliver` must do. The warning is gone, and the test now fails because `deliver` calls `stop`. That is the bug the first version hid, so fix the function and leave the test alone:
+
+```diff
+ def deliver(service):
+-    service.stop()
++    service.run()
+```
+
+### A test with no cases
+
+pytest skips this test by default, so the assertion never runs. `test-quality.empty-parametrize` reports it:
+
+```python
+import pytest
+
+
+@pytest.mark.parametrize("value, expected", [])
+def test_upper(value, expected):
+    assert value.upper() == expected
+```
+
+With `-rs`, pytest says why: `got empty parameter set for (value, expected)`. Your project's [`empty_parameter_set_mark`](https://docs.pytest.org/en/stable/reference/reference.html#confval-empty_parameter_set_mark) setting can change what happens.
+
+Add a case with a result you know without running the code:
+
+```diff
+-@pytest.mark.parametrize("value, expected", [])
++@pytest.mark.parametrize("value, expected", [("a", "A")])
+```
+
+pytest now runs the test once and compares `"a".upper()` with `"A"`.
 
 ## JSON output
 

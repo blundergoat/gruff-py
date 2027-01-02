@@ -2,6 +2,25 @@
 
 `gruff-py` is the Python port of **gruff**, a static quality analyser built to keep AI-generated code legible, safe, and reviewable. It walks Python projects, scores findings across quality pillars, and outputs reports for terminals, CI annotations, SARIF code scanning, static HTML, and a local dashboard.
 
+## What A Passing Test Can Miss
+
+This test should check that `deliver` calls `run` once. It passes, but it never calls `deliver`:
+
+```python
+def test_it():
+    service = Mock()
+    service.run()
+    service.run.assert_called_once()
+```
+
+It calls the mock itself, then confirms that the mock was called. `gruff-py` reports it:
+
+```text
+- [warning] test_delivery.py:8 test-quality.mock-only-test - Test 'test_it' only exercises mocks - no real code is called.
+```
+
+When the test calls `deliver` instead, it fails, because `deliver` calls the wrong method. [Try the full example](#try-it-on-a-passing-test).
+
 ## Mission
 
 A coding agent wrote the change, and a person who did *not* write it has to review and trust it. Every rule, severity, and score serves that reviewer, not abstract style. Wired into a coding-agent hook, gruff-py **guides** the agent with advisory findings and **gates** it with `--fail-on` warning and error findings so changes stay:
@@ -88,6 +107,54 @@ uv run gruff-py dashboard src/ --report-interactive
 ```
 
 Open `http://127.0.0.1:8765/` for the dashboard.
+
+### Try It On A Passing Test
+
+This example needs only `uv` and an empty folder, so nothing in your own project changes. It was checked with gruff-py `0.9.0` and pytest `9.2.0`.
+
+Here `deliver` should call `run` once. Save this as `test_delivery.py`:
+
+```python
+from unittest.mock import Mock
+
+
+def deliver(service):
+    service.stop()
+
+
+def test_it():
+    service = Mock()
+    service.run()
+    service.run.assert_called_once()
+```
+
+Run the test, then scan it:
+
+```bash
+uvx pytest@9.2.0 -q test_delivery.py
+uvx gruff-py@0.9.0 analyse test_delivery.py --include-rule test-quality.mock-only-test --fail-on none
+```
+
+pytest prints `1 passed`. The scan reports the warning on line 8. `--include-rule` shows only this check. A normal scan also finds it, because the check is on by default. The exit code is `0` because of `--fail-on none`, so read the findings.
+
+Now let the test call the real function, and keep the expectation:
+
+```diff
+     service = Mock()
+-    service.run()
++    deliver(service)
+     service.run.assert_called_once()
+```
+
+Run both commands again. The warning is gone and the test fails, because `deliver` never calls `run`. `gruff-py` reads the code and does not run the test, so a clean scan does not mean the test passes. Fix `deliver`:
+
+```diff
+ def deliver(service):
+-    service.stop()
++    service.run()
+```
+
+Now the test passes and the scan stays clean. For this repair and another one for tests with no cases, see [Pytest repairs](https://github.com/blundergoat/gruff-py/blob/main/docs/explain.md#pytest-repairs).
 
 ## Commands
 
@@ -245,7 +312,9 @@ caveat in JSON run metadata and text output because conclusions can differ from
 a full-project scan.
 
 `--exclude-rule`, `--include-rule`, `--exclude-pillar`, and `--include-pillar` are execution-level:
-the excluded rules do not run, so the score and the exit code move with them. Display filters such as
+the excluded rules do not run, so the score and the exit code move with them. `--include-rule` runs the
+rules you name for that command, even if project settings turn them off or exclude them, and
+`--exclude-rule` on the same command still wins. Display filters such as
 `--min-severity`, `--hide-rule`, and `--show-rule` reduce rendered `analyse` output without changing
 which rules execute, the score, or the exit code. Text output discloses when findings are hidden by
 these filters.
@@ -304,7 +373,7 @@ make check
 - [Configuration](https://github.com/blundergoat/gruff-py/blob/main/docs/configuration.md)
 - [Rules](https://github.com/blundergoat/gruff-py/blob/main/docs/rules.md)
 - [Output formats](https://github.com/blundergoat/gruff-py/blob/main/docs/output-formats.md)
-- [Coding-agent hook](https://github.com/blundergoat/gruff-py/blob/main/docs/agent-hook.md)
+- [Coding-agent hook](https://github.com/blundergoat/gruff-py/blob/main/docs/agent-hook.md), including [how to check that edits are scanned](https://github.com/blundergoat/gruff-py/blob/main/docs/agent-hook.md#check-that-edits-are-scanned)
 - [CI integration](https://github.com/blundergoat/gruff-py/blob/main/docs/ci-integration.md)
 - [Triage a noisy run](https://github.com/blundergoat/gruff-py/blob/main/docs/triage.md)
 - [Explain a rule](https://github.com/blundergoat/gruff-py/blob/main/docs/explain.md)

@@ -94,6 +94,45 @@ def test_security_profile_overrides_project_selection(tmp_path: Path, monkeypatc
     assert "--include-rule" in rejected.stderr
 
 
+@pytest.mark.parametrize("command", ["analyse", "report"])
+@pytest.mark.parametrize(
+    "project_choice",
+    [
+        "",
+        "selection:\n  excludeRules: [size.file-length]\n",
+        "selection:\n  excludePillars: [size]\n",
+        "selection:\n  pillars: [security]\n",
+    ],
+)
+def test_named_rule_runs_where_the_project_left_it_out(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, command: str, project_choice: str) -> None:
+    """Run a rule named on the command line even when the project turned it off, so an empty report means the check passed.
+
+    The project's limit and severity still apply, an unnamed rule from the same pillar stays out, and ``--exclude-rule`` still wins.
+
+    Args:
+        tmp_path: Project whose config turns the rule off.
+        monkeypatch: Changes to the fixture project.
+        command: Command producing the analysis envelope.
+        project_choice: Project selection that also leaves the rule out.
+
+    Returns:
+        None.
+    """
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "sample.py").write_text("print(1)\n" * 8)
+    (tmp_path / ".gruff-py.yaml").write_text(
+        "schemaVersion: gruff-py.config.v0.1\n"
+        + project_choice
+        + "rules:\n  size.file-length:\n    enabled: false\n    threshold: 3\n    severity: error\n"
+    )
+    args = [command, "--format", "json", "--fail-on", "none", "sample.py", "--include-rule", "size.file-length"]
+    runner = CliRunner()
+    named = json.loads(runner.invoke(main, args).stdout)
+    assert [(item["ruleId"], item["severity"]) for item in named["findings"]] == [("size.file-length", "error")]
+    excluded = json.loads(runner.invoke(main, [*args, "--exclude-rule", "size.file-length"]).stdout)
+    assert excluded["findings"] == []
+
+
 @pytest.mark.skipif(os.name == "nt", reason="These filenames require POSIX semantics.")
 @pytest.mark.parametrize("name", ["a:b.py", "dir\\name.py"])
 def test_nonportable_source_is_a_controlled_refusal(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str) -> None:

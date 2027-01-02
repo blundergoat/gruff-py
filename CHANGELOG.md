@@ -6,6 +6,8 @@ All notable changes to `gruff-py`, in [Keep a Changelog](https://keepachangelog.
 
 ### Changed
 
+- **BREAKING:** `--include-rule` now runs the rule you name even if it is off by default, or your project turned it off, excluded it or selected other rules. Before, `analyse` and `report` skipped it and could look clean.
+  A script that names a disabled rule can get new findings and fail its gate. To keep the rule off, remove it from `--include-rule`.
 - **BREAKING:** `test-quality.discarded-check` now warns by default about equality and identity comparisons that a test discards.
   A gate that fails on warnings can now fail after upgrading. To opt out, set `rules.test-quality.discarded-check.enabled` to `false`.
 - Editor hooks respond faster, and full project scans spend less time walking Python syntax trees.

@@ -460,7 +460,7 @@ def _resolve_rule_aliases(request: AnalysisRunRequest) -> AnalysisRunRequest:
 
 
 def _with_execution_selectors(config: AnalysisConfig, request: AnalysisRunRequest, registry: RuleRegistry) -> AnalysisConfig:
-    """Narrow rule execution to the user's explicit rule and pillar selections.
+    """Choose which rules run from the rules and pillars the user typed on the command line.
     Unlike a display filter, this changes which findings count toward the score, the exit gate and any baseline written by the scan.
 
     Args:
@@ -469,7 +469,7 @@ def _with_execution_selectors(config: AnalysisConfig, request: AnalysisRunReques
         registry: Supplies definitions to resolve the invocation's rule and pillar filters.
 
     Returns:
-        Config whose rules must pass both the project and invocation filters.
+        Config that runs every rule the user named, plus any named pillar's rules that the project allows, minus the rules this command excludes.
 
     Raises:
         ConfigError: When the invocation names an unknown rule.
@@ -486,9 +486,23 @@ def _with_execution_selectors(config: AnalysisConfig, request: AnalysisRunReques
     # A misspelling must fail visibly instead of letting a scan pass with the wrong checks.
     if unknown_rule_ids:
         raise ConfigError(f"Unknown execution rule IDs: {', '.join(unknown_rule_ids)}.")
+    requested_rules = set(request.execution_include_rules)
+    # A rule the user names runs for this command, even where the project turns it off or selects other rules.
+    if requested_rules:
+        withheld = tuple(
+            definition.id
+            for rule in registry.all()
+            if (definition := rule.definition()).id not in requested_rules and not selection.is_allowed(definition)
+        )
+        selection = RuleSelection(exclude_rules=withheld)
+        config = replace(
+            config,
+            rules={rule_id: replace(settings, enabled=settings.enabled or rule_id in requested_rules) for rule_id, settings in config.rules.items()},
+            rule_selection=selection,
+        )
     requested_exclusions = (*selection.exclude_rules, *request.execution_exclude_rules)
     excluded_pillars = tuple(dict.fromkeys((*selection.exclude_pillars, *request.execution_exclude_pillars)))
-    # An explicit include list narrows the configured checks. It cannot bring back a disabled rule.
+    # An include list leaves out every rule it does not match. A pillar alone cannot bring back a disabled rule.
     if request.execution_include_rules or request.execution_include_pillars:
         invocation_selection = RuleSelection(rules=request.execution_include_rules, pillars=request.execution_include_pillars)
         requested_exclusions += tuple(
